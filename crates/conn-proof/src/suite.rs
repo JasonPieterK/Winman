@@ -484,14 +484,11 @@ fn gpu_priority() -> Checked {
     load(&mut second, steps)?;
     let even = both(&mut first, &mut second)?;
 
-    let a = first.child.as_handle();
-    let b = second.child.as_handle();
-    process::set_gpu_priority(b, Priority::Idle)?;
-    let raised = process::set_gpu_priority(a, Priority::High).is_ok();
-    if !process::gpu_priority_is(b, Priority::Idle) {
-        return Ok((Outcome::Fail, "Windows did not keep the setting".into()));
-    }
-    let ranked = both(&mut first, &mut second)?;
+    // Rank one above the other, then the other way round. A real effect helps
+    // whichever program is chosen; noise does not.
+    let (first_chosen, raised) = ranked(&mut first, &mut second)?;
+    let (second_chosen, _) = ranked(&mut second, &mut first)?;
+
     let a = first.child.as_handle();
     let b = second.child.as_handle();
     process::set_gpu_priority(a, Priority::Normal)?;
@@ -499,13 +496,12 @@ fn gpu_priority() -> Checked {
     let restored = process::gpu_priority_is(a, Priority::Normal)
         && process::gpu_priority_is(b, Priority::Normal);
 
-    let gain = verdict::gpu_gain(even, ranked);
+    let gain_first = verdict::gpu_gain(even, first_chosen);
+    let gain_second = verdict::gpu_gain((even.1, even.0), second_chosen);
     let detail = format!(
-        "fps chosen/other: equal {:.0}/{:.0}, ranked {:.0}/{:.0}, gain {gain:.2}x{}",
+        "fps equal {:.0}/{:.0}, gain {gain_first:.2}x for one, {gain_second:.2}x for the other{}",
         even.0,
         even.1,
-        ranked.0,
-        ranked.1,
         if raised {
             ""
         } else {
@@ -514,11 +510,28 @@ fn gpu_priority() -> Checked {
     );
     Ok(if !restored {
         (Outcome::Fail, format!("not restored. {detail}"))
-    } else if gain >= verdict::USEFUL_GPU_GAIN {
+    } else if gain_first.min(gain_second) >= verdict::USEFUL_GPU_GAIN {
         (Outcome::Pass, detail)
     } else {
         (Outcome::Dropped, format!("no real effect. {detail}"))
     })
+}
+
+/// Frame rates (chosen, other) with `chosen` ranked above `other`, and whether
+/// Windows allowed High.
+fn ranked(
+    chosen: &mut Worker,
+    other: &mut Worker,
+) -> Result<((f64, f64), bool), Box<dyn std::error::Error>> {
+    process::set_gpu_priority(other.child.as_handle(), Priority::Idle)?;
+    let high = process::set_gpu_priority(chosen.child.as_handle(), Priority::High).is_ok();
+    if !high {
+        process::set_gpu_priority(chosen.child.as_handle(), Priority::Normal)?;
+    }
+    if !process::gpu_priority_is(other.child.as_handle(), Priority::Idle) {
+        return Err("Windows did not keep the setting".into());
+    }
+    Ok((both(chosen, other)?, high))
 }
 
 fn uncapped_fps(exe: &Path) -> io::Result<f64> {

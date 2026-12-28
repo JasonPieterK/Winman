@@ -21,11 +21,14 @@ jobs:
       # the GPU checks run but says nothing about a real card.
       - name: Proof test on the runner
         run: ./target/release/conn-proof.exe --ci --warp
+      - name: Collect the download
+        if: always()
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/conn-proof.exe docs/HOW-TO-RUN.txt LICENSE dist/
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: conn-proof
-          path: |
-            target/release/conn-proof.exe
-            docs/HOW-TO-RUN.txt
-            LICENSE
+          path: dist
