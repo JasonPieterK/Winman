@@ -1,0 +1,20 @@
+[workspace]
+members = ["crates/conn-power", "crates/conn-proof"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/JasonPieterK/Winman"
+publish = false
+
+[workspace.dependencies]
+conn-power = { path = "crates/conn-power" }
+windows = "0.101"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

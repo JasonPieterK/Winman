@@ -1,0 +1,128 @@
+//! Windows job objects: CPU cap, memory cap and upload cap.
+
+use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL,
+    JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_NET_RATE_CONTROL_ENABLE,
+    JOB_OBJECT_NET_RATE_CONTROL_FLAGS, JOB_OBJECT_NET_RATE_CONTROL_MAX_BANDWIDTH,
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOBOBJECT_NET_RATE_CONTROL_INFORMATION,
+    JOBOBJECTINFOCLASS, JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation,
+    JobObjectNetRateControlInformation, OpenJobObjectW, SetInformationJobObject,
+    TerminateJobObject,
+};
+use windows::core::{HSTRING, Result};
+
+const JOB_OBJECT_ALL_ACCESS: u32 = 0x001F_003F;
+
+/// A group of programs that share limits.
+///
+/// Windows never lets a program leave a job, so a limit is lifted, not left.
+/// The limits stay while any handle to the job or any program in it is alive.
+pub struct Job(OwnedHandle);
+
+impl Job {
+    /// Create a job. A name lets the hang guard open the same job.
+    pub fn create(name: Option<&str>) -> Result<Self> {
+        let name = name.map(HSTRING::from);
+        // SAFETY: the name is a valid wide string or null for the whole call.
+        let handle = unsafe {
+            match &name {
+                Some(n) => CreateJobObjectW(None, n),
+                None => CreateJobObjectW(None, windows::core::PCWSTR::null()),
+            }
+        }?;
+        Ok(Self::own(handle))
+    }
+
+    pub fn open(name: &str) -> Result<Self> {
+        // SAFETY: the name is a valid wide string for the whole call.
+        let handle = unsafe { OpenJobObjectW(JOB_OBJECT_ALL_ACCESS, false, &HSTRING::from(name)) }?;
+        Ok(Self::own(handle))
+    }
+
+    fn own(handle: HANDLE) -> Self {
+        // SAFETY: the handle was just returned to us and nothing else owns it.
+        Self(unsafe { OwnedHandle::from_raw_handle(handle.0) })
+    }
+
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.0.as_raw_handle())
+    }
+
+    pub fn assign(&self, process: BorrowedHandle<'_>) -> Result<()> {
+        // SAFETY: both handles are alive for the whole call.
+        unsafe { AssignProcessToJobObject(self.handle(), HANDLE(process.as_raw_handle())) }
+    }
+
+    fn set<T>(&self, class: JOBOBJECTINFOCLASS, value: &T) -> Result<()> {
+        let size = u32::try_from(size_of::<T>()).expect("job structs are small");
+        // SAFETY: `value` is the struct that `class` expects and `size` is its size.
+        unsafe {
+            SetInformationJobObject(
+                self.handle(),
+                class,
+                std::ptr::from_ref(value).cast::<c_void>(),
+                size,
+            )
+        }
+    }
+
+    /// Hard cap on CPU time, as a share of the whole PC. `None` lifts it.
+    pub fn cpu_cap(&self, percent: Option<u32>) -> Result<()> {
+        let info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+            ControlFlags: percent.map_or(JOB_OBJECT_CPU_RATE_CONTROL(0), |_| {
+                JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+            }),
+            Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 {
+                // Windows counts in hundredths of a percent.
+                CpuRate: percent.map_or(0, |p| p.clamp(1, 100) * 100),
+            },
+        };
+        self.set(JobObjectCpuRateControlInformation, &info)
+    }
+
+    /// Most memory each program in the job may reserve for itself. `None` lifts it.
+    pub fn memory_cap(&self, bytes: Option<usize>) -> Result<()> {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        if let Some(limit) = bytes {
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            info.ProcessMemoryLimit = limit;
+        }
+        self.set(JobObjectExtendedLimitInformation, &info)
+    }
+
+    /// Cap on outgoing network bytes per second. `None` lifts it.
+    pub fn upload_cap(&self, bytes_per_second: Option<u64>) -> Result<()> {
+        let info = JOBOBJECT_NET_RATE_CONTROL_INFORMATION {
+            MaxBandwidth: bytes_per_second.unwrap_or(0),
+            ControlFlags: bytes_per_second.map_or(JOB_OBJECT_NET_RATE_CONTROL_FLAGS(0), |_| {
+                JOB_OBJECT_NET_RATE_CONTROL_ENABLE | JOB_OBJECT_NET_RATE_CONTROL_MAX_BANDWIDTH
+            }),
+            DscpTag: 0,
+        };
+        self.set(JobObjectNetRateControlInformation, &info)
+    }
+
+    /// Lift every limit. Returns the ones Windows refused to lift.
+    pub fn release_all(&self) -> Vec<String> {
+        [
+            ("CPU cap", self.cpu_cap(None)),
+            ("memory cap", self.memory_cap(None)),
+            ("upload cap", self.upload_cap(None)),
+        ]
+        .into_iter()
+        .filter_map(|(what, r)| r.err().map(|e| format!("{what}: {}", e.message())))
+        .collect()
+    }
+
+    /// End every program in the job. Unsaved work in them is lost.
+    pub fn terminate(&self) -> Result<()> {
+        // SAFETY: the job handle is alive.
+        unsafe { TerminateJobObject(self.handle(), 1) }
+    }
+}

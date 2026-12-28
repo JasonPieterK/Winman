@@ -1,0 +1,238 @@
+//! The NVIDIA driver's frame rate limit, set per program.
+//!
+//! Layouts and function numbers come from NVIDIA's MIT-licensed NVAPI headers
+//! (`nvapi.h`, `nvapi_interface.h`, `NvApiDriverSettings.h`). The setting is
+//! stored by the driver and stays after a restart, so record it in the restore
+//! list before calling [`set_frame_cap`].
+
+use std::ffi::c_void;
+use std::fmt;
+
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::core::{s, w};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NvError {
+    /// No NVIDIA driver on this PC.
+    NotAvailable,
+    NeedsAdmin,
+    Code(i32),
+}
+
+impl fmt::Display for NvError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAvailable => write!(f, "no NVIDIA driver"),
+            Self::NeedsAdmin => write!(f, "needs administrator"),
+            Self::Code(c) => write!(f, "NVIDIA error {c}"),
+        }
+    }
+}
+
+const NVIDIA_DEVICE_NOT_FOUND: i32 = -6;
+const INVALID_USER_PRIVILEGE: i32 = -137;
+const PROFILE_NOT_FOUND: i32 = -163;
+const FRL_FPS_ID: u32 = 0x1083_5002;
+const DWORD_TYPE: u32 = 0;
+
+fn check(status: i32) -> Result<(), NvError> {
+    match status {
+        0 => Ok(()),
+        NVIDIA_DEVICE_NOT_FOUND => Err(NvError::NotAvailable),
+        INVALID_USER_PRIVILEGE => Err(NvError::NeedsAdmin),
+        other => Err(NvError::Code(other)),
+    }
+}
+
+type Text = [u16; 2048];
+
+#[repr(C)]
+struct Profile {
+    version: u32,
+    name: Text,
+    gpu_support: u32,
+    is_predefined: u32,
+    apps: u32,
+    settings: u32,
+}
+
+#[repr(C)]
+struct Application {
+    version: u32,
+    is_predefined: u32,
+    name: Text,
+    friendly_name: Text,
+    launcher: Text,
+}
+
+#[repr(C)]
+struct Setting {
+    version: u32,
+    name: Text,
+    id: u32,
+    kind: u32,
+    location: u32,
+    is_current_predefined: u32,
+    is_predefined_valid: u32,
+    predefined: [u32; 1025],
+    current: [u32; 1025],
+}
+
+const _: () = assert!(size_of::<Profile>() == 4116);
+const _: () = assert!(size_of::<Application>() == 12296);
+const _: () = assert!(size_of::<Setting>() == 12320);
+
+const fn version<T>(number: u32) -> u32 {
+    size_of::<T>() as u32 | (number << 16)
+}
+
+fn text(value: &str) -> Text {
+    let mut out = [0u16; 2048];
+    for (slot, unit) in out.iter_mut().take(2047).zip(value.encode_utf16()) {
+        *slot = unit;
+    }
+    out
+}
+
+fn zeroed<T>() -> Box<T> {
+    // SAFETY: only used for the structs above, which are all integers, so
+    // all-zero bytes are a valid value.
+    unsafe { Box::new_zeroed().assume_init() }
+}
+
+type Handle = *mut c_void;
+type Query = unsafe extern "C" fn(u32) -> *const c_void;
+
+struct Session {
+    query: Query,
+    handle: Handle,
+}
+
+macro_rules! nv {
+    ($session:expr, $id:expr, ($($ty:ty),*), ($($arg:expr),*)) => {{
+        // SAFETY: the id and the argument types match NVIDIA's header.
+        let pointer = unsafe { ($session)($id) };
+        if pointer.is_null() {
+            Err(NvError::NotAvailable)
+        } else {
+            // SAFETY: as above; the pointer is a function with this signature.
+            let function: unsafe extern "C" fn($($ty),*) -> i32 =
+                unsafe { std::mem::transmute(pointer) };
+            // SAFETY: every argument is valid for the whole call.
+            check(unsafe { function($($arg),*) })
+        }
+    }};
+}
+
+impl Session {
+    fn open() -> Result<Self, NvError> {
+        // SAFETY: loads NVIDIA's own library from the Windows system folder only.
+        let library =
+            unsafe { LoadLibraryExW(w!("nvapi64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+                .map_err(|_| NvError::NotAvailable)?;
+        // SAFETY: the library handle is valid.
+        let entry = unsafe { GetProcAddress(library, s!("nvapi_QueryInterface")) }
+            .ok_or(NvError::NotAvailable)?;
+        // SAFETY: this export takes a function number and returns its address.
+        let query: Query = unsafe { std::mem::transmute(entry) };
+        nv!(query, 0x0150_e828, (), ())?;
+        let mut handle: Handle = std::ptr::null_mut();
+        nv!(query, 0x0694_d52e, (*mut Handle), (&mut handle))?;
+        let session = Self { query, handle };
+        nv!(query, 0x375d_bd6b, (Handle), (handle))?;
+        Ok(session)
+    }
+
+    fn find(&self, name: &str) -> Result<Option<Handle>, NvError> {
+        let name = text(name);
+        let mut profile: Handle = std::ptr::null_mut();
+        let found = nv!(
+            self.query,
+            0x7e4a_9a0b,
+            (Handle, *const u16, *mut Handle),
+            (self.handle, name.as_ptr(), &mut profile)
+        );
+        match found {
+            Ok(()) => Ok(Some(profile)),
+            Err(NvError::Code(PROFILE_NOT_FOUND)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn delete(&self, profile: Handle) -> Result<(), NvError> {
+        nv!(
+            self.query,
+            0x1709_3206,
+            (Handle, Handle),
+            (self.handle, profile)
+        )
+    }
+
+    fn save(&self) -> Result<(), NvError> {
+        nv!(self.query, 0xfcbc_7e14, (Handle), (self.handle))
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = nv!(self.query, 0xdad9_cff8, (Handle), (self.handle));
+    }
+}
+
+/// Limit the frame rate of the program file `exe`, in a new driver profile.
+/// The program must be started after this call.
+pub fn set_frame_cap(profile_name: &str, exe: &str, fps: u32) -> Result<(), NvError> {
+    let session = Session::open()?;
+    if let Some(old) = session.find(profile_name)? {
+        session.delete(old)?;
+    }
+
+    let mut profile: Box<Profile> = zeroed();
+    profile.version = version::<Profile>(1);
+    profile.name = text(profile_name);
+    let mut handle: Handle = std::ptr::null_mut();
+    nv!(
+        session.query,
+        0xcc17_6068,
+        (Handle, *mut Profile, *mut Handle),
+        (session.handle, &mut *profile, &mut handle)
+    )?;
+
+    let mut app: Box<Application> = zeroed();
+    app.version = version::<Application>(1);
+    app.name = text(exe);
+    nv!(
+        session.query,
+        0x4347_a9de,
+        (Handle, Handle, *mut Application),
+        (session.handle, handle, &mut *app)
+    )?;
+
+    let mut setting: Box<Setting> = zeroed();
+    setting.version = version::<Setting>(1);
+    setting.id = FRL_FPS_ID;
+    setting.kind = DWORD_TYPE;
+    setting.current[0] = fps.min(1023);
+    nv!(
+        session.query,
+        0x577d_d202,
+        (Handle, Handle, *mut Setting),
+        (session.handle, handle, &mut *setting)
+    )?;
+
+    session.save()
+}
+
+/// Delete a profile made by [`set_frame_cap`]. Fine if it is already gone.
+pub fn remove_profile(profile_name: &str) -> Result<(), NvError> {
+    let session = Session::open()?;
+    match session.find(profile_name)? {
+        Some(profile) => {
+            session.delete(profile)?;
+            session.save()
+        }
+        None => Ok(()),
+    }
+}

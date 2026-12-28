@@ -1,0 +1,14 @@
+Conn proof test
+
+WARNING: it hangs the PC on purpose. Windows can freeze or crash, and unsaved
+work can be lost. Save everything and close other programs first.
+
+1. Unzip.
+2. Right-click conn-proof.exe, Run as administrator.
+   If Windows says "protected your PC": More info, Run anyway (not signed yet).
+3. Type YES and press Enter. Type YES again before the hang test.
+4. Do not touch the small windows while it runs (about 2 minutes).
+5. Send back conn-proof-report.txt (next to the exe).
+
+If something stays changed: run  conn-proof.exe restore  as administrator.
+Options: --no-net (skip upload), --no-gpu (skip graphics checks).
