@@ -64,8 +64,9 @@ fn window(x: i32) -> windows::core::Result<HWND> {
     }
 }
 
-/// The graphics card with the most memory of its own.
-fn best_adapter() -> windows::core::Result<Option<(IDXGIAdapter1, String)>> {
+/// The graphics card with the most memory of its own, or with `software`,
+/// Microsoft's software adapter.
+fn best_adapter(software: bool) -> windows::core::Result<Option<(IDXGIAdapter1, String)>> {
     // SAFETY: plain factory and enumeration calls with checked results.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
@@ -74,7 +75,7 @@ fn best_adapter() -> windows::core::Result<Option<(IDXGIAdapter1, String)>> {
         while let Ok(adapter) = factory.EnumAdapters1(index) {
             index += 1;
             let info = adapter.GetDesc1()?;
-            if info.VendorId == MICROSOFT {
+            if (info.VendorId == MICROSOFT) != software {
                 continue;
             }
             let end = info.Description.iter().position(|&c| c == 0);
@@ -244,7 +245,7 @@ pub fn worker(args: &[&str]) -> io::Result<()> {
     let x = args.first().and_then(|v| v.parse().ok()).unwrap_or(40);
     let mut out = io::stdout();
     let failed = |e: windows::core::Error| io::Error::other(e.message());
-    let Some((adapter, name)) = best_adapter().map_err(failed)? else {
+    let Some((adapter, name)) = best_adapter(args.contains(&"warp")).map_err(failed)? else {
         writeln!(out, "none")?;
         return Ok(());
     };

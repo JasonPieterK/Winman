@@ -358,7 +358,7 @@ fn keep_loaded() -> Checked {
     } else {
         Ok((
             Outcome::Dropped,
-            format!("Windows did not hold it: {detail}"),
+            format!("not proven, a forced trim ignores it: {detail}"),
         ))
     }
 }

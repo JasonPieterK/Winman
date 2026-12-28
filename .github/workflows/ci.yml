@@ -17,9 +17,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
-      # The runner has no graphics card, so the GPU checks are left out.
+      # The runner has no graphics card. --warp draws in software, which shows
+      # the GPU checks run but says nothing about a real card.
       - name: Proof test on the runner
-        run: ./target/release/conn-proof.exe --ci --no-gpu
+        run: ./target/release/conn-proof.exe --ci --warp
       - uses: actions/upload-artifact@v7
         if: always()
         with:
