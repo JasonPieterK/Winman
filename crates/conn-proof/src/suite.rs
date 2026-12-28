@@ -47,7 +47,7 @@ const WARNING: &str = "
   Save your work and close other programs now.
 
   It only limits its own test programs. It does not overclock.
-  The upload check sends about 20 MB of zeros to
+  The upload check sends up to 25 MB of zeros to
   speed.cloudflare.com (skip with --no-net).
 ============================================================
 ";
@@ -387,8 +387,9 @@ fn upload_cap() -> Checked {
             return Ok((Outcome::Skipped, why));
         }
     };
-    let cap = (before / 4.0).max(50_000.0);
-    let test_bytes = (cap * 8.0) as usize;
+    // At most 1 MB/s and six seconds of it, so the whole check stays small.
+    let cap = (before / 4.0).clamp(50_000.0, 1_000_000.0);
+    let test_bytes = (cap * 6.0) as usize;
     let kb = |rate: f64| (rate / 1000.0).round();
     let line = |capped: f64, after: f64| {
         format!(
