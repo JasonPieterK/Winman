@@ -6,7 +6,7 @@ use std::os::windows::io::{AsHandle, BorrowedHandle};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,10 @@ use crate::worker::Worker;
 const MIB: usize = 1024 * 1024;
 const ANSWER: Duration = Duration::from_secs(20);
 const PROFILE: &str = "Conn proof test";
+
+/// Draw with Microsoft's software adapter. For CI, which has no GPU: it shows
+/// that the GPU checks run, not that the controls work.
+static SOFTWARE_GPU: AtomicBool = AtomicBool::new(false);
 
 type Checked = Result<(Outcome, String), Box<dyn std::error::Error>>;
 
@@ -86,6 +90,7 @@ pub fn run(args: &[String]) -> ExitCode {
         net: !has("--no-net"),
         gpu: !has("--no-gpu"),
     };
+    SOFTWARE_GPU.store(has("--warp"), Ordering::Relaxed);
     println!("{WARNING}");
     if !confirmed(&options, "Type YES and press Enter to start: ") {
         println!("Nothing was changed.");
@@ -364,10 +369,16 @@ fn send_rate(program: &mut Worker, bytes: usize) -> io::Result<f64> {
     rate.parse().map_err(|_| io::Error::other("bad rate"))
 }
 
-fn upload_cap() -> Checked {
-    let mut program = Worker::own(&["upload"])?;
+/// A fresh upload program inside its own job.
+fn uploader() -> Result<(Worker, Job), Box<dyn std::error::Error>> {
+    let program = Worker::own(&["upload"])?;
     let job = Job::create(None)?;
     job.assign(program.child.as_handle())?;
+    Ok((program, job))
+}
+
+fn upload_cap() -> Checked {
+    let (mut program, job) = uploader()?;
     let first = 4 * MIB;
     let before = match send_rate(&mut program, first) {
         Ok(rate) => rate,
@@ -377,31 +388,63 @@ fn upload_cap() -> Checked {
         }
     };
     let cap = (before / 4.0).max(50_000.0);
-    if let Err(e) = job.upload_cap(Some(cap as u64)) {
-        return Ok((
-            Outcome::Dropped,
-            format!("Windows refused: {}", e.message()),
-        ));
-    }
-    let capped = send_rate(&mut program, (cap * 8.0) as usize)?;
-    job.upload_cap(None)?;
-    let after = send_rate(&mut program, first)?;
+    let test_bytes = (cap * 8.0) as usize;
     let kb = |rate: f64| (rate / 1000.0).round();
-    Ok((
-        verdict::upload_cap(before, cap, capped, after),
+    let line = |capped: f64, after: f64| {
         format!(
             "KB/s: before {}, cap {} gave {}, lifted {}",
             kb(before),
             kb(cap),
             kb(capped),
             kb(after)
+        )
+    };
+
+    // First on a program that is already sending.
+    if let Err(e) = job.upload_cap(Some(cap as u64)) {
+        return Ok((
+            Outcome::Dropped,
+            format!("Windows refused: {}", e.message()),
+        ));
+    }
+    let running = send_rate(&mut program, test_bytes)?;
+    job.upload_cap(None)?;
+    let after = send_rate(&mut program, first)?;
+    if verdict::upload_cap(before, cap, running, after) == Outcome::Pass {
+        return Ok((Outcome::Pass, line(running, after)));
+    }
+
+    // Then with the cap in place before the program first connects.
+    let (mut fresh, job) = uploader()?;
+    job.upload_cap(Some(cap as u64))?;
+    let early = send_rate(&mut fresh, test_bytes)?;
+    job.upload_cap(None)?;
+    let after = send_rate(&mut fresh, first)?;
+    if verdict::upload_cap(before, cap, early, after) == Outcome::Pass {
+        let detail = format!(
+            "only if set before the app connects. {}",
+            line(early, after)
+        );
+        return Ok((Outcome::Pass, detail));
+    }
+    Ok((
+        Outcome::Dropped,
+        format!(
+            "Windows took the setting but did not slow it. Running app {}; new app {}",
+            kb(running),
+            line(early, after)
         ),
     ))
 }
 
 /// `x` is where its window opens, so two of them do not cover each other.
 fn renderer(exe: &Path, x: u32) -> io::Result<(Worker, String)> {
-    let program = Worker::spawn(exe, &["render", &x.to_string()])?;
+    let x = x.to_string();
+    let mut args = vec!["render", x.as_str()];
+    if SOFTWARE_GPU.load(Ordering::Relaxed) {
+        args.push("warp");
+    }
+    let program = Worker::spawn(exe, &args)?;
     let name = program.expect("ready", ANSWER)?;
     Ok((program, name))
 }
