@@ -88,12 +88,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir sensor pawn
-          gh release download 0.2.11 -R namazso/PawnIO.Modules -D pawn
-          ls -l pawn
-          for z in pawn/*.zip; do unzip -o "$z" -d pawn/unzipped; done
+          gh release download 0.2.11 -R namazso/PawnIO.Modules -D pawn \
+            2>pawn.err || { echo "::error::download: $(tr '\n' ' ' <pawn.err)"; exit 1; }
+          echo "::notice::release files: $(ls pawn | tr '\n' ' ')"
+          for z in pawn/*; do 7z x -y -opawn/unzipped "$z" >/dev/null || true; done
+          echo "::notice::inside: $(find pawn/unzipped -type f -printf '%f ' | head -c 600)"
           for m in IntelMSR.bin AMDFamily17.bin; do
             f=$(find pawn -name "$m" | head -1)
-            test -n "$f"
+            test -n "$f" || { echo "::error::$m is not in the release"; exit 1; }
             cp "$f" sensor/
             echo "::notice::$m $(sha256sum "sensor/$m" | cut -d' ' -f1)"
           done
