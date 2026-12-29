@@ -4,6 +4,7 @@ mod check;
 mod controls;
 mod history;
 mod keep;
+mod lang;
 mod live;
 mod mini;
 mod network;
@@ -491,6 +492,11 @@ impl Conn {
             );
             this.chosen
                 .push("fortniteclient-win64-shipping.exe".to_owned());
+            // For screenshots in another language: `--show lang:id`.
+            if let Some(code) = show.and_then(|s| s.strip_prefix("lang:")) {
+                this.settings.language = code.to_owned();
+                this.apply_language();
+            }
             // For screenshots of the taskbar monitor: `--show strip:Graphs`.
             if let Some(style) = show.and_then(|s| s.strip_prefix("strip:")) {
                 this.settings.strip = style.to_owned();
@@ -504,6 +510,7 @@ impl Conn {
 
         widgets::set_units(this.settings.decimal, this.settings.bits, this.settings.iec);
         widgets::set_text_size(this.settings.text_size);
+        this.apply_language();
         this.apply_warnings();
         this.send(Command::Rate(this.settings.every.max(1)));
         #[cfg(windows)]
@@ -867,6 +874,25 @@ impl Conn {
     /// True while something that can crash or freeze is on.
     pub fn danger_on(&self) -> bool {
         self.wanted.contains_key(OTHERS) || self.wanted.values().any(Limits::is_dangerous)
+    }
+
+    /// The chosen language, or the one Windows shows.
+    pub fn apply_language(&self) {
+        let code = match self.settings.language.as_str() {
+            "" if self.demo => "en".to_owned(),
+            "" => {
+                #[cfg(windows)]
+                {
+                    lang::from_locale(&crate::sys::locale()).to_owned()
+                }
+                #[cfg(not(windows))]
+                {
+                    "en".to_owned()
+                }
+            }
+            chosen => chosen.to_owned(),
+        };
+        lang::set(&code);
     }
 
     pub fn apply_warnings(&mut self) {

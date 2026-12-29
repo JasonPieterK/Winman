@@ -8,6 +8,7 @@ use gpui::{
     fill, point, prelude::*, px, size, svg,
 };
 
+use super::lang::tr;
 use super::theme::Theme;
 
 pub fn icon(name: &str, side: f32, color: impl Into<Hsla>) -> AnyElement {
@@ -32,11 +33,12 @@ pub fn card(t: &Theme) -> Div {
 
 pub fn text(value: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
     let size = size * SCALE.load(Ordering::Relaxed) as f32 / 100.0;
+    let value = tr(value.into());
     div()
         .text_size(px(size))
         .line_height(px((size * 1.35).round()))
         .text_color(color)
-        .child(value.into())
+        .child(value)
 }
 
 pub fn strong(value: impl Into<SharedString>, size: f32, color: Rgba) -> Div {

@@ -6,6 +6,7 @@ use std::path::Path;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT,
 };
+use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
@@ -189,6 +190,14 @@ pub fn set_on_top(on: bool) {
         // SAFETY: only the order of our own window changes.
         let _ = unsafe { SetWindowPos(window, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) };
     }
+}
+
+/// The user's language as Windows names it, such as `id-ID`.
+pub fn locale() -> String {
+    let mut name = [0u16; 85];
+    // SAFETY: the buffer is the size Windows asks for.
+    let length = unsafe { GetUserDefaultLocaleName(&mut name) };
+    String::from_utf16_lossy(&name[..length.max(1) as usize - 1])
 }
 
 /// Every taskbar: the main one first, then those on other screens.

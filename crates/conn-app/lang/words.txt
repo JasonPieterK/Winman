@@ -1,0 +1,159 @@
+English|id|zh-CN|zh-TW|ja|ko|es|pt-BR|fr|de|ru|ar|hi|tr|vi
+Overview|Ringkasan|概览|總覽|概要|개요|Resumen|Visão geral|Aperçu|Übersicht|Обзор|نظرة عامة|अवलोकन|Genel bakış|Tổng quan
+Controls|Kendali|控制|控制|コントロール|제어|Controles|Controles|Commandes|Steuerung|Управление|التحكم|नियंत्रण|Kontroller|Điều khiển
+Processes|Proses|进程|處理程序|プロセス|프로세스|Procesos|Processos|Processus|Prozesse|Процессы|العمليات|प्रक्रियाएँ|İşlemler|Tiến trình
+Safety|Keamanan|安全|安全|安全|안전|Seguridad|Segurança|Sécurité|Sicherheit|Защита|السلامة|सुरक्षा|Güvenlik|An toàn
+Performance|Performa|性能|效能|パフォーマンス|성능|Rendimiento|Desempenho|Performances|Leistung|Производительность|الأداء|प्रदर्शन|Performans|Hiệu năng
+Perf.|Performa|性能|效能|性能|성능|Rend.|Desemp.|Perf.|Leistung|Произв.|الأداء|प्रदर्शन|Perf.|H.năng
+Services|Layanan|服务|服務|サービス|서비스|Servicios|Serviços|Services|Dienste|Службы|الخدمات|सेवाएँ|Hizmetler|Dịch vụ
+Startup|Mulai otomatis|启动项|啟動|スタートアップ|시작 프로그램|Inicio|Inicialização|Démarrage|Autostart|Автозагрузка|بدء التشغيل|स्टार्टअप|Başlangıç|Khởi động
+Network|Jaringan|网络|網路|ネットワーク|네트워크|Red|Rede|Réseau|Netzwerk|Сеть|الشبكة|नेटवर्क|Ağ|Mạng
+History|Riwayat|历史|歷史|履歴|기록|Historial|Histórico|Historique|Verlauf|История|السجل|इतिहास|Geçmiş|Lịch sử
+Settings|Pengaturan|设置|設定|設定|설정|Ajustes|Configurações|Réglages|Einstellungen|Настройки|الإعدادات|सेटिंग्स|Ayarlar|Cài đặt
+Undo|Urungkan|撤销|復原|元に戻す|실행 취소|Deshacer|Desfazer|Annuler|Rückgängig|Отменить|تراجع|पूर्ववत|Geri al|Hoàn tác
+ALL OFF|MATIKAN SEMUA|全部关闭|全部關閉|すべてオフ|모두 끄기|APAGAR TODO|DESLIGAR TUDO|TOUT ARRÊTER|ALLES AUS|ВСЁ ВЫКЛ|إيقاف الكل|सब बंद|TÜMÜ KAPAT|TẮT HẾT
+Light|Terang|浅色|淺色|ライト|밝게|Claro|Claro|Clair|Hell|Светлая|فاتح|हल्का|Açık|Sáng
+Dark|Gelap|深色|深色|ダーク|어둡게|Oscuro|Escuro|Sombre|Dunkel|Тёмная|داكن|गहरा|Koyu|Tối
+Sample data, nothing changes|Data contoh, tidak ada yang berubah|示例数据，不会改动任何内容|範例資料，不會變更任何內容|サンプルデータ。何も変わりません|예시 데이터, 아무것도 바뀌지 않음|Datos de ejemplo, nada cambia|Dados de exemplo, nada muda|Données d’exemple, rien ne change|Beispieldaten, nichts ändert sich|Примерные данные, ничего не меняется|بيانات تجريبية، لا شيء يتغير|नमूना डेटा, कुछ नहीं बदलता|Örnek veri, hiçbir şey değişmez|Dữ liệu mẫu, không thay đổi gì
+Run as administrator|Jalankan sebagai administrator|以管理员身份运行|以系統管理員身分執行|管理者として実行|관리자 권한으로 실행|Ejecutar como administrador|Executar como administrador|Exécuter en administrateur|Als Administrator ausführen|Запустить от администратора|تشغيل كمسؤول|व्यवस्थापक के रूप में चलाएँ|Yönetici olarak çalıştır|Chạy với quyền quản trị
+Hang guard off|Penjaga macet mati|卡死保护已关闭|當機保護已關閉|ハング防止オフ|멈춤 방지 꺼짐|Protección contra cuelgues apagada|Proteção contra travamentos desligada|Protection anti-blocage désactivée|Hängeschutz aus|Защита от зависания выкл|حماية التجمّد متوقفة|हैंग गार्ड बंद|Takılma koruması kapalı|Chống treo đã tắt
+Hang guard|Penjaga macet|卡死保护|當機保護|ハング防止|멈춤 방지|Protección contra cuelgues|Proteção contra travamentos|Protection anti-blocage|Hängeschutz|Защита от зависания|حماية التجمّد|हैंग गार्ड|Takılma koruması|Chống treo
+Hang guard is watching|Penjaga macet aktif|卡死保护正在监视|當機保護監看中|ハング防止が監視中|멈춤 방지 감시 중|La protección está vigilando|A proteção está atenta|La protection veille|Hängeschutz wacht|Защита следит|الحماية تراقب|हैंग गार्ड निगरानी में|Takılma koruması izliyor|Chống treo đang theo dõi
+Hang guard is off|Penjaga macet mati|卡死保护已关闭|當機保護已關閉|ハング防止はオフです|멈춤 방지가 꺼져 있음|La protección está apagada|A proteção está desligada|La protection est désactivée|Hängeschutz ist aus|Защита выключена|الحماية متوقفة|हैंग गार्ड बंद है|Takılma koruması kapalı|Chống treo đang tắt
+Turn on|Nyalakan|开启|開啟|オンにする|켜기|Activar|Ligar|Activer|Einschalten|Включить|تشغيل|चालू करें|Aç|Bật
+Turn off|Matikan|关闭|關閉|オフにする|끄기|Desactivar|Desligar|Désactiver|Ausschalten|Выключить|إيقاف|बंद करें|Kapat|Tắt
+Off|Mati|关|關|オフ|끔|No|Desl.|Non|Aus|Выкл|متوقف|बंद|Kapalı|Tắt
+On|Nyala|开|開|オン|켬|Sí|Lig.|Oui|An|Вкл|مفعّل|चालू|Açık|Bật
+CPU|CPU|CPU|CPU|CPU|CPU|CPU|CPU|CPU|CPU|ЦП|المعالج|CPU|CPU|CPU
+RAM|RAM|内存|記憶體|メモリ|메모리|RAM|RAM|RAM|RAM|ОЗУ|الذاكرة|RAM|RAM|RAM
+GPU|GPU|GPU|GPU|GPU|GPU|GPU|GPU|GPU|GPU|ГП|معالج الرسوم|GPU|GPU|GPU
+GPU memory|Memori GPU|显存|顯示記憶體|GPU メモリ|GPU 메모리|Memoria GPU|Memória da GPU|Mémoire GPU|GPU-Speicher|Память ГП|ذاكرة الرسوم|GPU मेमोरी|GPU belleği|Bộ nhớ GPU
+Disk|Disk|磁盘|磁碟|ディスク|디스크|Disco|Disco|Disque|Datenträger|Диск|القرص|डिस्क|Disk|Ổ đĩa
+Memory|Memori|内存|記憶體|メモリ|메모리|Memoria|Memória|Mémoire|Arbeitsspeicher|Память|الذاكرة|मेमोरी|Bellek|Bộ nhớ
+Chosen apps|Aplikasi pilihan|所选应用|所選應用程式|選んだアプリ|선택한 앱|Apps elegidas|Apps escolhidos|Applis choisies|Gewählte Apps|Выбранные программы|التطبيقات المختارة|चुने ऐप|Seçilen uygulamalar|Ứng dụng đã chọn
+Other apps|Aplikasi lain|其他应用|其他應用程式|他のアプリ|다른 앱|Otras apps|Outros apps|Autres applis|Andere Apps|Другие программы|تطبيقات أخرى|अन्य ऐप|Diğer uygulamalar|Ứng dụng khác
+Windows|Windows|Windows|Windows|Windows|Windows|Windows|Windows|Windows|Windows|Windows|ويندوز|Windows|Windows|Windows
+Free|Kosong|空闲|可用|空き|여유|Libre|Livre|Libre|Frei|Свободно|متاح|खाली|Boş|Trống
+Power is going to|Daya diberikan ke|性能优先给|效能優先給|性能の割り当て先|성능 집중 대상|La potencia va a|A potência vai para|La puissance va à|Leistung geht an|Мощность отдана|القوة موجهة إلى|शक्ति जा रही है|Güç şuna gidiyor|Ưu tiên sức mạnh cho
+No app has been given all|Belum ada aplikasi yang diberi semua|尚未给任何应用全部资源|尚未給任何應用程式全部資源|全力を割り当てたアプリなし|몰아주기 한 앱 없음|Ninguna app tiene todo|Nenhum app recebeu tudo|Aucune appli n’a tout reçu|Keine App hat alles|Никому не отдано всё|لم يُمنح أي تطبيق كل شيء|किसी ऐप को सब नहीं दिया|Hiçbir uygulamaya tümü verilmedi|Chưa ứng dụng nào được dồn hết
+Stop giving all|Hentikan beri semua|停止全部给予|停止全部給予|全力割り当てを止める|몰아주기 중지|Dejar de dar todo|Parar de dar tudo|Arrêter de tout donner|Nicht mehr alles geben|Перестать отдавать всё|إيقاف منح الكل|सब देना बंद करें|Tümünü vermeyi durdur|Ngừng dồn hết
+Not changed|Tidak diubah|未更改|未變更|変更なし|변경 없음|Sin cambios|Sem alteração|Inchangé|Unverändert|Не изменено|لم يتغير|बदला नहीं|Değişmedi|Chưa đổi
+Neutral|Netral|默认|預設|標準|기본|Neutro|Neutro|Neutre|Neutral|Нейтрально|محايد|सामान्य|Nötr|Trung tính
+All other apps|Semua aplikasi lain|所有其他应用|所有其他應用程式|他のすべてのアプリ|다른 모든 앱|Todas las demás apps|Todos os outros apps|Toutes les autres applis|Alle anderen Apps|Все остальные программы|كل التطبيقات الأخرى|बाकी सभी ऐप|Diğer tüm uygulamalar|Mọi ứng dụng khác
+Protected game|Game terlindungi|受保护的游戏|受保護的遊戲|保護されたゲーム|보호된 게임|Juego protegido|Jogo protegido|Jeu protégé|Geschütztes Spiel|Защищённая игра|لعبة محمية|संरक्षित गेम|Korumalı oyun|Game được bảo vệ
+CPU limit|Batas CPU|CPU 上限|CPU 上限|CPU 上限|CPU 제한|Límite de CPU|Limite de CPU|Limite CPU|CPU-Limit|Лимит ЦП|حد المعالج|CPU सीमा|CPU sınırı|Giới hạn CPU
+RAM in use|RAM terpakai|内存占用|使用中記憶體|使用中メモリ|사용 메모리|RAM en uso|RAM em uso|RAM utilisée|Belegter RAM|Занятая ОЗУ|الذاكرة المستخدمة|उपयोग में RAM|Kullanılan RAM|RAM đang dùng
+RAM total|Total RAM|内存总量|記憶體總量|メモリ総量|총 메모리|RAM total|RAM total|RAM totale|RAM gesamt|Всего ОЗУ|إجمالي الذاكرة|कुल RAM|Toplam RAM|Tổng RAM
+Frame cap|Batas FPS|帧率上限|幀率上限|フレーム上限|프레임 제한|Límite de FPS|Limite de FPS|Limite d’images|Bildratenlimit|Лимит кадров|حد الإطارات|फ्रेम सीमा|Kare sınırı|Giới hạn khung hình
+Upload cap|Batas unggah|上传上限|上傳上限|送信上限|업로드 제한|Límite de subida|Limite de upload|Limite d’envoi|Upload-Limit|Лимит отдачи|حد الرفع|अपलोड सीमा|Yükleme sınırı|Giới hạn tải lên
+No cap|Tanpa batas|无上限|無上限|上限なし|제한 없음|Sin límite|Sem limite|Sans limite|Kein Limit|Без лимита|بلا حد|कोई सीमा नहीं|Sınır yok|Không giới hạn
+Danger|Bahaya|危险|危險|危険|위험|Peligro|Perigo|Danger|Gefahr|Опасно|خطر|ख़तरा|Tehlike|Nguy hiểm
+Caution|Hati-hati|注意|注意|注意|주의|Precaución|Cuidado|Prudence|Vorsicht|Осторожно|تنبيه|सावधानी|Dikkat|Thận trọng
+Safe|Aman|安全|安全|安全|안전|Seguro|Seguro|Sûr|Sicher|Безопасно|آمن|सुरक्षित|Güvenli|An toàn
+Share of the whole PC. Low values stutter.|Bagian dari seluruh PC. Nilai rendah bikin patah-patah.|占整台电脑的比例。过低会卡顿。|佔整台電腦的比例。過低會卡頓。|PC 全体に対する割合。低いとカクつきます。|PC 전체 대비 비율. 낮으면 끊깁니다.|Parte de todo el PC. Valores bajos dan tirones.|Parte do PC inteiro. Valores baixos engasgam.|Part du PC entier. Trop bas, ça saccade.|Anteil am ganzen PC. Niedrige Werte ruckeln.|Доля всего ПК. Низкие значения — рывки.|حصة من الجهاز كله. القيم المنخفضة تسبب التقطيع.|पूरे PC का हिस्सा। कम मान अटकते हैं।|Tüm PC'nin payı. Düşük değerler takılır.|Phần của cả máy. Thấp quá sẽ giật.
+Whole app. It gets slower.|Seluruh aplikasi. Jadi lebih lambat.|整个应用。会变慢。|整個應用程式。會變慢。|アプリ全体。遅くなります。|앱 전체. 느려집니다.|Toda la app. Irá más lenta.|O app inteiro. Fica mais lento.|Toute l’appli. Elle ralentit.|Ganze App. Sie wird langsamer.|Вся программа. Станет медленнее.|التطبيق كله. يصبح أبطأ.|पूरा ऐप। धीमा होगा।|Uygulamanın tamamı. Yavaşlar.|Cả ứng dụng. Sẽ chậm hơn.
+Whole app stops growing. It can crash.|Seluruh aplikasi berhenti membesar. Bisa crash.|整个应用不能再增长。可能崩溃。|整個應用程式不能再增加。可能當掉。|アプリ全体が増やせなくなります。落ちることがあります。|앱 전체가 더 못 늘어남. 충돌할 수 있음.|La app no crece más. Puede cerrarse sola.|O app para de crescer. Pode travar.|L’appli ne grossit plus. Elle peut planter.|App wächst nicht weiter. Sie kann abstürzen.|Программа перестаёт расти. Может упасть.|يتوقف نمو التطبيق. قد ينهار.|ऐप बढ़ना बंद। क्रैश हो सकता है।|Uygulama büyüyemez. Çökebilir.|Ứng dụng không phình thêm. Có thể sập.
+NVIDIA only. Restart the app after.|Hanya NVIDIA. Mulai ulang aplikasinya.|仅限 NVIDIA。之后需重启应用。|僅限 NVIDIA。之後需重啟應用程式。|NVIDIA のみ。後でアプリを再起動。|NVIDIA 전용. 적용 후 앱 재시작.|Solo NVIDIA. Reinicia la app después.|Só NVIDIA. Reinicie o app depois.|NVIDIA seulement. Relancez l’appli.|Nur NVIDIA. App danach neu starten.|Только NVIDIA. Потом перезапустите.|NVIDIA فقط. أعد تشغيل التطبيق بعدها.|सिर्फ NVIDIA। बाद में ऐप फिर शुरू करें।|Yalnızca NVIDIA. Sonra uygulamayı yeniden başlatın.|Chỉ NVIDIA. Khởi động lại ứng dụng.
+Only connections opened after you set it.|Hanya koneksi yang dibuka setelah diatur.|只影响设置后新建的连接。|只影響設定後新建的連線。|設定後に開いた接続だけに効きます。|설정 후 연결에만 적용.|Solo conexiones abiertas después.|Só conexões abertas depois.|Seules les connexions ouvertes après.|Nur danach geöffnete Verbindungen.|Только новые соединения.|يسري على الاتصالات الجديدة فقط.|सिर्फ़ बाद में खुले कनेक्शन।|Yalnızca sonradan açılan bağlantılar.|Chỉ kết nối mở sau khi đặt.
+CPU priority|Prioritas CPU|CPU 优先级|CPU 優先順序|CPU 優先度|CPU 우선순위|Prioridad de CPU|Prioridade de CPU|Priorité CPU|CPU-Priorität|Приоритет ЦП|أولوية المعالج|CPU प्राथमिकता|CPU önceliği|Ưu tiên CPU
+GPU priority|Prioritas GPU|GPU 优先级|GPU 優先順序|GPU 優先度|GPU 우선순위|Prioridad de GPU|Prioridade de GPU|Priorité GPU|GPU-Priorität|Приоритет ГП|أولوية الرسوم|GPU प्राथमिकता|GPU önceliği|Ưu tiên GPU
+RAM priority|Prioritas RAM|内存优先级|記憶體優先順序|メモリ優先度|메모리 우선순위|Prioridad de RAM|Prioridade de RAM|Priorité RAM|RAM-Priorität|Приоритет ОЗУ|أولوية الذاكرة|RAM प्राथमिकता|RAM önceliği|Ưu tiên RAM
+Disk priority|Prioritas disk|磁盘优先级|磁碟優先順序|ディスク優先度|디스크 우선순위|Prioridad de disco|Prioridade de disco|Priorité disque|Datenträgerpriorität|Приоритет диска|أولوية القرص|डिस्क प्राथमिकता|Disk önceliği|Ưu tiên ổ đĩa
+Graphics card|Kartu grafis|显卡|顯示卡|グラフィックカード|그래픽 카드|Tarjeta gráfica|Placa de vídeo|Carte graphique|Grafikkarte|Видеокарта|بطاقة الرسوم|ग्राफ़िक्स कार्ड|Ekran kartı|Card đồ họa
+Windows decides|Windows yang tentukan|由 Windows 决定|由 Windows 決定|Windows に任せる|Windows가 결정|Decide Windows|O Windows decide|Windows décide|Windows entscheidet|Решает Windows|يقرر ويندوز|Windows तय करे|Windows karar verir|Windows quyết định
+Power saving|Hemat daya|节能|省電|省電力|절전|Ahorro de energía|Economia de energia|Économie d’énergie|Energiesparen|Энергосбережение|توفير الطاقة|बिजली बचत|Güç tasarrufu|Tiết kiệm điện
+High performance|Performa tinggi|高性能|高效能|高パフォーマンス|고성능|Alto rendimiento|Alto desempenho|Hautes performances|Höchstleistung|Высокая производительность|أداء عالٍ|उच्च प्रदर्शन|Yüksek performans|Hiệu năng cao
+Efficiency|Efisiensi|效率模式|效率模式|効率モード|효율 모드|Eficiencia|Eficiência|Efficacité|Effizienz|Эффективность|الكفاءة|दक्षता|Verimlilik|Tiết kiệm
+Cores|Inti|核心|核心|コア|코어|Núcleos|Núcleos|Cœurs|Kerne|Ядра|الأنوية|कोर|Çekirdekler|Nhân
+Low|Rendah|低|低|低|낮음|Baja|Baixa|Basse|Niedrig|Низкий|منخفضة|कम|Düşük|Thấp
+Normal|Normal|正常|一般|通常|보통|Normal|Normal|Normale|Normal|Обычный|عادية|सामान्य|Normal|Thường
+High|Tinggi|高|高|高|높음|Alta|Alta|Haute|Hoch|Высокий|عالية|ऊँची|Yüksek|Cao
+Realtime|Realtime|实时|即時|リアルタイム|실시간|Tiempo real|Tempo real|Temps réel|Echtzeit|Реального времени|الوقت الفعلي|रियलटाइम|Gerçek zamanlı|Thời gian thực
+Below normal|Di bawah normal|低于正常|低於一般|通常以下|낮은 우선|Inferior a normal|Abaixo do normal|Inférieure à la normale|Unter normal|Ниже среднего|أقل من العادية|सामान्य से कम|Normalin altı|Dưới thường
+Above normal|Di atas normal|高于正常|高於一般|通常以上|높은 우선|Superior a normal|Acima do normal|Supérieure à la normale|Über normal|Выше среднего|أعلى من العادية|सामान्य से ऊपर|Normalin üstü|Trên thường
+Pause|Jeda|暂停|暫停|一時停止|일시 중지|Pausar|Pausar|Pause|Pausieren|Пауза|إيقاف مؤقت|रोकें|Duraklat|Tạm dừng
+Resume|Lanjutkan|继续|繼續|再開|다시 시작|Reanudar|Retomar|Reprendre|Fortsetzen|Продолжить|استئناف|जारी रखें|Sürdür|Tiếp tục
+Close app|Tutup aplikasi|关闭应用|關閉應用程式|アプリを閉じる|앱 닫기|Cerrar app|Fechar app|Fermer l’appli|App schließen|Закрыть программу|إغلاق التطبيق|ऐप बंद करें|Uygulamayı kapat|Đóng ứng dụng
+Give all|Beri semua|全部给它|全部給它|全力を割り当て|몰아주기|Dar todo|Dar tudo|Tout donner|Alles geben|Отдать всё|امنحه الكل|सब दें|Tümünü ver|Dồn hết
+Save|Simpan|保存|儲存|保存|저장|Guardar|Salvar|Enregistrer|Speichern|Сохранить|حفظ|सहेजें|Kaydet|Lưu
+Cancel|Batal|取消|取消|キャンセル|취소|Cancelar|Cancelar|Annuler|Abbrechen|Отмена|إلغاء|रद्द करें|İptal|Hủy
+Apply|Terapkan|应用|套用|適用|적용|Aplicar|Aplicar|Appliquer|Anwenden|Применить|تطبيق|लागू करें|Uygula|Áp dụng
+Keep|Pertahankan|保留|保留|維持|유지|Conservar|Manter|Garder|Behalten|Оставить|إبقاء|रखें|Koru|Giữ
+Put back|Kembalikan|还原|還原|元に戻す|되돌리기|Revertir|Reverter|Rétablir|Zurücksetzen|Вернуть|إرجاع|वापस करें|Geri koy|Trả lại
+Close|Tutup|关闭|關閉|閉じる|닫기|Cerrar|Fechar|Fermer|Schließen|Закрыть|إغلاق|बंद करें|Kapat|Đóng
+Continue|Lanjut|继续|繼續|続行|계속|Continuar|Continuar|Continuer|Weiter|Далее|متابعة|आगे बढ़ें|Devam|Tiếp tục
+I understand|Saya mengerti|我已了解|我瞭解|理解しました|이해했습니다|Entendido|Entendi|J’ai compris|Verstanden|Я понимаю|فهمت|मैं समझता हूँ|Anladım|Tôi hiểu
+Conn can slow, freeze or crash this PC|Conn bisa memperlambat, membekukan, atau membuat PC ini crash|Conn 可能让这台电脑变慢、卡死或崩溃|Conn 可能讓這台電腦變慢、當機或崩潰|Conn は PC を遅くしたり、固めたり、落としたりすることがあります|Conn은 PC를 느리게 하거나 멈추거나 다운시킬 수 있습니다|Conn puede ralentizar, congelar o colgar este PC|O Conn pode deixar lento, travar ou derrubar este PC|Conn peut ralentir, figer ou faire planter ce PC|Conn kann diesen PC verlangsamen, einfrieren oder abstürzen lassen|Conn может замедлить, заморозить или уронить этот ПК|قد يبطئ Conn هذا الجهاز أو يجمّده أو يعطله|Conn इस PC को धीमा, जाम या क्रैश कर सकता है|Conn bu PC'yi yavaşlatabilir, dondurabilir veya çökertebilir|Conn có thể làm máy chậm, treo hoặc sập
+Danger confirms cannot be switched off.|Konfirmasi bahaya tidak bisa dimatikan.|危险确认无法关闭。|危險確認無法關閉。|危険の確認はオフにできません。|위험 확인은 끌 수 없습니다.|Las confirmaciones de peligro no se pueden desactivar.|Confirmações de perigo não podem ser desligadas.|Les confirmations de danger restent activées.|Gefahrenabfragen lassen sich nicht abschalten.|Подтверждения опасности не отключаются.|لا يمكن إيقاف تأكيدات الخطر.|ख़तरे की पुष्टि बंद नहीं होती।|Tehlike onayları kapatılamaz.|Không thể tắt xác nhận nguy hiểm.
+Turn the hang guard off?|Matikan penjaga macet?|要关闭卡死保护吗？|要關閉當機保護嗎？|ハング防止をオフにしますか？|멈춤 방지를 끌까요?|¿Desactivar la protección?|Desligar a proteção?|Désactiver la protection ?|Hängeschutz ausschalten?|Выключить защиту?|إيقاف حماية التجمّد؟|हैंग गार्ड बंद करें?|Takılma koruması kapatılsın mı?|Tắt chống treo?
+Turn it off|Matikan|关闭它|關閉它|オフにする|끄기|Desactivarla|Desligar|La désactiver|Ausschalten|Выключить|أوقفها|बंद करें|Kapat|Tắt đi
+Search: name, pid:, user:, cmd:|Cari: nama, pid:, user:, cmd:|搜索：名称、pid:、user:、cmd:|搜尋：名稱、pid:、user:、cmd:|検索: 名前、pid:、user:、cmd:|검색: 이름, pid:, user:, cmd:|Buscar: nombre, pid:, user:, cmd:|Buscar: nome, pid:, user:, cmd:|Rechercher : nom, pid:, user:, cmd:|Suche: Name, pid:, user:, cmd:|Поиск: имя, pid:, user:, cmd:|بحث: الاسم، pid:، user:، cmd:|खोजें: नाम, pid:, user:, cmd:|Ara: ad, pid:, user:, cmd:|Tìm: tên, pid:, user:, cmd:
+Columns|Kolom|列|欄位|列|열|Columnas|Colunas|Colonnes|Spalten|Столбцы|الأعمدة|कॉलम|Sütunlar|Cột
+Tools|Alat|工具|工具|ツール|도구|Herramientas|Ferramentas|Outils|Werkzeuge|Инструменты|أدوات|औज़ार|Araçlar|Công cụ
+Apps|Aplikasi|应用|應用程式|アプリ|앱|Apps|Apps|Applis|Apps|Программы|التطبيقات|ऐप|Uygulamalar|Ứng dụng
+Tree|Pohon|树状|樹狀|ツリー|트리|Árbol|Árvore|Arborescence|Baum|Дерево|شجرة|ट्री|Ağaç|Cây
+List|Daftar|列表|清單|一覧|목록|Lista|Lista|Liste|Liste|Список|قائمة|सूची|Liste|Danh sách
+End task|Akhiri tugas|结束任务|結束工作|タスクの終了|작업 끝내기|Finalizar tarea|Finalizar tarefa|Fin de tâche|Task beenden|Снять задачу|إنهاء المهمة|कार्य समाप्त|Görevi sonlandır|Kết thúc
+End tree|Akhiri pohon|结束进程树|結束處理程序樹|ツリーを終了|트리 끝내기|Finalizar árbol|Finalizar árvore|Arrêter l’arborescence|Baum beenden|Завершить дерево|إنهاء الشجرة|ट्री समाप्त|Ağacı sonlandır|Kết thúc cả cây
+Suspend|Bekukan|挂起|暫止|中断|일시 중단|Suspender|Suspender|Suspendre|Anhalten|Приостановить|تعليق|निलंबित|Askıya al|Đình chỉ
+Open folder|Buka folder|打开文件夹|開啟資料夾|フォルダーを開く|폴더 열기|Abrir carpeta|Abrir pasta|Ouvrir le dossier|Ordner öffnen|Открыть папку|فتح المجلد|फ़ोल्डर खोलें|Klasörü aç|Mở thư mục
+Copy path|Salin path|复制路径|複製路徑|パスをコピー|경로 복사|Copiar ruta|Copiar caminho|Copier le chemin|Pfad kopieren|Копировать путь|نسخ المسار|पथ कॉपी करें|Yolu kopyala|Chép đường dẫn
+Export|Ekspor|导出|匯出|書き出し|내보내기|Exportar|Exportar|Exporter|Exportieren|Экспорт|تصدير|निर्यात|Dışa aktar|Xuất
+Import|Impor|导入|匯入|読み込み|가져오기|Importar|Importar|Importer|Importieren|Импорт|استيراد|आयात|İçe aktar|Nhập
+Start|Mulai|启动|啟動|開始|시작|Iniciar|Iniciar|Démarrer|Starten|Запустить|بدء|शुरू करें|Başlat|Bắt đầu
+Stop|Hentikan|停止|停止|停止|중지|Detener|Parar|Arrêter|Beenden|Остановить|إيقاف|रोकें|Durdur|Dừng
+Restart|Mulai ulang|重启|重新啟動|再起動|다시 시작|Reiniciar|Reiniciar|Redémarrer|Neu starten|Перезапустить|إعادة التشغيل|फिर शुरू करें|Yeniden başlat|Khởi động lại
+Delete|Hapus|删除|刪除|削除|삭제|Eliminar|Excluir|Supprimer|Löschen|Удалить|حذف|मिटाएँ|Sil|Xóa
+Disable|Nonaktifkan|禁用|停用|無効化|사용 안 함|Deshabilitar|Desativar|Désactiver|Deaktivieren|Отключить|تعطيل|अक्षम करें|Devre dışı|Vô hiệu
+Running|Berjalan|正在运行|執行中|実行中|실행 중|En ejecución|Em execução|En cours|Läuft|Работает|قيد التشغيل|चल रही|Çalışıyor|Đang chạy
+Stopped|Berhenti|已停止|已停止|停止|중지됨|Detenido|Parado|Arrêté|Beendet|Остановлена|متوقفة|रुकी|Durdu|Đã dừng
+All|Semua|全部|全部|すべて|전체|Todo|Tudo|Tout|Alle|Все|الكل|सभी|Tümü|Tất cả
+Name|Nama|名称|名稱|名前|이름|Nombre|Nome|Nom|Name|Имя|الاسم|नाम|Ad|Tên
+Status|Status|状态|狀態|状態|상태|Estado|Status|État|Status|Состояние|الحالة|स्थिति|Durum|Trạng thái
+User|Pengguna|用户|使用者|ユーザー|사용자|Usuario|Usuário|Utilisateur|Benutzer|Пользователь|المستخدم|उपयोगकर्ता|Kullanıcı|Người dùng
+Threads|Thread|线程|執行緒|スレッド|스레드|Subprocesos|Threads|Threads|Threads|Потоки|المسارات|थ्रेड|İş parçacığı|Luồng
+Handles|Handle|句柄|控制代碼|ハンドル|핸들|Identificadores|Identificadores|Descripteurs|Handles|Дескрипторы|المقابض|हैंडल|Tanıtıcılar|Handle
+Path|Path|路径|路徑|パス|경로|Ruta|Caminho|Chemin|Pfad|Путь|المسار|पथ|Yol|Đường dẫn
+Command line|Baris perintah|命令行|命令列|コマンドライン|명령줄|Línea de comandos|Linha de comando|Ligne de commande|Befehlszeile|Командная строка|سطر الأوامر|कमांड लाइन|Komut satırı|Dòng lệnh
+Description|Deskripsi|描述|描述|説明|설명|Descripción|Descrição|Description|Beschreibung|Описание|الوصف|विवरण|Açıklama|Mô tả
+Company|Perusahaan|公司|公司|会社名|회사|Empresa|Empresa|Éditeur|Firma|Компания|الشركة|कंपनी|Şirket|Công ty
+Version|Versi|版本|版本|バージョン|버전|Versión|Versão|Version|Version|Версия|الإصدار|संस्करण|Sürüm|Phiên bản
+Connections|Koneksi|连接|連線|接続|연결|Conexiones|Conexões|Connexions|Verbindungen|Соединения|الاتصالات|कनेक्शन|Bağlantılar|Kết nối
+Receiving|Menerima|接收|接收|受信|수신|Recibiendo|Recebendo|Réception|Empfang|Приём|الاستقبال|प्राप्त|Alınan|Đang nhận
+Sending|Mengirim|发送|傳送|送信|송신|Enviando|Enviando|Envoi|Senden|Отправка|الإرسال|भेजा|Gönderilen|Đang gửi
+Colours|Warna|颜色|色彩|配色|색상|Colores|Cores|Couleurs|Farben|Цвета|الألوان|रंग|Renkler|Màu
+Dark or light.|Gelap atau terang.|深色或浅色。|深色或淺色。|ダークかライト。|어둡게 또는 밝게.|Oscuro o claro.|Escuro ou claro.|Sombre ou clair.|Dunkel oder hell.|Тёмные или светлые.|داكن أو فاتح.|गहरा या हल्का।|Koyu veya açık.|Tối hoặc sáng.
+Language|Bahasa|语言|語言|言語|언어|Idioma|Idioma|Langue|Sprache|Язык|اللغة|भाषा|Dil|Ngôn ngữ
+Close keeps Conn running|Tutup, Conn tetap berjalan|关闭后 Conn 继续运行|關閉後 Conn 繼續執行|閉じても Conn は動作|닫아도 계속 실행|Al cerrar, Conn sigue|Fechar mantém o Conn|Fermer garde Conn actif|Schließen lässt Conn laufen|Закрытие не завершает Conn|الإغلاق يُبقي Conn يعمل|बंद करने पर भी चालू|Kapatınca Conn çalışmaya devam eder|Đóng vẫn chạy Conn
+Stay on top|Selalu di atas|置顶|最上層顯示|常に手前に表示|항상 위|Siempre visible|Sempre no topo|Toujours au premier plan|Immer im Vordergrund|Поверх окон|دائماً في المقدمة|सबसे ऊपर|Her zaman üstte|Luôn trên cùng
+Start when you sign in|Mulai saat masuk Windows|登录时启动|登入時啟動|サインイン時に起動|로그인 시 시작|Iniciar al entrar|Iniciar ao entrar|Lancer à la connexion|Bei Anmeldung starten|Запуск при входе|البدء عند تسجيل الدخول|साइन-इन पर शुरू|Oturum açınca başlat|Chạy khi đăng nhập
+Open on|Buka di halaman|启动页面|啟動頁面|最初のページ|첫 화면|Abrir en|Abrir em|Ouvrir sur|Startseite|Открывать на|افتح على|पहला पेज|Açılış sayfası|Trang mở đầu
+Text size|Ukuran teks|文字大小|文字大小|文字サイズ|글자 크기|Tamaño de texto|Tamanho do texto|Taille du texte|Textgröße|Размер текста|حجم النص|अक्षर आकार|Yazı boyutu|Cỡ chữ
+Graphs|Grafik|图表|圖表|グラフ|그래프|Gráficas|Gráficos|Graphiques|Diagramme|Графики|الرسوم البيانية|ग्राफ़|Grafikler|Biểu đồ
+Monitoring|Pemantauan|监控|監控|モニタリング|모니터링|Supervisión|Monitoramento|Surveillance|Überwachung|Мониторинг|المراقبة|निगरानी|İzleme|Giám sát
+Small monitor|Monitor kecil|迷你监视器|迷你監視器|小型モニター|미니 모니터|Monitor pequeño|Monitor pequeno|Petit moniteur|Kleiner Monitor|Мини-монитор|مراقب صغير|छोटा मॉनिटर|Küçük izleyici|Màn hình nhỏ
+Taskbar monitor|Monitor taskbar|任务栏监视器|工作列監視器|タスクバーモニター|작업 표시줄 모니터|Monitor en la barra|Monitor na barra|Moniteur de barre des tâches|Taskleisten-Monitor|Монитор на панели задач|مراقب شريط المهام|टास्कबार मॉनिटर|Görev çubuğu izleyicisi|Màn hình trên thanh tác vụ
+Updates|Pembaruan|更新|更新|更新|업데이트|Actualizaciones|Atualizações|Mises à jour|Updates|Обновления|التحديثات|अपडेट|Güncellemeler|Cập nhật
+About|Tentang|关于|關於|情報|정보|Acerca de|Sobre|À propos|Über|О программе|حول|परिचय|Hakkında|Giới thiệu
+AI access|Akses AI|AI 访问|AI 存取|AI アクセス|AI 접근|Acceso de IA|Acesso de IA|Accès IA|KI-Zugriff|Доступ для ИИ|وصول الذكاء الاصطناعي|AI पहुँच|Yapay zekâ erişimi|Truy cập AI
+Background service|Layanan latar belakang|后台服务|背景服務|バックグラウンドサービス|백그라운드 서비스|Servicio en segundo plano|Serviço em segundo plano|Service d’arrière-plan|Hintergrunddienst|Фоновая служба|خدمة الخلفية|पृष्ठभूमि सेवा|Arka plan hizmeti|Dịch vụ nền
+Install|Pasang|安装|安裝|インストール|설치|Instalar|Instalar|Installer|Installieren|Установить|تثبيت|इंस्टॉल करें|Yükle|Cài đặt
+Remove|Hapus|移除|移除|削除|제거|Quitar|Remover|Retirer|Entfernen|Удалить|إزالة|हटाएँ|Kaldır|Gỡ
+Power plan|Paket daya|电源计划|電源計劃|電源プラン|전원 관리 옵션|Plan de energía|Plano de energia|Mode d’alimentation|Energiesparplan|План питания|خطة الطاقة|पावर प्लान|Güç planı|Chế độ nguồn
+Graphics card power|Daya kartu grafis|显卡功耗|顯示卡功耗|GPU の電力|그래픽 카드 전력|Potencia de la gráfica|Energia da placa|Puissance de la carte|GPU-Leistung|Мощность видеокарты|طاقة بطاقة الرسوم|ग्राफ़िक्स कार्ड पावर|Ekran kartı gücü|Công suất card
+Processor temperature|Suhu prosesor|处理器温度|處理器溫度|CPU 温度|프로세서 온도|Temperatura del procesador|Temperatura do processador|Température du processeur|Prozessortemperatur|Температура процессора|حرارة المعالج|प्रोसेसर तापमान|İşlemci sıcaklığı|Nhiệt độ CPU
+Temperature|Suhu|温度|溫度|温度|온도|Temperatura|Temperatura|Température|Temperatur|Температура|الحرارة|तापमान|Sıcaklık|Nhiệt độ
+Speed|Kecepatan|速度|速度|速度|속도|Velocidad|Velocidade|Vitesse|Takt|Скорость|السرعة|गति|Hız|Tốc độ
+Size|Ukuran|容量|大小|サイズ|크기|Tamaño|Tamanho|Taille|Größe|Размер|الحجم|आकार|Boyut|Dung lượng
+Reading|Membaca|读取|讀取|読み取り|읽기|Lectura|Leitura|Lecture|Lesen|Чтение|القراءة|पढ़ना|Okuma|Đọc
+Writing|Menulis|写入|寫入|書き込み|쓰기|Escritura|Gravação|Écriture|Schreiben|Запись|الكتابة|लिखना|Yazma|Ghi
+In use|Terpakai|使用中|使用中|使用中|사용 중|En uso|Em uso|Utilisé|Belegt|Занято|المستخدم|उपयोग में|Kullanımda|Đang dùng
+Available|Tersedia|可用|可用|利用可能|사용 가능|Disponible|Disponível|Disponible|Verfügbar|Доступно|المتاح|उपलब्ध|Kullanılabilir|Còn trống
+Up time|Waktu aktif|运行时间|運作時間|稼働時間|가동 시간|Tiempo activo|Tempo ativo|Disponibilité|Laufzeit|Время работы|مدة التشغيل|चालू समय|Açık kalma süresi|Thời gian chạy
+Battery|Baterai|电池|電池|バッテリー|배터리|Batería|Bateria|Batterie|Akku|Батарея|البطارية|बैटरी|Pil|Pin
+Record|Rekaman|记录|記錄|記録|기록|Registro|Registro|Relevé|Aufzeichnung|Запись|تسجيل|रिकॉर्ड|Kayıt|Bản ghi
+Earlier|Lebih lama|更早|更早|前へ|이전|Antes|Antes|Avant|Früher|Раньше|أقدم|पहले|Önce|Trước
+Later|Lebih baru|更晚|更晚|次へ|이후|Después|Depois|Après|Später|Позже|أحدث|बाद में|Sonra|Sau
+Heat map|Peta panas|热力图|熱度圖|ヒートマップ|히트맵|Mapa de calor|Mapa de calor|Carte thermique|Wärmekarte|Тепловая карта|خريطة حرارية|हीट मैप|Isı haritası|Bản đồ nhiệt
+Copy setup|Salin pengaturan|复制配置|複製設定|設定をコピー|설정 복사|Copiar configuración|Copiar configuração|Copier la configuration|Einrichtung kopieren|Копировать настройку|نسخ الإعداد|सेटअप कॉपी करें|Kurulumu kopyala|Chép cấu hình
+Settings and saved values imported.|Pengaturan dan nilai tersimpan diimpor.|已导入设置和保存的数值。|已匯入設定和儲存的數值。|設定と保存値を読み込みました。|설정과 저장 값을 가져왔습니다.|Ajustes y valores importados.|Configurações e valores importados.|Réglages et valeurs importés.|Einstellungen und Werte importiert.|Настройки и значения импортированы.|تم استيراد الإعدادات والقيم.|सेटिंग्स और सहेजे मान आयात हुए।|Ayarlar ve değerler içe aktarıldı.|Đã nhập cài đặt và giá trị.

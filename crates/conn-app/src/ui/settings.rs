@@ -9,6 +9,7 @@ use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, pr
 const WEBSITE: &str = "REPLACE_ME_WEBSITE";
 const GUIDE: &str = include_str!("../../../../docs/CONN-APP.txt");
 
+use super::lang;
 use super::strip;
 use super::widgets::{Look, button, card, icon, strong, text};
 use super::{Conn, Dialog, Page};
@@ -385,7 +386,7 @@ impl Conn {
             "set-strip",
             &styles,
             now,
-            82.,
+            59.,
             true,
             |this, i| {
                 this.settings.strip = i
@@ -419,6 +420,62 @@ impl Conn {
             ))
             .child(div().flex().flex_wrap().child(strip_style))
             .child(div().flex().child(strip_side));
+
+        let chosen = self.settings.language.clone();
+        let chips = std::iter::once(("", "Windows"))
+            .chain(lang::LANGUAGES)
+            .enumerate()
+            .map(|(i, (code, name))| {
+                let on = chosen == code;
+                div()
+                    .id(("language", i))
+                    .h(px(28.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(if on { t.acc } else { t.line })
+                    .cursor_pointer()
+                    .child(text(name, 12.5, if on { t.t1 } else { t.t3 }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.language = code.to_owned();
+                        this.apply_language();
+                        this.store_settings();
+                        cx.notify();
+                    }))
+            });
+        let language = card(&t)
+            .p(px(18.))
+            .gap(px(10.))
+            .child(heading("Language"))
+            .child(div().flex().flex_wrap().gap(px(6.)).children(chips))
+            .child(text(
+                "Longer explanations stay English. Arabic keeps the left to right layout.",
+                12.,
+                t.t3,
+            ))
+            .child(
+                div().flex().child(
+                    button(
+                        &t,
+                        "words",
+                        "download",
+                        "Save the words to edit",
+                        Look::Quiet,
+                    )
+                    .h(px(36.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let code = match this.settings.language.as_str() {
+                            "" => "en",
+                            chosen => chosen,
+                        };
+                        let words = lang::template(code);
+                        this.save_document(&format!("conn-words-{code}.txt"), &words);
+                        cx.notify();
+                    })),
+                ),
+            );
 
         let monitor = button(&t, "set-mini", "window", "Open", Look::Quiet)
             .h(px(36.))
@@ -847,6 +904,7 @@ impl Conn {
                     .min_w_0()
                     .gap(px(12.))
                     .child(window)
+                    .child(language)
                     .child(readings)
                     .child(updates),
             )
