@@ -5,7 +5,7 @@ use conn_core::saved;
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
 use super::widgets::{Look, button, card, icon, strong, text};
-use super::{Conn, Page};
+use super::{Conn, Dialog, Page};
 use crate::worker::Command;
 
 /// The pages Conn can open on.
@@ -224,6 +224,44 @@ impl Conn {
                 t.t3,
             ));
 
+        let sensor_on = self.settings.cpu_sensor;
+        let use_it = self.on_off(
+            "set-sensor",
+            sensor_on,
+            |this, on| {
+                this.settings.cpu_sensor = on;
+                this.send(Command::CpuSensor(on));
+                this.store_settings();
+            },
+            cx,
+        );
+        let sensor = card(&t)
+            .p(px(18.))
+            .gap(px(10.))
+            .child(heading("Processor temperature"))
+            .child(text(
+                "Needs the PawnIO driver, a separate signed driver. Anti-cheat may object to it.",
+                12.5,
+                t.t2,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        button(&t, "get-driver", "download", "Get the driver", Look::Quiet)
+                            .h(px(36.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dialog = Some(Dialog::GetDriver);
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(use_it),
+            )
+            .child(text(self.sensor.words(), 12., t.t3));
+
         div()
             .id("settings")
             .flex()
@@ -239,10 +277,21 @@ impl Conn {
                     .w(px(400.))
                     .flex_none()
                     .gap(px(12.))
+                    .child(sensor)
                     .child(power)
                     .child(install),
             )
             .into_any_element()
+    }
+
+    /// Open a web page in the user's browser.
+    pub(super) fn open_link(&mut self, url: &str) {
+        #[cfg(windows)]
+        if !self.demo {
+            crate::sys::open_link(url);
+            return;
+        }
+        self.notice = Some(format!("Would open {url}"));
     }
 
     fn set_at_sign_in(&mut self, on: bool) {

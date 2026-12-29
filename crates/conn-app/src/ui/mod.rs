@@ -28,6 +28,7 @@ use conn_core::power::Plan as PowerPlan;
 use conn_core::saved::{self, Saved, Settings};
 use conn_core::services::{Action, Service};
 use conn_core::startup::{Item, Place};
+use conn_core::thermal::Sensor;
 use conn_core::{App as PcApp, Connection, Kind, Limits, Machine, Reading};
 use futures::StreamExt;
 use gpui::{
@@ -47,6 +48,8 @@ pub const OTHERS: &str = "*others";
 const HISTORY: usize = 60;
 const KEEP_FOR: Duration = Duration::from_secs(15);
 const TWEEN: Duration = Duration::from_millis(320);
+/// The official releases of the sensor driver.
+const DRIVER_PAGE: &str = "https://github.com/namazso/PawnIO.Setup/releases";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
@@ -219,6 +222,7 @@ enum Dialog {
         key: String,
     },
     Cut(Connection),
+    GetDriver,
 }
 
 type Plan = (BTreeMap<String, Limits>, Vec<String>);
@@ -280,6 +284,7 @@ pub struct Conn {
     pub plans: Vec<PowerPlan>,
     pub active_plan: Option<u128>,
     pub at_sign_in: bool,
+    pub sensor: Sensor,
     pub installed: bool,
     check: Option<check::Check>,
     check_report: Option<check::Report>,
@@ -374,6 +379,7 @@ impl Conn {
             installed: !options.demo && crate::install::installed().is_some(),
             #[cfg(not(windows))]
             installed: false,
+            sensor: Sensor::Off,
             check: None,
             check_report: None,
             tween_from: Instant::now(),
@@ -400,6 +406,9 @@ impl Conn {
         }
 
         this.send(Command::Watch(this.page.watch()));
+        if this.settings.cpu_sensor {
+            this.send(Command::CpuSensor(true));
+        }
 
         // Tell the guard the window still answers, and run the undo countdown.
         cx.spawn(async move |this, cx| {
@@ -448,6 +457,7 @@ impl Conn {
             }
             Event::Tray(Tray::AllOff) => self.all_off(),
             Event::Tray(Tray::Quit) => cx.quit(),
+            Event::Sensor(sensor) => self.sensor = sensor,
             Event::Sample { reading, apps } => self.sample(reading, apps),
             Event::Icons(icons) => self.icons.extend(icons),
             Event::Refused(list) => {
@@ -716,6 +726,7 @@ impl Conn {
                 self.send(Command::DeleteStartup { place, name });
             }
             Some(Dialog::GameCheck { key }) => self.start_check(&key),
+            Some(Dialog::GetDriver) => self.open_link(DRIVER_PAGE),
             Some(Dialog::Cut(connection)) => {
                 if let Some(remote) = connection.remote {
                     self.note(&format!("Cut the connection to {remote}"));
@@ -1303,6 +1314,19 @@ impl Conn {
                 "Other apps can stutter for 20 seconds. The game is not changed if it has anti-cheat.",
                 "Start",
             ),
+            Dialog::GetDriver => (
+                "Get the PawnIO driver?".to_owned(),
+                vec![
+                    row(
+                        "download",
+                        "Opens its author's download page",
+                        "github.com/namazso",
+                    ),
+                    row("lock", "It runs inside Windows", "Signed driver"),
+                ],
+                "Anti-cheat may object. FACEIT has blocked older PawnIO versions, and Conn could not confirm that Fortnite's Easy Anti-Cheat accepts it. Remove it from Windows' list of apps if a game complains.",
+                "Open the page",
+            ),
             Dialog::Cut(connection) => (
                 "Cut this connection?".to_owned(),
                 vec![row(
@@ -1328,6 +1352,8 @@ impl Conn {
         // Only control changes come back by themselves.
         let footer = if matches!(dialog, Dialog::GameCheck { .. }) {
             "Everything goes back when the check ends. ALL OFF stops it."
+        } else if matches!(dialog, Dialog::GetDriver) {
+            "You install it yourself. Conn never installs a driver."
         } else if !matches!(dialog, Dialog::Change { .. } | Dialog::GiveAll { .. }) {
             "Danger confirms cannot be switched off."
         } else {

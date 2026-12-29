@@ -110,13 +110,15 @@ pub struct Settings {
     pub on_top: bool,
     /// The page shown first, by name. Empty is Overview.
     pub start_page: String,
+    /// Read the processor temperature through the PawnIO driver.
+    pub cpu_sensor: bool,
 }
 
 impl Settings {
     pub fn to_text(&self) -> String {
         format!(
-            "light={}\nclose_to_tray={}\non_top={}\nstart_page={}\n",
-            self.light, self.close_to_tray, self.on_top, self.start_page
+            "light={}\nclose_to_tray={}\non_top={}\nstart_page={}\ncpu_sensor={}\n",
+            self.light, self.close_to_tray, self.on_top, self.start_page, self.cpu_sensor
         )
     }
 
@@ -128,6 +130,7 @@ impl Settings {
                 "close_to_tray" => settings.close_to_tray = value == "true",
                 "on_top" => settings.on_top = value == "true",
                 "start_page" => settings.start_page = value.to_owned(),
+                "cpu_sensor" => settings.cpu_sensor = value == "true",
                 _ => {}
             }
         }
@@ -190,6 +193,7 @@ mod tests {
             close_to_tray: true,
             on_top: false,
             start_page: "Controls".to_owned(),
+            cpu_sensor: true,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

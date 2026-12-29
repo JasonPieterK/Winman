@@ -15,6 +15,11 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
+const EXTRAS: [&str; 3] = [
+    "IntelMSR.bin",
+    "AMDFamily17.bin",
+    "PawnIO-modules-COPYING.txt",
+];
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Conn";
 
@@ -141,6 +146,14 @@ pub fn install() -> Result<(), String> {
     if own != exe {
         std::fs::copy(&own, &exe).map_err(|e| e.to_string())?;
     }
+    // The sensor modules and their licence travel with the program.
+    if let Some(beside) = own.parent() {
+        for name in EXTRAS {
+            if beside != folder && beside.join(name).exists() {
+                std::fs::copy(beside.join(name), folder.join(name)).map_err(|e| e.to_string())?;
+            }
+        }
+    }
     link(&exe, &shortcut()?).map_err(|e| e.message())?;
     let key = create(UNINSTALL)?;
     let shown = exe.display().to_string();
@@ -204,6 +217,9 @@ pub fn remove_program() {
         if !exe.exists() || std::fs::remove_file(exe).is_ok() {
             break;
         }
+    }
+    for name in EXTRAS {
+        let _ = std::fs::remove_file(folder.join(name));
     }
     let _ = std::fs::remove_dir(folder);
 }

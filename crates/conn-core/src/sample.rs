@@ -49,6 +49,8 @@ pub struct Reading {
     pub vram_total: Option<u64>,
     /// Celsius.
     pub gpu_temperature: Option<f32>,
+    /// Celsius. Only with the PawnIO driver, and only when switched on.
+    pub cpu_temperature: Option<f32>,
 }
 
 pub struct Sampler {
@@ -73,6 +75,7 @@ struct Sensors {
     /// Disks are asked seldom, so that a sleeping one is not kept awake.
     disks: HashMap<String, Option<i16>>,
     disks_read: Option<Instant>,
+    cpu: Option<crate::win::pawn::Cpu>,
 }
 
 impl Default for Sampler {
@@ -111,6 +114,38 @@ impl Sampler {
         #[cfg(not(windows))]
         {
             None
+        }
+    }
+
+    /// Start or stop reading the processor's own temperature sensor.
+    pub fn cpu_sensor(&mut self, on: bool) -> crate::thermal::Sensor {
+        use crate::thermal::Sensor;
+        #[cfg(windows)]
+        {
+            self.sensors.cpu = None;
+            if !on {
+                return Sensor::Off;
+            }
+            self.system.refresh_cpu_all();
+            let vendor = self.system.cpus().first().map_or("", |c| c.vendor_id());
+            let folders: Vec<PathBuf> = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(PathBuf::from))
+                .into_iter()
+                .chain([crate::journal::data_dir()])
+                .collect();
+            match crate::win::pawn::Cpu::open(vendor, &folders) {
+                Ok(cpu) => {
+                    self.sensors.cpu = Some(cpu);
+                    Sensor::Reading
+                }
+                Err(why) => why,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = on;
+            Sensor::Unsupported
         }
     }
 
@@ -197,6 +232,10 @@ impl Sampler {
                 .map(crate::win::sensors::card)
                 .unwrap_or_default();
             reading.gpu_temperature = self.sensors.card.temperature;
+        }
+        #[cfg(windows)]
+        {
+            reading.cpu_temperature = self.sensors.cpu.as_mut().and_then(|c| c.read());
         }
 
         let cores = self.logical_cores() as f32;

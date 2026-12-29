@@ -80,6 +80,24 @@ jobs:
           $first.CloseMainWindow() | Out-Null
           if (-not $first.WaitForExit(15000)) { Write-Output "::error::Conn did not close"; $first.Kill(); exit 1 }
           Write-Output "::notice::started, single window, closed"
+      - name: Sensor modules
+        # Signed by their author and only run by his signed driver. LGPL-2.1,
+        # shipped as separate files with the licence.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir sensor pawn
+          gh release download 0.2.11 -R namazso/PawnIO.Modules -D pawn
+          ls -l pawn
+          for z in pawn/*.zip; do unzip -o "$z" -d pawn/unzipped; done
+          for m in IntelMSR.bin AMDFamily17.bin; do
+            f=$(find pawn -name "$m" | head -1)
+            test -n "$f"
+            cp "$f" sensor/
+            echo "::notice::$m $(sha256sum "sensor/$m" | cut -d' ' -f1)"
+          done
+          gh api repos/namazso/PawnIO.Modules/contents/COPYING -q .content | base64 -d > sensor/PawnIO-modules-COPYING.txt
       - name: Collect the app
         if: always()
         shell: bash
@@ -87,6 +105,7 @@ jobs:
           mkdir app
           cp target/release/conn.exe docs/CONN-APP.txt LICENSE app/
           cp crates/conn-app/assets/fonts/OFL.txt app/FONT-LICENSE.txt
+          cp sensor/*.bin sensor/PawnIO-modules-COPYING.txt app/
       - uses: actions/upload-artifact@v7
         if: always()
         with:

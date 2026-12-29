@@ -244,3 +244,21 @@ pub fn show_in_explorer(path: &Path) {
         )
     };
 }
+
+/// Open a web address in the user's own browser.
+pub fn open_link(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    // SAFETY: both strings live for the whole call.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+}

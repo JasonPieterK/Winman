@@ -204,7 +204,14 @@ impl Conn {
                         "Up time",
                         format!("{} h {} min", m.uptime / 3600, m.uptime / 60 % 60),
                     ),
-                    self.fact("Core temperature", "Needs a driver".to_owned()),
+                    self.fact(
+                        "Temperature",
+                        match (r.cpu_temperature, self.settings.cpu_sensor) {
+                            (Some(c), _) => format!("{c:.0} °C"),
+                            (None, false) => "Off, see Settings".to_owned(),
+                            (None, true) => "n/a".to_owned(),
+                        },
+                    ),
                     self.fact("Board sensor", degrees(m.board_temperature)),
                 ],
             ),

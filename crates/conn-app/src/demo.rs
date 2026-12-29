@@ -94,6 +94,7 @@ pub fn sample(tick: u64) -> (Reading, Vec<App>) {
         gpu: Some(apps.iter().filter_map(|a| a.gpu).sum::<f32>().min(100.0)),
         vram: Some((5.9 * wave(4.0).min(1.1) * GB as f32) as u64),
         gpu_temperature: Some(66.0),
+        cpu_temperature: None,
         vram_total: Some(11 * GB),
     };
     (reading, apps)

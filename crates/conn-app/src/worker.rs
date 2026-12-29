@@ -9,6 +9,7 @@ use conn_core::history::{self, Record};
 use conn_core::power::Plan;
 use conn_core::services::{Action, Service};
 use conn_core::startup::{Item, Place};
+use conn_core::thermal::Sensor;
 use conn_core::{App, Connection, Limits, Machine, Reading};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::RenderImage;
@@ -37,6 +38,7 @@ pub enum Command {
         name: String,
     },
     PowerPlan(u128),
+    CpuSensor(bool),
     Close(Connection),
     /// The hang guard already put things back.
     Released(String),
@@ -82,6 +84,7 @@ pub enum Event {
     Plans(Vec<Plan>, Option<u128>),
     /// Something chosen from the icon beside the clock.
     Tray(Tray),
+    Sensor(Sensor),
 }
 
 pub fn start(demo: bool, events: UnboundedSender<Event>) -> Sender<Command> {
@@ -124,6 +127,7 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
     let mut startup = crate::demo::startup();
     let mut connections = crate::demo::connections();
     let mut watch = Watch::Nothing;
+    let mut sensor = false;
     let mut tick = 60;
     let mut due = Instant::now() + Duration::from_secs(1);
     loop {
@@ -158,6 +162,14 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             Ok(Some(Command::PowerPlan(id))) => {
                 send(Event::Plans(crate::demo::plans(), Some(id)));
             }
+            Ok(Some(Command::CpuSensor(on))) => {
+                sensor = on;
+                send(Event::Sensor(if on {
+                    Sensor::Reading
+                } else {
+                    Sensor::Off
+                }));
+            }
             Ok(Some(Command::Close(gone))) => {
                 connections.retain(|c| *c != gone);
                 send(Event::Connections(connections.clone()));
@@ -165,7 +177,8 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             Ok(Some(_)) => {}
             Ok(None) => {
                 due += Duration::from_secs(1);
-                let (reading, apps) = crate::demo::sample(tick);
+                let (mut reading, apps) = crate::demo::sample(tick);
+                reading.cpu_temperature = sensor.then_some(58.0);
                 if tick % history::EVERY == 0 {
                     send(Event::Record(record(now(), &reading, &apps)));
                 }
@@ -330,6 +343,9 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     send(Event::Refused(vec![format!("{name}: {e}")]));
                 }
                 send(Event::Startup(win::startup::list()));
+            }
+            Ok(Some(Command::CpuSensor(on))) => {
+                send(Event::Sensor(sampler.cpu_sensor(on)));
             }
             Ok(Some(Command::PowerPlan(id))) => {
                 let before = win::power::active();

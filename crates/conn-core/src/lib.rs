@@ -11,6 +11,7 @@ pub mod sample;
 pub mod saved;
 pub mod services;
 pub mod startup;
+pub mod thermal;
 
 #[cfg(windows)]
 pub mod win;
