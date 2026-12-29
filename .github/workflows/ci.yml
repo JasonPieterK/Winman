@@ -179,6 +179,35 @@ jobs:
             if (Test-Path $file) { Write-Output "::error::$file was left behind"; exit 1 }
           }
           Write-Output "::notice::installer built, installed and removed"
+
+          # The window itself must open and be Conn's dark one, not the stock wizard.
+          $shown = Start-Process installer\conn-setup.exe -PassThru
+          Start-Sleep -Seconds 8
+          if ($shown.HasExited) { Write-Output "::error::the installer window closed by itself"; exit 1 }
+          $shown.Refresh()
+          Add-Type -AssemblyName System.Drawing
+          Add-Type 'using System; using System.Runtime.InteropServices; public static class Win { [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; } [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window); }'
+          [Win]::SetForegroundWindow($shown.MainWindowHandle) | Out-Null
+          Start-Sleep -Seconds 1
+          $r = New-Object Win+Rect
+          if (-not [Win]::GetWindowRect($shown.MainWindowHandle, [ref]$r)) { Write-Output "::error::no installer window"; $shown.Kill(); exit 1 }
+          $w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top
+          $picture = [System.Drawing.Bitmap]::new($w, $h)
+          $draw = [System.Drawing.Graphics]::FromImage($picture)
+          $draw.CopyFromScreen($r.Left, $r.Top, 0, 0, $picture.Size)
+          New-Item -ItemType Directory shots -Force | Out-Null
+          $picture.Save("$pwd\shots\installer.png")
+          $dark = 0; $all = 0; $colors = @{}
+          for ($x = 0; $x -lt $w; $x += 7) {
+            for ($y = 0; $y -lt $h; $y += 7) {
+              $p = $picture.GetPixel($x, $y); $all++; $colors[$p.ToArgb()] = 1
+              if (($p.R + $p.G + $p.B) -lt 180) { $dark++ }
+            }
+          }
+          $shown.Kill()
+          $share = [int](100 * $dark / $all)
+          Write-Output "::notice::installer window ${w}x${h}, $share% dark, $($colors.Count) colours"
+          if ($share -lt 50 -or $colors.Count -lt 8) { Write-Output "::error::the installer window does not look like Conn's"; exit 1 }
       - uses: actions/upload-artifact@v7
         with:
           name: conn-setup
