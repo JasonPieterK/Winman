@@ -16,7 +16,9 @@ sha2 = "0.11"
 [target.'cfg(windows)'.dependencies]
 conn-power = { workspace = true }
 windows = { workspace = true, features = [
+    "Wdk_Foundation",
     "Wdk_Graphics_Direct3D",
+    "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Gdi",

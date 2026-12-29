@@ -26,6 +26,8 @@ pub const CPU_FLOOR: u32 = 1;
 /// Limits put on all other apps may not go below this for any of them.
 pub const OTHERS_CPU_FLOOR: u32 = 10;
 pub const RAM_FLOOR: u64 = 256 * 1024 * 1024;
+/// The most memory one app can be made to keep in RAM.
+pub const KEEP_TOP: u64 = 8 * 1024 * 1024 * 1024;
 pub const FPS_FLOOR: u32 = 20;
 pub const FPS_TOP: u32 = 240;
 pub const UPLOAD_FLOOR: u64 = 16 * 1024;
@@ -47,6 +49,8 @@ pub struct Limits {
     pub ram_loaded: Option<u64>,
     /// Most memory each of its processes may reserve.
     pub ram_total: Option<u64>,
+    /// Memory the whole app is to keep in RAM, whatever else wants it.
+    pub ram_keep: Option<u64>,
     pub fps: Option<u32>,
     /// Bytes per second.
     pub upload: Option<u64>,
@@ -65,6 +69,7 @@ impl Default for Limits {
             disk_low: false,
             ram_loaded: None,
             ram_total: None,
+            ram_keep: None,
             fps: None,
             upload: None,
             paused: false,
@@ -82,6 +87,7 @@ impl Limits {
         self.paused
             || self.ram_total.is_some()
             || self.ram_loaded.is_some()
+            || self.ram_keep.is_some()
             || self.priority == REALTIME
     }
 
@@ -112,6 +118,9 @@ impl Limits {
         }
         if self.ram_loaded.is_some() || self.ram_total.is_some() {
             parts.push("RAM cap".to_owned());
+        }
+        if let Some(keep) = self.ram_keep {
+            parts.push(format!("Keeps {} MB", keep / (1024 * 1024)));
         }
         if self.ram_low {
             parts.push("Low RAM priority".to_owned());
@@ -150,6 +159,11 @@ impl Limits {
         }
         self.ram_loaded = self.ram_loaded.map(|b| b.max(RAM_FLOOR));
         self.ram_total = self.ram_total.map(|b| b.max(RAM_FLOOR));
+        // Pages kept for one app are taken from everything else.
+        self.ram_keep = self.ram_keep.map(|b| b.clamp(RAM_FLOOR, KEEP_TOP));
+        if others {
+            self.ram_keep = None;
+        }
         self.fps = self.fps.map(|f| f.clamp(FPS_FLOOR, FPS_TOP));
         self.upload = self.upload.map(|u| u.max(UPLOAD_FLOOR));
         self

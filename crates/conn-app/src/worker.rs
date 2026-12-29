@@ -96,6 +96,12 @@ pub enum Tool {
         admin: bool,
     },
     Locks(String),
+    /// Start as SYSTEM or TrustedInstaller.
+    RunElevated {
+        line: String,
+        trusted: bool,
+        all: bool,
+    },
     /// Ask Windows to start this as another user.
     RunAs(String),
     Threads(u32),
@@ -104,6 +110,8 @@ pub enum Tool {
     SignOut(u32),
     RestartExplorer,
     Modules(u32),
+    /// Open files, registry keys and everything else it holds.
+    Handles(u32),
     Dump {
         pid: u32,
         name: String,
@@ -425,6 +433,12 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                         lines: crate::demo::modules(),
                     });
                 }
+                Tool::Handles(_) => {
+                    send(Event::Found {
+                        title: "Open files and handles".to_owned(),
+                        lines: crate::demo::handles(),
+                    });
+                }
                 _ => {
                     send(Event::Notice("Sample mode changes nothing.".to_owned()));
                 }
@@ -525,6 +539,18 @@ fn run_tool(tool: Tool, shells: Vec<u32>) -> Event {
             Err(e) => Event::Refused(vec![e]),
         },
         Tool::RunAs(line) => done(tools::run_as_other(&line), &format!("Started {line}")),
+        Tool::RunElevated { line, trusted, all } => {
+            use conn_core::win::elevate::{self, Level};
+            let level = if trusted {
+                Level::TrustedInstaller
+            } else {
+                Level::System
+            };
+            let outcome = std::env::current_exe()
+                .map_err(|e| e.to_string())
+                .and_then(|conn| elevate::run(&conn, &line, level, all));
+            done(outcome, &format!("Started {line}"))
+        }
         Tool::Threads(pid) => match tools::threads(pid) {
             Ok(lines) => Event::Found {
                 title: format!("Threads of process {pid}"),
@@ -554,6 +580,13 @@ fn run_tool(tool: Tool, shells: Vec<u32>) -> Event {
             },
             Err(e) => Event::Refused(vec![e]),
         },
+        Tool::Handles(pid) => match conn_core::win::handles::of(pid) {
+            Ok(held) => Event::Found {
+                title: format!("Open files and handles of process {pid}"),
+                lines: handle_lines(&held),
+            },
+            Err(e) => Event::Refused(vec![e]),
+        },
         Tool::Dump { pid, name } => {
             let folder = conn_core::journal::data_dir().join("dumps");
             match tools::dump(pid, &name, &folder) {
@@ -567,6 +600,27 @@ fn run_tool(tool: Tool, shells: Vec<u32>) -> Event {
         // Handled by the engine on the worker's own thread.
         Tool::Suspend { .. } | Tool::Priority { .. } => Event::Refused(Vec::new()),
     }
+}
+
+/// How many of each kind first, then every handle with its name.
+#[cfg(windows)]
+fn handle_lines(held: &[conn_core::win::handles::Held]) -> Vec<String> {
+    let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
+    for h in held {
+        *kinds.entry(&h.kind).or_default() += 1;
+    }
+    let counts = kinds
+        .iter()
+        .map(|(kind, n)| format!("{n} {kind}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut lines = vec![format!("{} in all: {counts}", held.len())];
+    lines.extend(
+        held.iter()
+            .filter(|h| !h.name.is_empty())
+            .map(|h| format!("{}: {}", h.kind, h.name)),
+    );
+    lines
 }
 
 /// The self test runs as a program of its own, so that a fault in it cannot
@@ -799,7 +853,9 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             // These can take seconds, so they have their own threads.
             Ok(Some(Command::Tool(tool))) => {
                 let allowed = match &tool {
-                    Tool::Modules(pid) | Tool::Dump { pid, .. } => ordinary(&apps, *pid),
+                    Tool::Modules(pid) | Tool::Handles(pid) | Tool::Dump { pid, .. } => {
+                        ordinary(&apps, *pid)
+                    }
                     _ => true,
                 };
                 if allowed {

@@ -520,6 +520,26 @@ impl Conn {
                         cx,
                     )),
             )
+            .when(key != OTHERS, |el| {
+                const KEPT: [u64; 5] = [0, 256, 1024, 2048, 4096];
+                let now = l.ram_keep.map_or(0, |b| b / (1024 * 1024));
+                el.child(
+                    row()
+                        .child(label("ram", "Keep in RAM"))
+                        .child(self.segments(
+                            "ram-keep",
+                            &["Off", "256 MB", "1 GB", "2 GB", "4 GB"],
+                            KEPT.iter().position(|k| *k == now).unwrap_or(0),
+                            72.,
+                            enabled,
+                            set(|l, i| {
+                                l.ram_keep = (i > 0).then(|| KEPT[i.min(4)] * 1024 * 1024);
+                            }),
+                            cx,
+                        ))
+                        .child(text("Taken from other apps.", 12.5, t.t3)),
+                )
+            })
             .child(
                 row()
                     .child(label("leaf", "Efficiency"))

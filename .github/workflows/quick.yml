@@ -1,0 +1,26 @@
+name: Quick tests
+
+# The tests alone, so that a fault in a Windows call shows within minutes.
+on:
+  push:
+    branches: [app-ui]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # A failure is repeated as a notice on the run, where it can be read.
+      - name: Tests
+        shell: bash
+        run: |
+          set +e
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee test.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            found=$(grep -A8 -E "panicked at|^error|FAILED" test.log | head -60 \
+              | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::$found"
+          fi
+          exit "$status"

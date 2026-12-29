@@ -489,6 +489,16 @@ pub fn details(apps: &[App]) -> std::collections::HashMap<u32, Info> {
     found
 }
 
+pub fn handles() -> Vec<String> {
+    [
+        "41 in all: 6 File, 14 Key, 12 Event, 9 Mutant",
+        r"File: C:\Users\you\AppData\Local\Game\settings.ini",
+        r"Key: HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 pub fn modules() -> Vec<String> {
     ["ntdll.dll", "kernel32.dll", "user32.dll", "d3d11.dll"]
         .map(|name| format!(r"C:\Windows\System32\{name}"))

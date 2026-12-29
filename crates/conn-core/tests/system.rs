@@ -521,3 +521,19 @@ fn limits_hold_a_whole_browser() {
     assert!(after.ram < before.ram && after.ram < cap * 3 / 2, "{story}");
     assert!(failed.is_empty(), "{stuck:#?}");
 }
+
+#[test]
+fn the_handles_of_a_process_are_listed_with_their_names() {
+    let path = std::env::temp_dir().join(format!("conn-held-{}.txt", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+    let held = conn_core::win::handles::of(std::process::id()).unwrap();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        held.iter()
+            .any(|h| h.kind == "File" && h.name.ends_with(&name)),
+        "{held:?}"
+    );
+    assert!(held.iter().any(|h| h.kind == "Key"), "{held:?}");
+    drop(file);
+    let _ = std::fs::remove_file(path);
+}

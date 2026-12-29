@@ -237,7 +237,10 @@ enum Dialog {
     },
     RestartExplorer,
     Run {
-        admin: bool,
+        /// 0 ordinary, 1 administrator, 2 SYSTEM, 3 TrustedInstaller.
+        who: u8,
+        /// Every privilege switched on, for the last two.
+        all: bool,
     },
     FindLock,
     RunOther,
@@ -1008,6 +1011,7 @@ impl Conn {
         let dangerous = (limits.paused && !old.paused)
             || tighter(limits.ram_total, old.ram_total)
             || tighter(limits.ram_loaded, old.ram_loaded)
+            || limits.ram_keep.unwrap_or(0) > old.ram_keep.unwrap_or(0)
             || (limits.priority == REALTIME && old.priority != REALTIME)
             || (key == OTHERS && old.is_neutral());
         if dangerous {
@@ -1095,13 +1099,25 @@ impl Conn {
                 self.note("Restarted Windows Explorer");
                 self.send(Command::Tool(Tool::RestartExplorer));
             }
-            Some(Dialog::Run { admin }) => {
+            Some(Dialog::Run { who, all }) => {
                 let line = self.input.trim().to_owned();
                 if line.is_empty() {
-                    self.dialog = Some(Dialog::Run { admin });
-                } else {
+                    self.dialog = Some(Dialog::Run { who, all });
+                } else if who < 2 {
                     self.note(&format!("Ran {line}"));
+                    let admin = who == 1;
                     self.send(Command::Tool(Tool::Run { line, admin }));
+                } else {
+                    let trusted = who == 3;
+                    self.note(&format!(
+                        "Ran {line} as {}",
+                        if trusted {
+                            "TrustedInstaller"
+                        } else {
+                            "SYSTEM"
+                        }
+                    ));
+                    self.send(Command::Tool(Tool::RunElevated { line, trusted, all }));
                 }
             }
             Some(Dialog::FindLock) => {
@@ -1760,7 +1776,7 @@ impl Conn {
             return Some(self.sheet(t.acc, content, "hotkey-sheet"));
         }
         match dialog {
-            Dialog::Run { admin } => return Some(self.input_sheet(Some(*admin), cx)),
+            Dialog::Run { who, all } => return Some(self.input_sheet(Some((*who, *all)), cx)),
             Dialog::RunOther | Dialog::FindLock | Dialog::Note { .. } => {
                 return Some(self.input_sheet(None, cx));
             }
@@ -1809,6 +1825,8 @@ impl Conn {
                     "The app can crash when it asks for more memory. Unsaved work is lost."
                 } else if limits.ram_loaded.is_some() {
                     "The app gets much slower and can stutter."
+                } else if limits.ram_keep.is_some() {
+                    "Memory kept for this app is taken from everything else. Other apps can stutter."
                 } else if limits.priority == REALTIME {
                     "Realtime can starve Windows. The mouse and keyboard can stop answering."
                 } else {
@@ -2027,7 +2045,7 @@ impl Conn {
     }
 
     /// Ask for a program to run, or for a file to look up.
-    fn input_sheet(&self, run: Option<bool>, cx: &mut Context<Self>) -> AnyElement {
+    fn input_sheet(&self, run: Option<(u8, bool)>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let (title, hint, yes) = match (run, &self.dialog) {
             (Some(_), _) => (
@@ -2056,7 +2074,6 @@ impl Conn {
         } else {
             text(format!("{}|", self.input), 14., t.t1)
         };
-        let admin = run == Some(true);
         let content = div()
             .flex()
             .flex_col()
@@ -2075,31 +2092,63 @@ impl Conn {
                     .bg(t.well)
                     .child(words.min_w_0().flex_1()),
             )
-            .when_some(run, |el, _| {
-                el.child(
-                    div()
-                        .id("as-admin")
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .cursor_pointer()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(22.))
-                                .rounded(px(7.))
-                                .border_1()
-                                .border_color(if admin { t.acc } else { t.t3 })
-                                .when(admin, |el| el.bg(t.acc).child(icon("check", 15., t.accink))),
-                        )
-                        .child(text("Run as administrator", 14., t.t2))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.dialog = Some(Dialog::Run { admin: !admin });
-                            cx.notify();
-                        })),
-                )
+            .when_some(run, |el, (who, all)| {
+                let names: &[&str] = if self.elevated {
+                    &["Ordinary", "Administrator", "SYSTEM", "TrustedInstaller"]
+                } else {
+                    &["Ordinary", "Administrator"]
+                };
+                el.child(self.segments(
+                    "run-as-level",
+                    names,
+                    usize::from(who),
+                    124.,
+                    true,
+                    move |this, i| {
+                        this.dialog = Some(Dialog::Run { who: i as u8, all });
+                    },
+                    cx,
+                ))
+                .when(who >= 2, |el| {
+                    el.child(text(
+                        "DANGER. It can change or delete any part of Windows, with nothing to stop it. Run only a program you trust completely.",
+                        13.,
+                        t.bad,
+                    ))
+                    .child(
+                        div()
+                            .id("all-privileges")
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(22.))
+                                    .rounded(px(7.))
+                                    .border_1()
+                                    .border_color(if all { t.acc } else { t.t3 })
+                                    .when(all, |el| {
+                                        el.bg(t.acc).child(icon("check", 15., t.accink))
+                                    }),
+                            )
+                            .child(text("With every privilege switched on", 14., t.t2))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dialog = Some(Dialog::Run { who, all: !all });
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(!self.elevated, |el| {
+                    el.child(text(
+                        "Run Conn as administrator to start programs as SYSTEM or TrustedInstaller.",
+                        12.,
+                        t.t3,
+                    ))
+                })
             })
             .child(
                 div()
@@ -2143,9 +2192,7 @@ impl Conn {
                         .flex_col()
                         .max_h(px(340.))
                         .overflow_y_scroll()
-                        .when(empty, |el| {
-                            el.child(text("Nothing has it open.", 14., t.t2))
-                        })
+                        .when(empty, |el| el.child(text("Nothing to show.", 14., t.t2)))
                         .children(lines.iter().map(|line| {
                             div()
                                 .py(px(5.))

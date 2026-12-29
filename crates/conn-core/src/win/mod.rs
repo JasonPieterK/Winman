@@ -1,9 +1,11 @@
 //! The parts that talk to Windows.
 
+pub mod elevate;
 pub mod engine;
 pub mod facts;
 pub mod gpu;
 pub mod gpupref;
+pub mod handles;
 pub mod helper;
 pub mod http;
 pub mod icon;

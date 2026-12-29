@@ -1010,7 +1010,7 @@ impl Conn {
                         .child(small("run", "play", "Run a program").on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.input.clear();
-                                this.dialog = Some(Dialog::Run { admin: false });
+                                this.dialog = Some(Dialog::Run { who: 0, all: false });
                                 cx.notify();
                             },
                         )))
@@ -1313,24 +1313,31 @@ impl Conn {
         }
         if app.kind == Kind::App {
             let name = row.name.clone();
-            actions = actions
-                .child(
-                    small("modules", "layers", "Libraries").on_click(cx.listener(
+            actions =
+                actions
+                    .child(
+                        small("modules", "layers", "Libraries").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.send(Command::Tool(Tool::Modules(lead)));
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(small("handles", "lock", "Open files and handles").on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.send(Command::Tool(Tool::Handles(lead)));
+                            cx.notify();
+                        }),
+                    ))
+                    .child(small("dump", "disk", "Memory dump").on_click(cx.listener(
                         move |this, _, _, cx| {
-                            this.send(Command::Tool(Tool::Modules(lead)));
+                            this.dialog = Some(Dialog::Dump {
+                                pid: lead,
+                                name: name.clone(),
+                            });
                             cx.notify();
                         },
-                    )),
-                )
-                .child(small("dump", "disk", "Memory dump").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.dialog = Some(Dialog::Dump {
-                            pid: lead,
-                            name: name.clone(),
-                        });
-                        cx.notify();
-                    },
-                )));
+                    )));
         }
 
         let pinned = self.pinned(&app.key);

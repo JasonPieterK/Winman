@@ -172,6 +172,30 @@ pub fn keep_loaded(process: BorrowedHandle<'_>, min: usize) -> Result<()> {
     unsafe { SetProcessWorkingSetSizeEx(raw(process), min, min + 512 * MIB, flags) }
 }
 
+/// Set the least and the most of the program that Windows keeps in RAM.
+/// `None` leaves that side free.
+pub fn set_loaded(
+    process: BorrowedHandle<'_>,
+    min: Option<usize>,
+    max: Option<usize>,
+) -> Result<()> {
+    let floor = if min.is_some() {
+        QUOTA_LIMITS_HARDWS_MIN_ENABLE
+    } else {
+        QUOTA_LIMITS_HARDWS_MIN_DISABLE
+    };
+    let roof = if max.is_some() {
+        QUOTA_LIMITS_HARDWS_MAX_ENABLE
+    } else {
+        QUOTA_LIMITS_HARDWS_MAX_DISABLE
+    };
+    // The least may not pass the most.
+    let least = max.map_or_else(|| min.unwrap_or(MIB), |m| min.unwrap_or(MIB).min(m));
+    let most = max.unwrap_or(least + 512 * MIB);
+    // SAFETY: the handle is alive.
+    unsafe { SetProcessWorkingSetSizeEx(raw(process), least, most, floor | roof) }
+}
+
 /// Remove both loaded-memory limits.
 pub fn release_loaded_memory(process: BorrowedHandle<'_>) -> Result<()> {
     let flags = QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE;

@@ -28,7 +28,8 @@ struct Held {
     set_cores: bool,
     set_efficiency: bool,
     /// The share of a RAM cap last put on this process.
-    ram_share: Option<u64>,
+    /// The most and the least memory Windows was last told to keep.
+    ram_share: (Option<u64>, Option<u64>),
     /// Windows refused to put it under the app's shared limit.
     outside_job: bool,
 }
@@ -222,7 +223,7 @@ impl Engine {
                     set_priority: false,
                     set_cores: false,
                     set_efficiency: false,
-                    ram_share: None,
+                    ram_share: (None, None),
                     outside_job: false,
                 },
             );
@@ -311,7 +312,11 @@ impl Engine {
             let used: Vec<u64> = app.procs.iter().map(|p| p.ram).collect();
             crate::plan::shares(cap, &used)
         });
-        if shares.is_some() {
+        let floors = limits.ram_keep.map(|keep| {
+            let used: Vec<u64> = app.procs.iter().map(|p| p.ram).collect();
+            crate::plan::shares(keep, &used)
+        });
+        if shares.is_some() || floors.is_some() {
             let _ = process::enable_working_set_privilege();
         }
 
@@ -325,7 +330,7 @@ impl Engine {
                 held.original.affinity =
                     apps::affinity(held.handle.as_handle()).map(|(own, _)| own as u64);
             }
-            if share.is_some() {
+            if share.is_some() || floors.is_some() {
                 held.original.ram_loaded = true;
             }
         }
@@ -360,7 +365,10 @@ impl Engine {
                 held,
                 limits,
                 stand_in,
-                shares.as_ref().map(|s| s[index]),
+                (
+                    shares.as_ref().map(|s| s[index]),
+                    floors.as_ref().map(|s| s[index]),
+                ),
                 &mut refused,
             );
         }
@@ -858,7 +866,7 @@ fn record(process: std::os::windows::io::BorrowedHandle<'_>, want: &Limits, o: &
         o.gpu = Some(apps::gpu_class(process).unwrap_or(GPU_CLASSES[GPU_NORMAL]));
     }
     o.ram_low |= want.ram_low;
-    o.ram_loaded |= want.ram_loaded.is_some();
+    o.ram_loaded |= want.ram_loaded.is_some() || want.ram_keep.is_some();
     o.paused |= want.paused;
 }
 
@@ -912,7 +920,7 @@ fn enforce(
     held: &mut Held,
     limits: &Limits,
     stand_in: Option<u64>,
-    share: Option<u64>,
+    (share, floor): (Option<u64>, Option<u64>),
     refused: &mut BTreeMap<&str, u32>,
 ) {
     let handle = held.handle.as_handle();
@@ -968,27 +976,27 @@ fn enforce(
         held.set_efficiency = !check("efficiency mode", apps::set_efficiency(handle, back));
     }
 
-    match share {
-        Some(share) => {
-            // Windows is told again only when the share moved by a tenth.
-            let moved = held
-                .ram_share
-                .is_none_or(|old| old.abs_diff(share) > old / 10);
-            if moved
-                && check(
-                    "RAM cap",
-                    process::cap_loaded_memory(handle, share as usize),
-                )
-            {
-                held.ram_share = Some(share);
-            }
+    if share.is_none() && floor.is_none() {
+        if held.ram_share != (None, None)
+            && check("RAM cap", process::release_loaded_memory(handle))
+        {
+            held.ram_share = (None, None);
         }
-        None => {
-            if held.ram_share.is_some() && check("RAM cap", process::release_loaded_memory(handle))
-            {
-                held.ram_share = None;
-            }
-        }
+        return;
+    }
+    // Windows is told again only when a share moved by a tenth.
+    let moved = |old: Option<u64>, new: Option<u64>| match (old, new) {
+        (Some(old), Some(new)) => old.abs_diff(new) > old / 10,
+        (None, None) => false,
+        _ => true,
+    };
+    if (moved(held.ram_share.0, share) || moved(held.ram_share.1, floor))
+        && check(
+            "RAM amount",
+            process::set_loaded(handle, floor.map(|f| f as usize), share.map(|s| s as usize)),
+        )
+    {
+        held.ram_share = (share, floor);
     }
 }
 

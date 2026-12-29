@@ -65,6 +65,11 @@ fn main() {
     }
 
     #[cfg(windows)]
+    if let Some(code) = elevated(&args) {
+        std::process::exit(code);
+    }
+
+    #[cfg(windows)]
     match args.first().map(String::as_str) {
         Some("--load") => std::process::exit(i32::from(selftest::run_load(&args[1..]).is_err())),
         Some("--selftest") => std::process::exit(selftest::run(&args[1..])),
@@ -119,6 +124,30 @@ fn main() {
     }
     updater::tidy();
     ui::run(options);
+}
+
+/// Starting a program as SYSTEM or TrustedInstaller, both sides of it.
+#[cfg(windows)]
+fn elevated(args: &[String]) -> Option<i32> {
+    use conn_core::win::elevate::{self, Level};
+
+    match args.first()?.as_str() {
+        // Windows starts this one, as a service that lives for one launch.
+        "--run-once" => {
+            elevate::service(&args[1..]);
+            Some(0)
+        }
+        // For an administrator's own command line, and the build's test.
+        "--as" => {
+            let level = args.get(1).and_then(|w| Level::from_word(w))?;
+            let line = args.get(2..)?.join(" ");
+            let outcome = std::env::current_exe()
+                .map_err(|e| e.to_string())
+                .and_then(|conn| elevate::run(&conn, &line, level, false));
+            Some(i32::from(outcome.is_err()))
+        }
+        _ => None,
+    }
 }
 
 /// The background service's own start and its setup. `None` for anything else.
