@@ -8,6 +8,7 @@ pub mod health;
 pub mod history;
 pub mod journal;
 pub mod limits;
+pub mod netuse;
 pub mod plan;
 pub mod power;
 pub mod procs;

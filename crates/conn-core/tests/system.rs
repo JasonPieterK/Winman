@@ -325,22 +325,32 @@ fn a_ram_cap_is_on_the_whole_app_and_lowers_what_it_shows() {
 
 #[test]
 fn a_cpu_limit_falls_back_to_cores_where_a_percentage_cannot_reach() {
-    let cores = std::thread::available_parallelism().unwrap().get();
-    let mut child = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 120"])
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    // A program already in a job that limits its windows cannot join Conn's,
-    // which is what browsers do to their own processes.
-    let wall = conn_power::job::Job::create(None).unwrap();
-    wall.restrict_windows().unwrap();
-    let handle = conn_power::apps::open(pid).unwrap();
-    wall.assign(std::os::windows::io::AsHandle::as_handle(&handle))
-        .unwrap();
+    use std::os::windows::io::AsHandle;
 
+    let cores = std::thread::available_parallelism().unwrap().get();
+    let sleeper = || {
+        std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 120"])
+            .spawn()
+            .unwrap()
+    };
+    let (mut child, mut other) = (sleeper(), sleeper());
+    let pid = child.id();
+    let handle = conn_power::apps::open(pid).unwrap();
     let mut sampler = Sampler::new();
-    let app = app_of(&mut sampler, &[pid]);
+    let mut app = app_of(&mut sampler, &[pid]);
+    // A name of its own, so that no other test shares the job.
+    app.key = "walled.exe".to_owned();
+
+    // Windows will not move a program that is already in a job into another
+    // one that has members, which is how some programs wall themselves off.
+    let wall = conn_power::job::Job::create(None).unwrap();
+    wall.assign(handle.as_handle()).unwrap();
+    let name = format!("Local\\Conn-{}-{}", std::process::id(), app.key);
+    let taken = conn_power::job::Job::create(Some(&name)).unwrap();
+    let decoy = conn_power::apps::open(other.id()).unwrap();
+    taken.assign(decoy.as_handle()).unwrap();
+
     let journal = std::env::temp_dir().join(format!("conn-cpu-{}.txt", std::process::id()));
     let mut engine = engine::Engine::new(journal.clone());
     let limits = Limits {
@@ -358,7 +368,9 @@ fn a_cpu_limit_falls_back_to_cores_where_a_percentage_cannot_reach() {
     let (mask, _) =
         conn_power::apps::affinity(std::os::windows::io::AsHandle::as_handle(&handle)).unwrap();
     assert_eq!(mask.count_ones() as usize, cores);
-    child.kill().unwrap();
-    child.wait().unwrap();
+    for process in [&mut child, &mut other] {
+        process.kill().unwrap();
+        process.wait().unwrap();
+    }
     let _ = std::fs::remove_file(journal);
 }
