@@ -395,13 +395,25 @@ fn upload_cap() -> Checked {
     job.upload_cap(Some(cap as u64))?;
     let early = send_rate(&mut fresh, test_bytes)?;
     job.upload_cap(None)?;
-    let after = send_rate(&mut fresh, first)?;
+    settle();
+    let mut after = send_rate(&mut fresh, first)?;
+    if after < cap * 2.0 {
+        thread::sleep(Duration::from_secs(5));
+        after = send_rate(&mut fresh, first)?;
+    }
     if verdict::upload_cap(before, cap, early, after) == Outcome::Pass {
         let detail = format!(
             "only if set before the app connects. {}",
             line(early, after)
         );
         return Ok((Outcome::Pass, detail));
+    }
+    if early <= cap * 1.35 {
+        let detail = format!(
+            "slowed, but speed stayed low after lifting. {}",
+            line(early, after)
+        );
+        return Ok((Outcome::Unclear, detail));
     }
     Ok((
         Outcome::Dropped,

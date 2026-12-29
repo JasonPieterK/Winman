@@ -44,12 +44,34 @@ pub fn both_ways(first_gain: f64, second_gain: f64) -> Outcome {
 /// A method that hands the GPU to the chosen program must speed it up by this.
 pub const USEFUL_SPEEDUP: f64 = 1.2;
 
-/// Loaded memory under pressure, in MB: a program with a minimum, and one
-/// without. `held` is what each started with.
-pub fn kept_loaded(held: usize, protected: usize, plain: usize) -> Outcome {
-    if plain > held / 2 {
+/// What one test program had after the RAM was filled: MB still loaded, and
+/// how long it took to read all of its 256 MB again.
+#[derive(Debug, Clone, Copy)]
+pub struct Left {
+    pub megabytes: usize,
+    pub millis: u128,
+}
+
+/// Reading loaded memory takes a few milliseconds; this long means Windows had
+/// put it away on disk.
+const SLOW_MILLIS: u128 = 200;
+
+/// Did the pressure reach this program at all?
+fn hurt(left: Left) -> bool {
+    left.megabytes < 192 || left.millis >= SLOW_MILLIS
+}
+
+/// Is `worse` clearly worse off than `better`?
+fn worse_off(worse: Left, better: Left) -> bool {
+    worse.megabytes + 32 <= better.megabytes
+        || (worse.millis >= SLOW_MILLIS && worse.millis >= better.millis * 2)
+}
+
+/// A program with a 128 MB minimum against an ordinary one.
+pub fn kept_loaded(protected: Left, plain: Left) -> Outcome {
+    if !hurt(plain) {
         Outcome::Unclear
-    } else if protected >= 115 {
+    } else if worse_off(plain, protected) && protected.megabytes >= 115 {
         Outcome::Pass
     } else {
         Outcome::Dropped
@@ -57,10 +79,10 @@ pub fn kept_loaded(held: usize, protected: usize, plain: usize) -> Outcome {
 }
 
 /// Did the low-priority program give up memory first?
-pub fn gave_up_first(held: usize, low: usize, plain: usize) -> Outcome {
-    if low > held * 3 / 4 && plain > held * 3 / 4 {
+pub fn gave_up_first(low: Left, plain: Left) -> Outcome {
+    if !hurt(low) && !hurt(plain) {
         Outcome::Unclear
-    } else if low * 10 <= plain * 6 {
+    } else if worse_off(low, plain) {
         Outcome::Pass
     } else {
         Outcome::Dropped
@@ -106,11 +128,17 @@ mod tests {
 
     #[test]
     fn memory_under_pressure() {
-        assert_eq!(kept_loaded(256, 128, 20), Outcome::Pass);
-        assert_eq!(kept_loaded(256, 10, 20), Outcome::Dropped);
-        assert_eq!(kept_loaded(256, 256, 250), Outcome::Unclear);
-        assert_eq!(gave_up_first(256, 10, 200), Outcome::Pass);
-        assert_eq!(gave_up_first(256, 100, 110), Outcome::Dropped);
-        assert_eq!(gave_up_first(256, 256, 256), Outcome::Unclear);
+        let left = |megabytes, millis| Left { megabytes, millis };
+        assert_eq!(kept_loaded(left(128, 40), left(20, 900)), Outcome::Pass);
+        assert_eq!(kept_loaded(left(10, 900), left(20, 900)), Outcome::Dropped);
+        assert_eq!(kept_loaded(left(256, 5), left(250, 6)), Outcome::Unclear);
+        assert_eq!(kept_loaded(left(131, 30), left(131, 30)), Outcome::Dropped);
+        assert_eq!(gave_up_first(left(10, 900), left(200, 20)), Outcome::Pass);
+        assert_eq!(gave_up_first(left(131, 900), left(131, 100)), Outcome::Pass);
+        assert_eq!(
+            gave_up_first(left(100, 50), left(110, 50)),
+            Outcome::Dropped
+        );
+        assert_eq!(gave_up_first(left(256, 5), left(256, 5)), Outcome::Unclear);
     }
 }

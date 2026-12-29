@@ -7,14 +7,15 @@ use std::time::{Duration, Instant};
 use conn_power::process;
 
 use crate::report::{Outcome, Report};
-use crate::verdict;
+use crate::verdict::{self, Left};
 use crate::worker::Worker;
 
 const MIB: usize = 1024 * 1024;
 const HELD: usize = 256;
 const CHUNK: u64 = 512 * 1024 * 1024;
-/// Ask for this much more than is free, so Windows must take it from someone.
-const BEYOND_FREE: u64 = 4 * 1024 * 1024 * 1024;
+/// Ask for up to this much more than is free, so Windows must take it from
+/// someone.
+const BEYOND_FREE: u64 = 8 * 1024 * 1024 * 1024;
 /// Always leave Windows this much room to promise to other programs.
 const SPARE_PROMISE: u64 = 4 * 1024 * 1024 * 1024;
 const LONGEST: Duration = Duration::from_secs(60);
@@ -39,10 +40,22 @@ fn loaded(program: &Worker) -> usize {
 }
 
 struct Measured {
-    protected: usize,
-    plain: usize,
-    low: usize,
+    protected: Left,
+    plain: Left,
+    low: Left,
     filled_gb: f64,
+    stopped: &'static str,
+}
+
+/// Read all of a program's memory again, as switching back to it would.
+fn come_back(program: &mut Worker, megabytes: usize) -> Result<Left, Box<dyn std::error::Error>> {
+    let start = Instant::now();
+    program.send("walk")?;
+    program.expect("ok", Duration::from_secs(60))?;
+    Ok(Left {
+        megabytes,
+        millis: start.elapsed().as_millis(),
+    })
 }
 
 fn measure() -> Result<Measured, Box<dyn std::error::Error>> {
@@ -64,43 +77,64 @@ fn measure() -> Result<Measured, Box<dyn std::error::Error>> {
     let mut hog = holder()?;
     let mut filled = 0;
     let start = Instant::now();
-    // Stop as soon as the ordinary program has lost half: that is proof enough.
-    while filled < goal && start.elapsed() < LONGEST && loaded(&plain) > HELD / 2 {
+    // Stop as soon as the ordinary program has lost most of its memory.
+    let stopped = loop {
+        if loaded(&plain) <= HELD / 4 {
+            break "the ordinary app was pushed out";
+        }
+        if filled >= goal {
+            break "no more memory to ask for";
+        }
+        if start.elapsed() >= LONGEST {
+            break "time limit";
+        }
         if !touch(&mut hog, (CHUNK / MIB as u64) as usize)? {
-            break;
+            break "Windows refused more";
         }
         filled += CHUNK;
-    }
+    };
+    let held = [loaded(&protected), loaded(&plain), loaded(&low)];
+    // Give the RAM back, then see how fast each one is usable again.
+    drop(hog);
     let measured = Measured {
-        protected: loaded(&protected),
-        plain: loaded(&plain),
-        low: loaded(&low),
+        protected: come_back(&mut protected, held[0])?,
+        plain: come_back(&mut plain, held[1])?,
+        low: come_back(&mut low, held[2])?,
         filled_gb: filled as f64 / 1e9,
+        stopped,
     };
     let _ = process::release_loaded_memory(protected.child.as_handle());
     Ok(measured)
+}
+
+fn describe(left: Left) -> String {
+    format!("{} MB, back in {} ms", left.megabytes, left.millis)
 }
 
 pub fn run(report: &mut Report) {
     println!("... testing: RAM under pressure (filling RAM, up to a minute)");
     match measure() {
         Ok(m) => {
-            let filled = format!("after filling {:.0} GB", m.filled_gb);
-            let keep = verdict::kept_loaded(HELD, m.protected, m.plain);
+            report.note(format!(
+                "RAM filled with {:.0} GB, stopped: {}",
+                m.filled_gb, m.stopped
+            ));
             report.result(
                 KEEP,
-                keep,
+                verdict::kept_loaded(m.protected, m.plain),
                 &format!(
-                    "{filled}: app with 128 MB minimum holds {} MB, ordinary app {} MB",
-                    m.protected, m.plain
+                    "128 MB minimum {}; ordinary {}",
+                    describe(m.protected),
+                    describe(m.plain)
                 ),
             );
             report.result(
                 FIRST,
-                verdict::gave_up_first(HELD, m.low, m.plain),
+                verdict::gave_up_first(m.low, m.plain),
                 &format!(
-                    "{filled}: low priority app holds {} MB, ordinary app {} MB",
-                    m.low, m.plain
+                    "low priority {}; ordinary {}",
+                    describe(m.low),
+                    describe(m.plain)
                 ),
             );
         }
