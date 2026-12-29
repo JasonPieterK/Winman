@@ -454,6 +454,48 @@ fn memory_checks(rig: &mut Rig) -> io::Result<()> {
         pass_if(under == "fail" && after == "ok"),
         &detail,
     );
+    rig.want(&[(
+        &held,
+        Limits {
+            ram_keep: Some(512 * MB),
+            ..Limits::default()
+        },
+    )]);
+    rig.seconds(2);
+    let kept = look(&held, process::kept_memory)
+        .and_then(Result::ok)
+        .flatten()
+        .map(|bytes| bytes as u64);
+    let refused = rig.refusals();
+    rig.all_off();
+    rig.seconds(1);
+    let still = look(&held, process::kept_memory)
+        .and_then(Result::ok)
+        .flatten();
+    let held_on = kept.is_some_and(|bytes| bytes >= 500 * MB) && still.is_none();
+    let detail = format!(
+        "Windows {} a 512 MB floor, and it is {} after ALL OFF. Whether it stays in RAM when \
+         memory runs out is not tested.{refused}",
+        if kept.is_some() {
+            "holds"
+        } else {
+            "does not hold"
+        },
+        if still.is_none() {
+            "gone"
+        } else {
+            "still there"
+        }
+    );
+    rig.report.result(
+        "Keep in RAM",
+        if held_on {
+            Verdict::ReadBack
+        } else {
+            Verdict::Fail
+        },
+        &detail,
+    );
     rig.report.result(
         "Upload cap",
         Verdict::CannotTest,
@@ -1020,9 +1062,10 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
     };
     let software = software || card.contains("Microsoft Basic");
     rig.report.line(&format!(
-        "Conn {} self test. {}, {} logical cores, graphics: {card}, administrator: {}.",
+        "Conn {} self test. {}, {}, {} logical cores, graphics: {card}, administrator: {}.",
         env!("CARGO_PKG_VERSION"),
         conn_core::system_name(),
+        conn_core::processor_name(),
         cores(),
         if process::is_elevated() { "yes" } else { "no" }
     ));

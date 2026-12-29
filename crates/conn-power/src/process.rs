@@ -17,7 +17,7 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{
-    QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MAX_ENABLE,
+    GetProcessWorkingSetSizeEx, QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MAX_ENABLE,
     QUOTA_LIMITS_HARDWS_MIN_DISABLE, QUOTA_LIMITS_HARDWS_MIN_ENABLE, SetProcessWorkingSetSizeEx,
 };
 use windows::Win32::System::ProcessStatus::{
@@ -194,6 +194,15 @@ pub fn set_loaded(
     let most = max.unwrap_or(least + 512 * MIB);
     // SAFETY: the handle is alive.
     unsafe { SetProcessWorkingSetSizeEx(raw(process), least, most, floor | roof) }
+}
+
+/// The least of the program Windows now promises to keep in RAM, when it
+/// holds that promise firmly.
+pub fn kept_memory(process: BorrowedHandle<'_>) -> Result<Option<usize>> {
+    let (mut least, mut most, mut flags) = (0usize, 0usize, 0u32);
+    // SAFETY: the handle is alive and all three are valid outputs.
+    unsafe { GetProcessWorkingSetSizeEx(raw(process), &mut least, &mut most, &mut flags) }.ok()?;
+    Ok((flags & QUOTA_LIMITS_HARDWS_MIN_ENABLE.0 != 0).then_some(least))
 }
 
 /// Remove both loaded-memory limits.

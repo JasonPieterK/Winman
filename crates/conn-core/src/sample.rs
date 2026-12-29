@@ -66,6 +66,18 @@ pub fn uptime() -> u64 {
     System::uptime().unwrap_or(0)
 }
 
+/// The processor's name, as it gives it.
+pub fn processor_name() -> String {
+    let Ok(mut system) = System::new() else {
+        return String::new();
+    };
+    system.refresh_cpu_all();
+    system
+        .cpus()
+        .first()
+        .map_or_else(String::new, |c| c.brand().trim().to_owned())
+}
+
 /// The name and version of Windows, as it gives them.
 pub fn system_name() -> String {
     System::long_os_version().unwrap_or_default()

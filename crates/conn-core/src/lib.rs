@@ -34,4 +34,4 @@ pub use classify::Kind;
 pub use connections::Connection;
 pub use detail::Machine;
 pub use limits::Limits;
-pub use sample::{App, Proc, Reading, Sampler, system_name};
+pub use sample::{App, Proc, Reading, Sampler, processor_name, system_name};
