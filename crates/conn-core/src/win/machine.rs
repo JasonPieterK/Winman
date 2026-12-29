@@ -1,0 +1,291 @@
+//! More of the Performance page's readings: memory totals, kernel time, core
+//! types, battery, disk activity and drive health.
+
+use std::collections::HashMap;
+
+use windows::Win32::Foundation::{CloseHandle, FILETIME, GENERIC_READ, GENERIC_WRITE};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Ioctl::IOCTL_STORAGE_QUERY_PROPERTY;
+use windows::Win32::System::Performance::{
+    PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhOpenQueryW,
+};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+use windows::Win32::System::SystemInformation::{
+    GetLogicalProcessorInformationEx, RelationProcessorCore,
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+};
+use windows::Win32::System::Threading::GetSystemTimes;
+use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::detail::{Battery, Memory};
+use crate::health::{self, Health};
+
+pub fn memory() -> Option<Memory> {
+    let mut info = PERFORMANCE_INFORMATION::default();
+    // SAFETY: the output is the size given.
+    unsafe { GetPerformanceInfo(&mut info, size_of::<PERFORMANCE_INFORMATION>() as u32) }.ok()?;
+    let bytes = |pages: usize| pages as u64 * info.PageSize as u64;
+    Some(Memory {
+        commit_used: bytes(info.CommitTotal),
+        commit_limit: bytes(info.CommitLimit),
+        commit_peak: bytes(info.CommitPeak),
+        cached: bytes(info.SystemCache),
+        paged_pool: bytes(info.KernelPaged),
+        nonpaged_pool: bytes(info.KernelNonpaged),
+        handles: info.HandleCount,
+        threads: info.ThreadCount,
+    })
+}
+
+pub fn battery() -> Option<Battery> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: a valid output.
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    // Flag 128 is "no battery", 255 percent is "unknown".
+    if status.BatteryFlag & 128 != 0 || status.BatteryLifePercent > 100 {
+        return None;
+    }
+    Some(Battery {
+        percent: status.BatteryLifePercent,
+        plugged_in: status.ACLineStatus == 1,
+        seconds_left: (status.BatteryLifeTime != u32::MAX).then_some(status.BatteryLifeTime),
+    })
+}
+
+/// The share of the last interval spent in the kernel, between two calls.
+#[derive(Default)]
+pub struct Kernel {
+    before: Option<(u64, u64, u64)>,
+}
+
+impl Kernel {
+    pub fn read(&mut self) -> Option<f32> {
+        let (mut idle, mut kernel, mut user) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        // SAFETY: three valid outputs.
+        unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        let now = (ticks(idle), ticks(kernel), ticks(user));
+        let before = self.before.replace(now)?;
+        // Windows counts idle time as kernel time too.
+        let total = (now.1 - before.1) + (now.2 - before.2);
+        let busy_kernel = (now.1 - before.1).saturating_sub(now.0 - before.0);
+        (total > 0).then(|| (busy_kernel as f32 / total as f32 * 100.0).clamp(0.0, 100.0))
+    }
+}
+
+/// For each logical processor, whether it is an efficiency core. Empty when
+/// every core is the same.
+pub fn efficiency_cores() -> Vec<bool> {
+    let mut size = 0;
+    // SAFETY: the first call only asks for the size.
+    let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut size) };
+    // u64 keeps the records aligned.
+    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+    // SAFETY: the buffer is at least `size` bytes.
+    if unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            Some(buffer.as_mut_ptr().cast()),
+            &mut size,
+        )
+    }
+    .is_err()
+    {
+        return Vec::new();
+    }
+    let mut cores = Vec::new();
+    let mut at = 0usize;
+    while at < size as usize {
+        // SAFETY: Windows wrote whole records, each saying its own size.
+        let record = unsafe {
+            &*buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(at)
+                .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()
+        };
+        // SAFETY: the relation asked for fills the processor part.
+        let core = unsafe { &record.Anonymous.Processor };
+        cores.push((core.EfficiencyClass, core.GroupMask[0].Mask));
+        at += record.Size as usize;
+        if record.Size == 0 {
+            break;
+        }
+    }
+    let best = cores.iter().map(|c| c.0).max().unwrap_or(0);
+    if cores.iter().all(|c| c.0 == best) {
+        return Vec::new();
+    }
+    let mut threads = vec![false; 64];
+    let mut highest = 0;
+    for (class, mask) in cores {
+        for (i, thread) in threads.iter_mut().enumerate() {
+            if mask >> i & 1 == 1 {
+                *thread = class < best;
+                highest = highest.max(i + 1);
+            }
+        }
+    }
+    threads.truncate(highest);
+    threads
+}
+
+/// How busy each disk is and how long it takes to answer.
+pub struct Activity {
+    query: PDH_HQUERY,
+    idle: PDH_HCOUNTER,
+    wait: PDH_HCOUNTER,
+}
+
+// SAFETY: the handles are only used by the thread that owns this value at the time.
+unsafe impl Send for Activity {}
+
+impl Activity {
+    pub fn open() -> Option<Self> {
+        let mut query = PDH_HQUERY::default();
+        // SAFETY: `query` is a valid output.
+        if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        let mut idle = PDH_HCOUNTER::default();
+        let mut wait = PDH_HCOUNTER::default();
+        // SAFETY: the query is open and the paths are constant wide strings.
+        let added = unsafe {
+            PdhAddEnglishCounterW(query, w!(r"\PhysicalDisk(*)\% Idle Time"), 0, &mut idle)
+                | PdhAddEnglishCounterW(
+                    query,
+                    w!(r"\PhysicalDisk(*)\Avg. Disk sec/Transfer"),
+                    0,
+                    &mut wait,
+                )
+        };
+        // Rates need a first collection to count from.
+        // SAFETY: the query is open.
+        unsafe { PdhCollectQueryData(query) };
+        let activity = Self { query, idle, wait };
+        (added == 0).then_some(activity)
+    }
+
+    /// Percent busy and milliseconds per request, by drive letter.
+    pub fn read(&mut self) -> HashMap<char, (f32, f32)> {
+        let mut found = HashMap::new();
+        // SAFETY: the query is open.
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return found;
+        }
+        let Some(idle) = super::gpu::values(self.idle) else {
+            return found;
+        };
+        let wait: HashMap<String, f64> = super::gpu::values(self.wait)
+            .into_iter()
+            .flatten()
+            .collect();
+        for (name, idle) in idle {
+            let busy = (100.0 - idle as f32).clamp(0.0, 100.0);
+            let milliseconds = wait.get(&name).map_or(0.0, |s| *s as f32 * 1000.0);
+            // An instance is named "0 C: D:".
+            for part in name.split_whitespace() {
+                if let Some(letter) = part.strip_suffix(':').and_then(|p| p.chars().next()) {
+                    found.insert(letter.to_ascii_uppercase(), (busy, milliseconds));
+                }
+            }
+        }
+        found
+    }
+}
+
+impl Drop for Activity {
+    fn drop(&mut self) {
+        // SAFETY: the query is open and closed once.
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
+/// The question for a drive's health log, laid out as Windows wants it.
+#[repr(C)]
+#[derive(Default)]
+struct Ask {
+    property: u32,
+    query: u32,
+    protocol: u32,
+    data_type: u32,
+    value: u32,
+    sub_value: u32,
+    data_offset: u32,
+    data_length: u32,
+    fixed_return: u32,
+    sub_value_2: u32,
+    sub_value_3: u32,
+    sub_value_4: u32,
+}
+
+/// The health of the NVMe drive behind a drive such as `C:\`. Other kinds of
+/// drive, and some PCs without administrator rights, give `None`.
+pub fn drive_health(mount: &str) -> Option<Health> {
+    let letter = mount.chars().next().filter(char::is_ascii_alphabetic)?;
+    let path = HSTRING::from(format!(r"\\.\{letter}:"));
+    let open = |access: u32| {
+        // SAFETY: the path lives for the call.
+        unsafe {
+            CreateFileW(
+                &path,
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+        }
+        .ok()
+    };
+    [0, GENERIC_READ.0 | GENERIC_WRITE.0]
+        .into_iter()
+        .find_map(|access| {
+            let handle = open(access)?;
+            // Device property 50, NVMe, log page, page 2.
+            let ask = Ask {
+                property: 50,
+                protocol: 3,
+                data_type: 2,
+                value: 2,
+                data_offset: 40,
+                data_length: 512,
+                ..Ask::default()
+            };
+            // u64 keeps the answer aligned.
+            let mut answer = [0u64; 80];
+            let mut written = 0;
+            // SAFETY: both buffers are as long as the sizes given.
+            let result = unsafe {
+                DeviceIoControl(
+                    handle,
+                    IOCTL_STORAGE_QUERY_PROPERTY,
+                    Some((&raw const ask).cast()),
+                    size_of::<Ask>() as u32,
+                    Some(answer.as_mut_ptr().cast()),
+                    size_of_val(&answer) as u32,
+                    Some(&mut written),
+                    None,
+                )
+            };
+            // SAFETY: the handle was opened above and is closed once.
+            let _ = unsafe { CloseHandle(handle) };
+            result.ok()?;
+            // SAFETY: the array read as its own bytes.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(answer.as_ptr().cast::<u8>(), size_of_val(&answer))
+            };
+            // The answer is an 8 byte header, the 40 byte question, then the log.
+            health::parse(bytes.get(48..48 + 512)?)
+        })
+}

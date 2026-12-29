@@ -15,6 +15,32 @@ pub struct Disk {
     pub write: u64,
     /// Celsius. `None` when the disk does not say.
     pub temperature: Option<i16>,
+    /// Percent of the last second it was busy.
+    pub active: Option<f32>,
+    /// Milliseconds a request took.
+    pub response: Option<f32>,
+    /// Only NVMe drives that answer.
+    pub health: Option<crate::health::Health>,
+}
+
+/// Memory totals Windows keeps.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Memory {
+    pub commit_used: u64,
+    pub commit_limit: u64,
+    pub commit_peak: u64,
+    pub cached: u64,
+    pub paged_pool: u64,
+    pub nonpaged_pool: u64,
+    pub handles: u32,
+    pub threads: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Battery {
+    pub percent: u8,
+    pub plugged_in: bool,
+    pub seconds_left: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -51,6 +77,12 @@ pub struct Machine {
     pub gpu_fan: Option<u32>,
     /// The warmest board sensor. Not the processor's core sensors.
     pub board_temperature: Option<f32>,
+    pub memory: Option<Memory>,
+    pub battery: Option<Battery>,
+    /// Percent of the processor spent inside Windows.
+    pub kernel: Option<f32>,
+    /// One per thread when the PC mixes core types, otherwise empty.
+    pub efficient: Vec<bool>,
 }
 
 pub struct Extra {
@@ -114,6 +146,9 @@ impl Extra {
                         read: per_second(usage.read_bytes),
                         write: per_second(usage.written_bytes),
                         temperature: None,
+                        active: None,
+                        response: None,
+                        health: None,
                     }
                 })
                 .collect();

@@ -190,6 +190,7 @@ impl Conn {
                 vec![
                     self.fact("In use", format!("{:.0}%", r.cpu)),
                     self.fact("Speed", format!("{:.2} GHz", m.mhz as f64 / 1000.0)),
+                    self.fact("In Windows itself", percent(m.kernel)),
                     self.fact("Cores", m.cores.to_string()),
                     self.fact("Threads", m.threads.len().to_string()),
                     self.fact(
@@ -213,7 +214,25 @@ impl Conn {
                         },
                     ),
                     self.fact("Board sensor", degrees(m.board_temperature)),
-                ],
+                ]
+                .into_iter()
+                .chain(
+                    m.memory
+                        .map(|k| self.fact("Handles", k.handles.to_string())),
+                )
+                .chain(
+                    m.memory
+                        .map(|k| self.fact("All threads", k.threads.to_string())),
+                )
+                .chain(m.battery.map(|b| {
+                    let how = match (b.plugged_in, b.seconds_left) {
+                        (true, _) => "plugged in".to_owned(),
+                        (false, Some(s)) => format!("{} h {} min", s / 3600, s / 60 % 60),
+                        (false, None) => "on battery".to_owned(),
+                    };
+                    self.fact("Battery", format!("{}%, {how}", b.percent))
+                }))
+                .collect(),
             ),
             Device::Memory => (
                 "Memory".into(),
@@ -223,7 +242,25 @@ impl Conn {
                     self.fact("Available", gigabytes(m.ram_free)),
                     self.fact("Page file in use", gigabytes(m.swap_used)),
                     self.fact("Page file size", gigabytes(m.swap_total)),
-                ],
+                ]
+                .into_iter()
+                .chain(m.memory.into_iter().flat_map(|k| {
+                    [
+                        self.fact(
+                            "Committed",
+                            format!(
+                                "{} of {}",
+                                gigabytes(k.commit_used),
+                                gigabytes(k.commit_limit)
+                            ),
+                        ),
+                        self.fact("Most committed", gigabytes(k.commit_peak)),
+                        self.fact("Cached files", gigabytes(k.cached)),
+                        self.fact("Paged pool", gigabytes(k.paged_pool)),
+                        self.fact("Non-paged pool", gigabytes(k.nonpaged_pool)),
+                    ]
+                }))
+                .collect(),
             ),
             Device::Gpu => (
                 "GPU".into(),
@@ -262,7 +299,31 @@ impl Conn {
                         self.fact("Size", gigabytes(d.total)),
                         self.fact("Free", gigabytes(d.free)),
                         self.fact("Temperature", degrees(d.temperature.map(f32::from))),
-                    ],
+                        self.fact("Busy", percent(d.active)),
+                        self.fact(
+                            "Response time",
+                            d.response
+                                .map_or_else(|| "n/a".to_owned(), |ms| format!("{ms:.1} ms")),
+                        ),
+                    ]
+                    .into_iter()
+                    .chain(d.health.into_iter().flat_map(|h| {
+                        [
+                            self.fact(
+                                "Drive's own verdict",
+                                if h.warning { "Warning" } else { "No warning" }.to_owned(),
+                            ),
+                            self.fact("Life used", format!("{}%", h.used)),
+                            self.fact("Spare left", format!("{}%", h.spare)),
+                            self.fact("Written in total", gigabytes(h.written_bytes)),
+                            self.fact("Read in total", gigabytes(h.read_bytes)),
+                            self.fact("Powered on", format!("{} h", h.power_on_hours)),
+                            self.fact("Switched on", format!("{} times", h.power_cycles)),
+                            self.fact("Power lost", format!("{} times", h.unsafe_shutdowns)),
+                            self.fact("Media errors", h.media_errors.to_string()),
+                        ]
+                    }))
+                    .collect(),
                 ),
                 None => ("Disk".into(), "Removed".into(), Vec::new()),
             },
@@ -348,7 +409,15 @@ impl Conn {
                         div()
                             .flex()
                             .justify_between()
-                            .child(text(format!("Thread {i}"), 11.5, t.t3))
+                            .child(text(
+                                match self.machine.efficient.get(i) {
+                                    Some(true) => format!("Thread {i}, E"),
+                                    Some(false) => format!("Thread {i}, P"),
+                                    None => format!("Thread {i}"),
+                                },
+                                11.5,
+                                t.t3,
+                            ))
                             .child(strong(format!("{now:.0}%"), 11.5, t.t1)),
                     )
                     .child(div().h(px(26.)).child(spark(tail, t.c3, t.acc, 3)))

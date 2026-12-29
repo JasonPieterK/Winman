@@ -105,7 +105,8 @@ use std::net::SocketAddr;
 
 use conn_core::Connection;
 use conn_core::connections::State as Link;
-use conn_core::detail::{Adapter, Disk, Machine};
+use conn_core::detail::{Adapter, Disk, Machine, Memory};
+use conn_core::health::Health;
 use conn_core::history::{self, Record};
 use conn_core::services::{Action, Service, Start, State};
 use conn_core::startup::{Item, Place};
@@ -135,6 +136,18 @@ pub fn machine(tick: u64) -> Machine {
                 read: (38.0 * MB as f32 * wave(1.0)) as u64,
                 write: (9.0 * MB as f32 * wave(3.0)) as u64,
                 temperature: Some(41),
+                active: Some((14.0 * wave(1.0)).round()),
+                response: Some(0.4 * wave(2.0)),
+                health: Some(Health {
+                    used: 4,
+                    spare: 100,
+                    written_bytes: 21_000 * GB,
+                    read_bytes: 34_000 * GB,
+                    power_on_hours: 6200,
+                    power_cycles: 940,
+                    unsafe_shutdowns: 12,
+                    ..Health::default()
+                }),
             },
             Disk {
                 name: "Data".to_owned(),
@@ -145,6 +158,9 @@ pub fn machine(tick: u64) -> Machine {
                 read: (2.0 * MB as f32 * wave(2.0)) as u64,
                 write: 0,
                 temperature: Some(33),
+                active: Some(3.0),
+                response: Some(9.8 * wave(1.0)),
+                health: None,
             },
         ],
         adapters: vec![Adapter {
@@ -160,6 +176,19 @@ pub fn machine(tick: u64) -> Machine {
         gpu_power: Some((62.0 * wave(2.0)).min(100.0).round()),
         gpu_fan: Some(1650),
         board_temperature: Some(47.0),
+        memory: Some(Memory {
+            commit_used: 21 * GB,
+            commit_limit: 40 * GB,
+            commit_peak: 26 * GB,
+            cached: 9 * GB,
+            paged_pool: 640 * MB,
+            nonpaged_pool: 380 * MB,
+            handles: 98_000,
+            threads: 2900,
+        }),
+        battery: None,
+        kernel: Some((6.0 * wave(2.0)).round()),
+        efficient: Vec::new(),
     }
 }
 

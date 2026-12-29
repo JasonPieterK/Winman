@@ -3,6 +3,7 @@
 pub mod classify;
 pub mod connections;
 pub mod detail;
+pub mod health;
 pub mod history;
 pub mod journal;
 pub mod limits;

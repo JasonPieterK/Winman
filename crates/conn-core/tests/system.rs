@@ -7,7 +7,7 @@ use conn_core::Sampler;
 use conn_core::journal::Journal;
 use conn_core::services::{Action, State};
 use conn_core::startup::Place;
-use conn_core::win::{engine, net, services, startup, tools};
+use conn_core::win::{engine, machine, net, services, startup, tools};
 
 #[test]
 fn services_are_listed_and_locks_hold() {
@@ -225,4 +225,21 @@ fn a_held_file_names_its_holder() {
         found.iter().any(|(pid, _)| *pid == std::process::id()),
         "{found:?}"
     );
+}
+
+#[test]
+fn memory_and_disk_readings_make_sense() {
+    let memory = machine::memory().unwrap();
+    assert!(memory.commit_used > 0 && memory.commit_used <= memory.commit_limit);
+    assert!(memory.threads > 100 && memory.handles > 1000);
+    let mut kernel = machine::Kernel::default();
+    assert!(kernel.read().is_none());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(kernel.read().is_some_and(|k| (0.0..=100.0).contains(&k)));
+    let mut activity = machine::Activity::open().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(activity.read().contains_key(&'C'));
+    // Only checked for not failing: virtual drives report neither.
+    machine::efficiency_cores();
+    machine::drive_health(r"C:\");
 }

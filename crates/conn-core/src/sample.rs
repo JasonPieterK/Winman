@@ -77,6 +77,10 @@ struct Sensors {
     /// Disks are asked seldom, so that a sleeping one is not kept awake.
     disks: HashMap<String, Option<i16>>,
     disks_read: Option<Instant>,
+    health: HashMap<String, Option<crate::health::Health>>,
+    activity: Option<crate::win::machine::Activity>,
+    kernel: crate::win::machine::Kernel,
+    efficient: Vec<bool>,
     cpu: Option<crate::win::pawn::Cpu>,
 }
 
@@ -101,6 +105,8 @@ impl Sampler {
             #[cfg(windows)]
             sensors: Sensors {
                 board: crate::win::sensors::Board::open(),
+                activity: crate::win::machine::Activity::open(),
+                efficient: crate::win::machine::efficiency_cores(),
                 ..Sensors::default()
             },
         }
@@ -176,10 +182,28 @@ impl Sampler {
                     .iter()
                     .map(|d| (d.mount.clone(), crate::win::sensors::disk(&d.mount)))
                     .collect();
+                sensors.health = machine
+                    .disks
+                    .iter()
+                    .map(|d| (d.mount.clone(), crate::win::machine::drive_health(&d.mount)))
+                    .collect();
             }
+            let activity = sensors.activity.as_mut().map(|a| a.read());
             for disk in &mut machine.disks {
                 disk.temperature = sensors.disks.get(&disk.mount).copied().flatten();
+                disk.health = sensors.health.get(&disk.mount).copied().flatten();
+                let found = disk
+                    .mount
+                    .chars()
+                    .next()
+                    .and_then(|letter| activity.as_ref()?.get(&letter.to_ascii_uppercase()));
+                disk.active = found.map(|f| f.0);
+                disk.response = found.map(|f| f.1);
             }
+            machine.memory = crate::win::machine::memory();
+            machine.battery = crate::win::machine::battery();
+            machine.kernel = sensors.kernel.read();
+            machine.efficient.clone_from(&sensors.efficient);
         }
         machine
     }
