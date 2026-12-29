@@ -26,6 +26,12 @@ pub enum Command {
         chosen: Vec<String>,
     },
     AllOff,
+    /// How much history to keep, and where.
+    History {
+        top: u32,
+        days: u32,
+        folder: String,
+    },
     /// Ask the hardware again what was skipped after a crash.
     RetryProbes,
     Heartbeat,
@@ -164,6 +170,9 @@ pub enum Event {
     /// The records kept from before, once at start.
     History(Vec<Record>),
     Record(Record),
+    /// What happened, for the history.
+    Notes(Vec<history::Note>),
+    Note(history::Note),
     Sample {
         reading: Reading,
         apps: Vec<App>,
@@ -337,6 +346,7 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
         send(Event::Machine(Box::new(crate::demo::machine(tick))));
     }
     send(Event::History(crate::demo::history(now())));
+    send(Event::Notes(crate::demo::notes(now())));
     send(Event::Plans(crate::demo::plans(), Some(1)));
     let mut card = CardPower {
         min: 125_000,
@@ -483,7 +493,7 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                 let (mut reading, apps) = crate::demo::sample(tick);
                 reading.cpu_temperature = sensor.then_some(58.0);
                 if tick % history::EVERY == 0 {
-                    send(Event::Record(record(now(), &reading, &apps)));
+                    send(Event::Record(record(now(), &reading, &apps, history::TOP)));
                 }
                 if watch == Watch::Machine {
                     send(Event::Machine(Box::new(crate::demo::machine(tick))));
@@ -503,7 +513,15 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn record(time: u64, reading: &Reading, apps: &[App]) -> Record {
+/// Write down something that happened and show it.
+#[cfg(windows)]
+fn note(file: &std::path::Path, words: String, time: u64, send: &impl Fn(Event) -> bool) {
+    let note = history::Note { time, words };
+    let _ = history::append_note(&history::notes_location(file), &note);
+    send(Event::Note(note));
+}
+
+fn record(time: u64, reading: &Reading, apps: &[App], top: usize) -> Record {
     let mut busiest: Vec<&App> = apps.iter().filter(|a| a.cpu >= 0.1).collect();
     busiest.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
     Record {
@@ -514,9 +532,10 @@ fn record(time: u64, reading: &Reading, apps: &[App]) -> Record {
         vram: reading.vram.unwrap_or(0),
         disk: reading.disk,
         net: reading.net,
+        watts: reading.power_watts,
         top: busiest
             .iter()
-            .take(history::TOP)
+            .take(top)
             .map(|a| (a.name.clone(), a.cpu))
             .collect(),
     }
@@ -710,13 +729,29 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
         ));
     }
 
-    // Keep one day of records, and drop older lines from the file.
-    let history_file = history::default_location();
-    let kept = history::load(&history_file, now());
+    // Read here, before anything is dropped, so a longer history is kept.
+    let settings = conn_core::saved::Settings::from_text(
+        &std::fs::read_to_string(conn_core::saved::settings_file()).unwrap_or_default(),
+    );
+    let mut history_file = history::location(&settings.history_folder);
+    let mut keep = history::keep_for(settings.history_days);
+    let mut top = history::top_for(settings.history_top);
+    let kept = history::load(&history_file, now(), keep);
     if history::rewrite(&history_file, &kept).is_err() && !kept.is_empty() {
         send(Event::Notice("History could not be saved.".to_owned()));
     }
+    let last = kept.last().map(|r| r.time);
     send(Event::History(kept));
+    send(Event::Notes(history::load_notes(
+        &history::notes_location(&history_file),
+        now(),
+        keep,
+    )));
+    let boot = now().saturating_sub(conn_core::sample::uptime());
+    if last.is_some_and(|last| last < boot) {
+        note(&history_file, "PC started".to_owned(), boot, &send);
+    }
+    note(&history_file, "Conn opened".to_owned(), now(), &send);
     let mut recorded = 0;
     let mut lines = 0u64;
     let mut watch = Watch::Nothing;
@@ -754,6 +789,21 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 wanted: w,
                 chosen: c,
             })) => {
+                let changed: Vec<&str> = w
+                    .iter()
+                    .filter(|(key, limits)| wanted.get(*key) != Some(*limits))
+                    .map(|(key, _)| key.as_str())
+                    .chain(
+                        wanted
+                            .keys()
+                            .filter(|key| !w.contains_key(*key))
+                            .map(String::as_str),
+                    )
+                    .collect();
+                if !changed.is_empty() {
+                    let words = format!("Limits changed for {}", changed.join(", "));
+                    note(&history_file, words, now(), &send);
+                }
                 wanted = w;
                 chosen = c;
                 send(Event::Refused(engine.sync(&apps, &wanted, &chosen)));
@@ -761,6 +811,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 send(Event::GpuStatus(engine.gpu_status(&apps, &wanted)));
             }
             Ok(Some(Command::AllOff)) => {
+                note(&history_file, "ALL OFF pressed".to_owned(), now(), &send);
                 wanted.clear();
                 chosen.clear();
                 send(Event::Refused(engine.release_all()));
@@ -790,6 +841,29 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
             }
             Ok(Some(Command::Rate(seconds))) => every = u64::from(seconds.clamp(1, 10)),
+            Ok(Some(Command::History {
+                top: t,
+                days,
+                folder,
+            })) => {
+                let to = history::location(&folder);
+                match history::relocate(&history_file, &to) {
+                    Ok(()) => history_file = to,
+                    Err(e) => {
+                        send(Event::Notice(format!("History stayed where it was: {e}")));
+                    }
+                }
+                top = history::top_for(t);
+                keep = history::keep_for(days);
+                let kept = history::load(&history_file, now(), keep);
+                let _ = history::rewrite(&history_file, &kept);
+                send(Event::History(kept));
+                send(Event::Notes(history::load_notes(
+                    &history::notes_location(&history_file),
+                    now(),
+                    keep,
+                )));
+            }
             Ok(Some(Command::RetryProbes)) => sampler.retry_probes(),
             Ok(Some(Command::End(pids))) => {
                 let failed = pids
@@ -923,6 +997,8 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 std::thread::spawn(move || self_test(&report, &events));
             }
             Ok(Some(Command::ClearHistory)) => {
+                let _ = std::fs::remove_file(history::notes_location(&history_file));
+                send(Event::Notes(Vec::new()));
                 if history::rewrite(&history_file, &[]).is_err() {
                     send(Event::Notice("History could not be cleared.".to_owned()));
                 }
@@ -975,6 +1051,12 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 chosen.clear();
                 engine.forget();
                 send(Event::Blocked(BTreeMap::new()));
+                note(
+                    &history_file,
+                    format!("All limits removed: {why}"),
+                    now(),
+                    &send,
+                );
                 send(Event::Cleared(why));
             }
             Ok(None) => {
@@ -991,16 +1073,20 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 ticks += 1;
                 let time = now();
+                // A clock that jumps means the PC was asleep.
+                if recorded != 0 && time > recorded + history::EVERY + 90 {
+                    note(&history_file, "PC woke from sleep".to_owned(), time, &send);
+                }
                 if time >= recorded + history::EVERY {
                     recorded = time;
-                    let line = record(time, &reading, &apps);
+                    let line = record(time, &reading, &apps, top);
                     // A full disk only means a gap in the history.
                     let _ = history::append(&history_file, &line);
                     send(Event::Record(line));
                     // Every six hours, so the file does not keep growing.
                     lines += 1;
                     if lines.is_multiple_of(6 * 60 * 60 / history::EVERY) {
-                        let kept = history::load(&history_file, time);
+                        let kept = history::load(&history_file, time, keep);
                         let _ = history::rewrite(&history_file, &kept);
                     }
                 }

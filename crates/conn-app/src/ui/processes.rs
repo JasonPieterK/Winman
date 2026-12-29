@@ -2322,6 +2322,12 @@ impl Conn {
             .into_any_element()
     }
 
+    /// Open the list at a program by its name.
+    pub(super) fn go_to(&mut self, name: &str) {
+        self.filter = name.to_owned();
+        self.open(Page::Processes);
+    }
+
     /// Make every column as wide as its longest words.
     fn fit_columns(&mut self) {
         let rows = self.rows();

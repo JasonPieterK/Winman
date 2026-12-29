@@ -137,6 +137,8 @@ pub fn sample(tick: u64) -> (Reading, Vec<App>) {
         vram: Some((5.9 * wave(4.0).min(1.1) * GB as f32) as u64),
         gpu_temperature: Some(66.0),
         cpu_temperature: None,
+        power_watts: Some((62.0 * wave(2.0)).round()),
+        idle_states: None,
         vram_total: Some(11 * GB),
         npu: None,
         engines: vec![
@@ -269,6 +271,22 @@ pub fn machine(tick: u64) -> Machine {
     }
 }
 
+/// A few made-up events.
+pub fn notes(now: u64) -> Vec<history::Note> {
+    [
+        (5 * 3600, "PC started"),
+        (5 * 3600 - 60, "Conn opened"),
+        (2400, "Limits set for BlueStacks"),
+        (600, "ALL OFF pressed"),
+    ]
+    .into_iter()
+    .map(|(ago, words)| history::Note {
+        time: now.saturating_sub(ago),
+        words: words.to_owned(),
+    })
+    .collect()
+}
+
 /// Thirty days of made-up records, merged the way real ones are.
 pub fn history(now: u64) -> Vec<Record> {
     let count = history::KEEP / history::MERGED;
@@ -297,6 +315,7 @@ pub fn history(now: u64) -> Vec<Record> {
                 disk: (reading.disk as f32 * swell) as u64,
                 net: (reading.net as f32 * swell) as u64,
                 top,
+                watts: reading.power_watts.map(|w| w * swell),
             }
         })
         .collect()

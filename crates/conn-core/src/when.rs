@@ -87,6 +87,50 @@ pub fn iso(time: u64, offset: i64) -> String {
     )
 }
 
+/// The count of days since 1970 of a date.
+fn days_of(year: i64, month: i64, day: i64) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// "2026-12-29" or "2026-12-29 14:05" on this PC's clock. A day with no time
+/// is its start, or its end when `end` is set.
+pub fn parse(text: &str, offset: i64, end: bool) -> Option<u64> {
+    let mut parts = text.split_whitespace();
+    let mut date = parts.next()?.split('-');
+    let year: i64 = date.next()?.parse().ok()?;
+    let month: i64 = date.next()?.parse().ok()?;
+    let day: i64 = date.next()?.parse().ok()?;
+    if date.next().is_some()
+        || !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+    {
+        return None;
+    }
+    let seconds = match parts.next() {
+        None if end => 86_400,
+        None => 0,
+        Some(clock) => {
+            let (hours, minutes) = clock.split_once(':')?;
+            let hours: i64 = hours.parse().ok()?;
+            let minutes: i64 = minutes.parse().ok()?;
+            if !(0..24).contains(&hours) || !(0..60).contains(&minutes) {
+                return None;
+            }
+            hours * 3600 + minutes * 60
+        }
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    u64::try_from(days_of(year, month, day) * 86_400 + seconds - offset).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +146,14 @@ mod tests {
         assert_eq!(day_name(0), "Thu 1 Jan");
         // A leap day.
         assert_eq!(iso(1_709_164_800, 0), "2024-02-29 00:00:00");
+    }
+
+    #[test]
+    fn typed_dates_read_back() {
+        let at = parse("2026-12-29 14:05", 25_200, false).unwrap();
+        assert_eq!(iso(at, 25_200), "2026-12-29 14:05:00");
+        let end = parse("2028-02-29", 0, true).unwrap();
+        assert_eq!(iso(end - 1, 0), "2028-02-29 23:59:59");
+        assert_eq!(parse("29/12/2026", 0, false), None);
     }
 }

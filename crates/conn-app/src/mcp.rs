@@ -145,10 +145,15 @@ fn run_tool(sampler: &mut Sampler, name: &str, args: &Value) -> Result<Value, St
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
             let since = now.saturating_sub((hours * 3600.0) as u64);
-            let records: Vec<_> = history::load(&history::default_location(), now)
-                .into_iter()
-                .filter(|r| r.time >= since)
-                .collect();
+            let settings = saved::Settings::from_text(
+                &std::fs::read_to_string(saved::settings_file()).unwrap_or_default(),
+            );
+            let file = history::location(&settings.history_folder);
+            let records: Vec<_> =
+                history::load(&file, now, history::keep_for(settings.history_days))
+                    .into_iter()
+                    .filter(|r| r.time >= since)
+                    .collect();
             let count = records.len().max(1) as f32;
             let average =
                 |f: fn(&history::Record) -> f32| records.iter().map(f).sum::<f32>() / count;

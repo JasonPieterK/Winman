@@ -45,6 +45,10 @@ pub struct Reading {
     pub net: u64,
     /// `None` when Windows or the driver does not report it.
     pub gpu: Option<f32>,
+    /// The processor package's power, where the PC has a meter.
+    pub power_watts: Option<f32>,
+    /// Percent of the time in the idle states C1, C2 and C3.
+    pub idle_states: Option<[f32; 3]>,
     /// Each kind of graphics engine and how busy, percent.
     pub engines: Vec<(String, f32)>,
     pub vram: Option<u64>,
@@ -55,6 +59,11 @@ pub struct Reading {
     pub gpu_temperature: Option<f32>,
     /// Celsius. Only with the PawnIO driver, and only when switched on.
     pub cpu_temperature: Option<f32>,
+}
+
+/// Seconds since the PC started.
+pub fn uptime() -> u64 {
+    System::uptime().unwrap_or(0)
 }
 
 /// The name and version of Windows, as it gives them.
@@ -80,6 +89,9 @@ pub struct Sampler {
     npu_by_pid: HashMap<u32, f32>,
     #[cfg(windows)]
     vram_by_pid: HashMap<u32, u64>,
+    /// The last power and idle readings, for the Performance page.
+    #[cfg(windows)]
+    states: (Option<f32>, Option<[f32; 3]>),
 }
 
 /// Whether another process by this id is running now.
@@ -135,6 +147,8 @@ impl Sampler {
             npu_by_pid: HashMap::new(),
             #[cfg(windows)]
             vram_by_pid: HashMap::new(),
+            #[cfg(windows)]
+            states: (None, None),
             #[cfg(windows)]
             sensors: Sensors {
                 board: crate::win::sensors::Board::open(),
@@ -288,8 +302,7 @@ impl Sampler {
             machine.memory = crate::win::machine::memory();
             machine.battery = crate::win::machine::battery();
             machine.kernel = sensors.kernel.read();
-            (machine.power_watts, machine.idle_states) =
-                sensors.power.as_mut().map_or((None, None), |p| p.read());
+            (machine.power_watts, machine.idle_states) = self.states;
             machine.efficient.clone_from(&sensors.efficient);
             if let Some(fans) = &sensors.fans {
                 machine.fans = fans.read();
@@ -456,6 +469,12 @@ impl Sampler {
         #[cfg(windows)]
         {
             reading.cpu_temperature = self.sensors.cpu.as_mut().and_then(|c| c.read());
+            (reading.power_watts, reading.idle_states) = self
+                .sensors
+                .power
+                .as_mut()
+                .map_or((None, None), |p| p.read());
+            self.states = (reading.power_watts, reading.idle_states);
         }
 
         let cores = self.logical_cores() as f32;

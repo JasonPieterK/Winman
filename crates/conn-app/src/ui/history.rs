@@ -1,17 +1,20 @@
-//! The past thirty days: one lane per reading, a heat map of the hours and
+//! The past weeks: one lane per reading, a heat map of the hours and
 //! who was busy at any moment.
 
 use super::widgets::Mirror as _;
 use conn_core::history::{EVERY, Record};
 use conn_core::when;
 use gpui::{
-    AnyElement, App, Bounds, Context, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Styled, Window, canvas, div, prelude::*, px, relative,
+    AnyElement, App, Bounds, Context, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, ScrollEvent, Styled, Window, canvas, div, prelude::*, px, relative,
 };
 
 use super::theme::Theme;
-use super::widgets::{Look, button, card, gigabytes, icon, net_rate, rate, spark, strong, text};
-use super::{Conn, Dialog, Metric};
+use super::widgets::{
+    Look, area, button, card, gigabytes, icon, net_rate, rate, spaced, spark, strong, text,
+};
+use super::{Conn, Dialog, Metric, Words};
+use crate::worker::Command;
 
 /// Name and seconds.
 pub const RANGES: [(&str, u64); 6] = [
@@ -23,6 +26,25 @@ pub const RANGES: [(&str, u64); 6] = [
     ("30 days", 30 * 24 * 60 * 60),
 ];
 const COLUMNS: usize = 120;
+/// The least time the graphs can cover.
+const SHORTEST: u64 = 60;
+
+/// A small switch for one graph.
+fn small_chip(t: &Theme, i: usize, label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(("lane-chip", i))
+        .flex_rtl()
+        .items_center()
+        .gap(px(6.))
+        .h(px(28.))
+        .px(px(10.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(if on { t.acc } else { t.line })
+        .cursor_pointer()
+        .when(on, |el| el.child(icon("check", 12., t.acct)))
+        .child(text(label, 12.5, if on { t.t1 } else { t.t3 }))
+}
 
 fn value(r: &Record, metric: Metric) -> f64 {
     match metric {
@@ -60,6 +82,286 @@ fn ago(seconds: u64) -> String {
 }
 
 impl Conn {
+    /// Keep the history settings and tell the recorder.
+    pub(super) fn store_history(&mut self) {
+        self.store_settings();
+        self.send(Command::History {
+            top: self.settings.history_top,
+            days: self.settings.history_days,
+            folder: self.settings.history_folder.clone(),
+        });
+    }
+
+    /// Show the days that were typed, "from to until".
+    pub(super) fn show_dates(&mut self, typed: &str) {
+        let offset = when::local_offset();
+        let (from, to) = typed.split_once(" to ").unwrap_or((typed, typed));
+        let span = when::parse(from, offset, false)
+            .zip(when::parse(to, offset, true))
+            .filter(|(from, to)| to > from);
+        let Some((from, to)) = span else {
+            self.notice = Some("Type dates like 2026-12-01 to 2026-12-03.".to_owned());
+            return;
+        };
+        let last = self.records.last().map_or(0, |r| r.time);
+        self.span = (to - from).max(SHORTEST);
+        self.back = last.saturating_sub(to);
+        self.range = usize::MAX;
+        self.moment = None;
+        self.heat = false;
+    }
+
+    /// Cover half or twice the time, around the same end.
+    fn zoom(&mut self, closer: bool) {
+        let most = conn_core::history::keep_for(self.settings.history_days);
+        self.span = if closer {
+            (self.span / 2).max(SHORTEST)
+        } else {
+            (self.span * 2).min(most)
+        };
+        self.range = RANGES
+            .iter()
+            .position(|r| r.1 == self.span)
+            .unwrap_or(usize::MAX);
+        self.moment = None;
+    }
+
+    /// Move the graphs by a share of their width; a positive share goes back.
+    fn pan(&mut self, share: f32) {
+        let first = self.records.first().map_or(0, |r| r.time);
+        let last = self.records.last().map_or(0, |r| r.time);
+        let most = (last - first).saturating_sub(self.span);
+        let step = (share * self.span as f32) as i64;
+        self.back = self.back.saturating_add_signed(step).min(most);
+        self.moment = None;
+    }
+
+    /// Why there is nothing around a time.
+    fn gap_reason(&self, time: u64) -> String {
+        let before = self.records.iter().rev().find(|r| r.time <= time);
+        let after = self.records.iter().find(|r| r.time > time);
+        let from = before.map_or(0, |r| r.time);
+        let to = after.map_or(u64::MAX, |r| r.time);
+        let said = |words: &str| {
+            self.notes
+                .iter()
+                .any(|n| n.time > from && n.time <= to && n.words == words)
+        };
+        if before.is_none() {
+            "This is before the history begins."
+        } else if said("PC started") {
+            "The PC was off or restarted."
+        } else if said("PC woke from sleep") {
+            "The PC was asleep."
+        } else {
+            "Conn was closed."
+        }
+        .to_owned()
+    }
+
+    /// The first second and the length of the graphs' slices.
+    fn slice_times(&self, count: usize) -> (u64, u64) {
+        let start = self.range_end().saturating_sub(self.span);
+        (start, (self.span / count.max(1) as u64).max(1))
+    }
+
+    /// Takes clicks, the wheel and dragging over a graph.
+    fn input(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let entity = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                let across = move |position: gpui::Point<Pixels>| {
+                    (position.x - bounds.origin.x) / bounds.size.width
+                };
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, _, _, cx| {
+                    if e.button == MouseButton::Left && bounds.contains(&e.position) {
+                        let x = across(e.position);
+                        view.update(cx, |this, cx| {
+                            this.moment = Some(((x * count as f32) as usize).min(count - 1));
+                            this.history_drag = Some(x);
+                            cx.notify();
+                        });
+                    }
+                });
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
+                    if !bounds.contains(&e.position) {
+                        return;
+                    }
+                    let x = across(e.position);
+                    view.update(cx, |this, cx| {
+                        let Some(from) = this.history_drag else {
+                            return;
+                        };
+                        if e.pressed_button != Some(MouseButton::Left) {
+                            this.history_drag = None;
+                        } else if (x - from).abs() >= 0.01 {
+                            this.pan(x - from);
+                            this.history_drag = Some(x);
+                            cx.notify();
+                        }
+                    });
+                });
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &ScrollEvent, _, _, cx| {
+                    if !bounds.contains(&e.position) {
+                        return;
+                    }
+                    let turned = f32::from(e.delta.pixel_delta(px(20.)).y);
+                    if turned != 0.0 {
+                        view.update(cx, |this, cx| {
+                            this.zoom(turned > 0.0);
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// The line where a moment is picked.
+    fn marker(&self, count: usize) -> Option<gpui::Div> {
+        let t = self.theme;
+        self.moment.filter(|m| *m < count).map(|m| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative((m as f32 + 0.5) / count as f32))
+                .border_l_1()
+                .border_color(t.t1)
+        })
+    }
+
+    /// Dots where something happened.
+    fn event_lane(&self, count: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let (start, _) = self.slice_times(count);
+        let span = self.span.max(1);
+        let dots = self
+            .notes
+            .iter()
+            .filter(|n| n.time > start && n.time <= start + span)
+            .map(|n| {
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .left(relative((n.time - start) as f32 / span as f32))
+                    .size(px(8.))
+                    .rounded(px(4.))
+                    .bg(t.acc)
+            });
+        div()
+            .flex_rtl()
+            .flex_none()
+            .row_rtl()
+            .items_center()
+            .gap(px(14.))
+            .px(px(16.))
+            .child(
+                div()
+                    .w(px(128.))
+                    .flex_none()
+                    .child(text("Events", 12., t.t3)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .h(px(16.))
+                    .children(dots)
+                    .child(self.input(count, cx)),
+            )
+    }
+
+    /// Every chosen reading in one graph, each to its own scale.
+    fn overlaid(&self, slices: &[Option<&Record>], cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let colors = [t.acc, t.ok, t.bad, t.t1, t.t3, gpui::rgb(0x6f_a8ff)];
+        let count = slices.len();
+        let mut keys = div().flex_rtl().flex_wrap().gap(px(14.));
+        let mut layers = div().relative().flex_1().min_h_0().cursor_pointer();
+        for (i, metric) in self.lanes_shown().into_iter().enumerate() {
+            let color = colors[i % colors.len()];
+            let (line, peak) = self.line_of(metric, slices);
+            keys = keys.child(
+                div()
+                    .flex_rtl()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().size(px(10.)).rounded(px(5.)).bg(color))
+                    .child(text(
+                        format!("{}, peak {}", metric.name(), shown(metric, peak)),
+                        12.,
+                        t.t2,
+                    )),
+            );
+            // Slices a second apart, so the graph spans all of them.
+            let points = spaced(&line, 1.0, 0.0);
+            let across = (count.max(2) - 1) as f32;
+            layers = layers.child(div().absolute().top_0().left_0().size_full().child(area(
+                points,
+                across,
+                gpui::Rgba { a: 0.0, ..color },
+                color,
+            )));
+        }
+        card(&t)
+            .flex_1()
+            .min_h_0()
+            .p(px(16.))
+            .gap(px(10.))
+            .child(keys)
+            .child(
+                layers
+                    .children(self.marker(count))
+                    .child(self.input(count, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn lanes_shown(&self) -> Vec<Metric> {
+        Metric::ALL
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| self.lanes_off & (1 << i) == 0)
+            .map(|(_, m)| m)
+            .collect()
+    }
+
+    /// A reading over the slices, as shares of its top, and its peak.
+    fn line_of(&self, metric: Metric, slices: &[Option<&Record>]) -> (Vec<f32>, f64) {
+        // Following a program, the processor graph shows only its share.
+        let follow = self.follow.as_deref().filter(|_| metric == Metric::Cpu);
+        let read = |r: &Record| match follow {
+            Some(name) => r
+                .top
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(0.0, |(_, cpu)| f64::from(*cpu)),
+            None => value(r, metric),
+        };
+        let peak = slices.iter().flatten().map(|r| read(r)).fold(0.0, f64::max);
+        let top = match metric {
+            Metric::Cpu | Metric::Gpu => 100.0,
+            Metric::Ram => self.reading.ram_total as f64,
+            Metric::Vram => self.reading.vram_total.unwrap_or(0) as f64,
+            Metric::Disk | Metric::Net => peak,
+        }
+        .max(1.0);
+        let line = slices
+            .iter()
+            .map(|r| r.map_or(0.0, |r| (read(r) / top) as f32))
+            .collect();
+        (line, peak)
+    }
+
     /// The last second the graphs show: now, or earlier after stepping back.
     fn range_end(&self) -> u64 {
         let last = self.records.last().map_or(0, |r| r.time);
@@ -68,10 +370,10 @@ impl Conn {
 
     /// The record with the highest CPU in each slice of the range.
     fn slices(&self) -> Vec<Option<&Record>> {
-        let span = RANGES[self.range].1;
+        let span = self.span.max(SHORTEST);
         let end = self.range_end();
         let start = end.saturating_sub(span);
-        let columns = COLUMNS.min((span / EVERY) as usize);
+        let columns = COLUMNS.min((span / EVERY) as usize).max(1);
         let mut slices: Vec<Option<&Record>> = vec![None; columns];
         for record in self.records.iter().rev().skip_while(|r| r.time > end) {
             if record.time <= start {
@@ -93,58 +395,8 @@ impl Conn {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        // Following a program, the processor graph shows only its share.
-        let follow = self.follow.as_deref().filter(|_| metric == Metric::Cpu);
-        let read = |r: &Record| match follow {
-            Some(name) => r
-                .top
-                .iter()
-                .find(|(n, _)| n == name)
-                .map_or(0.0, |(_, cpu)| f64::from(*cpu)),
-            None => value(r, metric),
-        };
-        let peak = slices.iter().flatten().map(|r| read(r)).fold(0.0, f64::max);
-        let top = match metric {
-            Metric::Cpu | Metric::Gpu => 100.0,
-            Metric::Ram => self.reading.ram_total as f64,
-            Metric::Vram => self.reading.vram_total.unwrap_or(0) as f64,
-            Metric::Disk | Metric::Net => peak,
-        }
-        .max(1.0);
-        let line: Vec<f32> = slices
-            .iter()
-            .map(|r| r.map_or(0.0, |r| (read(r) / top) as f32))
-            .collect();
-        let entity = cx.entity();
+        let (line, peak) = self.line_of(metric, slices);
         let count = slices.len();
-        let input = canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
-                let view = entity.clone();
-                window.on_mouse_event(move |e: &MouseDownEvent, _, _, cx| {
-                    if e.button == MouseButton::Left && bounds.contains(&e.position) {
-                        let x = (e.position.x - bounds.origin.x) / bounds.size.width;
-                        view.update(cx, |this, cx| {
-                            this.moment = Some(((x * count as f32) as usize).min(count - 1));
-                            cx.notify();
-                        });
-                    }
-                });
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-        let marker = self.moment.filter(|m| *m < count).map(|m| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(relative((m as f32 + 0.5) / count as f32))
-                .border_l_1()
-                .border_color(t.t1)
-        });
         card(&t)
             .flex_1()
             .min_h(px(72.))
@@ -176,8 +428,8 @@ impl Conn {
                     .h_full()
                     .cursor_pointer()
                     .child(spark(line, t.c3, t.acc, 0))
-                    .children(marker)
-                    .child(input),
+                    .children(self.marker(count))
+                    .child(self.input(count, cx)),
             )
             .into_any_element()
     }
@@ -185,10 +437,14 @@ impl Conn {
     fn moment_panel(&self, slices: &[Option<&Record>], cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let end = self.records.last().map_or(0, |r| r.time);
-        let picked = self
+        // A picked slice with nothing in it says why.
+        let empty = self
             .moment
-            .and_then(|m| slices.get(m).copied().flatten())
-            .or_else(|| slices.iter().rev().copied().flatten().next());
+            .filter(|m| slices.get(*m).is_some_and(Option::is_none));
+        let picked = match self.moment {
+            Some(m) => slices.get(m).copied().flatten(),
+            None => slices.iter().rev().copied().flatten().next(),
+        };
         let panel = card(&t)
             .w(px(268.))
             .flex_none()
@@ -196,6 +452,15 @@ impl Conn {
             .p(px(16.))
             .gap(px(8.))
             .overflow_hidden();
+        if let Some(m) = empty {
+            let (start, step) = self.slice_times(slices.len());
+            let time = start + m as u64 * step + step / 2;
+            return panel
+                .child(strong("No record here", 17., t.t1))
+                .child(text(when::stamp(time, when::local_offset()), 12., t.t3))
+                .child(text(self.gap_reason(time), 13., t.t2))
+                .into_any_element();
+        }
         let Some(r) = picked else {
             return panel
                 .child(text(
@@ -231,6 +496,11 @@ impl Conn {
                     .into_iter()
                     .map(|m| line(m.name().to_owned(), shown(m, value(r, m)))),
             )
+            .children(
+                r.watts
+                    .map(|w| line("Processor power".to_owned(), format!("{w:.0} W"))),
+            )
+            .children(self.notes_near(r.time, slices.len()))
             .child(
                 div()
                     .pt(px(10.))
@@ -250,6 +520,84 @@ impl Conn {
                     }))
             }))
             .into_any_element()
+    }
+
+    /// What happened around a moment.
+    fn notes_near(&self, time: u64, count: usize) -> Vec<gpui::Div> {
+        let t = self.theme;
+        let (_, step) = self.slice_times(count);
+        let near = step.max(60);
+        let offset = when::local_offset();
+        self.notes
+            .iter()
+            .filter(|n| n.time.abs_diff(time) <= near)
+            .take(6)
+            .map(|n| {
+                div().child(text(
+                    format!("{} {}", when::clock(n.time, offset), n.words),
+                    12.,
+                    t.acct,
+                ))
+            })
+            .collect()
+    }
+
+    /// How long history is kept, how much each record notes and where it is.
+    fn history_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let days = match self.settings.history_days {
+            7 => 0,
+            90 => 2,
+            _ => 1,
+        };
+        let noted = match self.settings.history_top {
+            5 => 0,
+            50 => 2,
+            _ => 1,
+        };
+        card(&t)
+            .flex_none()
+            .row_rtl()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.))
+            .px(px(16.))
+            .py(px(10.))
+            .child(text("Keep", 12.5, t.t3))
+            .child(self.segments(
+                "keep-days",
+                &["7 days", "30 days", "90 days"],
+                days,
+                72.,
+                true,
+                |this, i| {
+                    this.settings.history_days = [7, 0, 90][i.min(2)];
+                    this.store_history();
+                },
+                cx,
+            ))
+            .child(text("Apps noted", 12.5, t.t3))
+            .child(self.segments(
+                "noted",
+                &["5", "20", "50"],
+                noted,
+                48.,
+                true,
+                |this, i| {
+                    this.settings.history_top = [5, 0, 50][i.min(2)];
+                    this.store_history();
+                },
+                cx,
+            ))
+            .child(
+                button(&t, "history-folder", "folder", "Move folder", Look::Quiet)
+                    .h(px(32.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.input = this.settings.history_folder.clone();
+                        this.dialog = Some(Dialog::Words(Words::HistoryFolder));
+                        cx.notify();
+                    })),
+            )
     }
 
     /// One square per hour of the last thirty days: the darker, the busier.
@@ -293,6 +641,7 @@ impl Conn {
                         let last = this.records.last().map_or(0, |r| r.time);
                         this.back = last.saturating_sub(time);
                         this.range = 1;
+                        this.span = RANGES[1].1;
                         this.heat = false;
                         this.moment = None;
                         cx.notify();
@@ -372,43 +721,95 @@ impl Conn {
             true,
             |this, i| {
                 this.range = i;
+                this.span = RANGES[i].1;
                 this.moment = None;
                 this.heat = false;
             },
             cx,
         );
-        let span = RANGES[self.range].1;
+        let span = self.span;
         let heat = self.heat;
-        let toolbar =
+        let toolbar = div()
+            .flex_rtl()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(ranges)
+            .child(
+                small("dates", "history", "Dates", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.input.clear();
+                        this.dialog = Some(Dialog::Words(Words::HistoryDates));
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                small("zoom-in", "search", "Zoom in", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.zoom(true);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                small("zoom-out", "layers", "Zoom out", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.zoom(false);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                small("earlier", "undo", "Earlier", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let first = this.records.first().map_or(0, |r| r.time);
+                        if this.range_end().saturating_sub(span) > first {
+                            this.back += span / 2;
+                            this.moment = None;
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                small("later", "chevron", "Later", false)
+                    .when(self.back == 0, |el| el.opacity(0.4))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.back = this.back.saturating_sub(span / 2);
+                        this.moment = None;
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1());
+        let chips = Metric::ALL.into_iter().enumerate().map(|(i, m)| {
+            let on = self.lanes_off & (1 << i) == 0;
+            small_chip(&t, i, m.name(), on).on_click(cx.listener(move |this, _, _, cx| {
+                this.lanes_off ^= 1 << i;
+                cx.notify();
+            }))
+        });
+        let overlay = self.overlay;
+        let options = self.history_options;
+        let second =
             div()
                 .flex_rtl()
+                .flex_wrap()
                 .flex_none()
                 .items_center()
                 .gap(px(8.))
-                .child(ranges)
+                .children(chips)
                 .child(
-                    small("earlier", "undo", "Earlier", false).on_click(cx.listener(
+                    small("overlay", "perf", "One graph", overlay).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            let first = this.records.first().map_or(0, |r| r.time);
-                            if this.range_end().saturating_sub(span) > first {
-                                this.back += span / 2;
-                                this.moment = None;
-                            }
+                            this.overlay = !overlay;
                             cx.notify();
                         },
                     )),
                 )
-                .child(
-                    small("later", "chevron", "Later", false)
-                        .when(self.back == 0, |el| el.opacity(0.4))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.back = this.back.saturating_sub(span / 2);
-                            this.moment = None;
-                            cx.notify();
-                        })),
-                )
                 .child(div().flex_1())
                 .when_some(self.follow.clone(), |el, name| {
+                    let wanted = name.clone();
                     el.child(text(format!("Following {name}"), 12.5, t.acct))
                         .child(small("unfollow", "x", "Stop following", false).on_click(
                             cx.listener(|this, _, _, cx| {
@@ -416,7 +817,23 @@ impl Conn {
                                 cx.notify();
                             }),
                         ))
+                        .child(
+                            small("go-to", "processes", "Show in Processes", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.go_to(&wanted);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
                 })
+                .child(
+                    small("history-options", "gear", "Options", options).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.history_options = !options;
+                            cx.notify();
+                        },
+                    )),
+                )
                 .child(
                     small("history-clear", "x_box", "Clear", false).on_click(cx.listener(
                         |this, _, _, cx| {
@@ -445,10 +862,15 @@ impl Conn {
             self.heat_map(cx)
         } else {
             let slices = self.slices();
-            let lanes: Vec<AnyElement> = Metric::ALL
-                .into_iter()
-                .map(|m| self.lane(m, &slices, cx))
-                .collect();
+            let mut lanes: Vec<AnyElement> = if self.overlay {
+                vec![self.overlaid(&slices, cx)]
+            } else {
+                self.lanes_shown()
+                    .into_iter()
+                    .map(|m| self.lane(m, &slices, cx))
+                    .collect()
+            };
+            lanes.push(self.event_lane(slices.len(), cx).into_any_element());
             let panel = self.moment_panel(&slices, cx);
             let end = self.range_end();
             let offset = when::local_offset();
@@ -460,8 +882,8 @@ impl Conn {
                 .gap(px(8.))
                 .child(text(
                     format!(
-                        "{} to {}. Click a graph to see that moment. Conn records only while \
-                         it is open.",
+                        "{} to {}. Click a graph for that moment, drag to move, scroll to \
+                         zoom. Conn records only while it is open.",
                         when::stamp(end.saturating_sub(span), offset),
                         when::stamp(end, offset),
                     ),
@@ -494,6 +916,8 @@ impl Conn {
             .size_full()
             .gap(px(10.))
             .child(toolbar)
+            .child(second)
+            .when(options, |el| el.child(self.history_settings(cx)))
             .child(body)
             .into_any_element()
     }

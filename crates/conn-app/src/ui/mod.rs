@@ -203,6 +203,9 @@ pub struct Point {
 /// Which setting a typed line goes to.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Words {
+    /// The days the history graphs should show.
+    HistoryDates,
+    HistoryFolder,
     /// A new name for a part on the Performance page, by its key.
     DeviceName(String),
     HideRules,
@@ -361,6 +364,17 @@ pub struct Conn {
     /// History, oldest first.
     pub records: Vec<Record>,
     pub range: usize,
+    /// Seconds the history graphs cover.
+    span: u64,
+    /// What happened, oldest first.
+    pub notes: Vec<conn_core::history::Note>,
+    /// The history graphs that are switched off, one bit each.
+    lanes_off: u8,
+    /// All the chosen readings in one graph.
+    overlay: bool,
+    /// Where the pointer was last, while the graphs are dragged.
+    history_drag: Option<f32>,
+    history_options: bool,
     /// Seconds the history graphs are stepped back from now.
     back: u64,
     heat: bool,
@@ -508,6 +522,12 @@ impl Conn {
             service_filter: 0,
             records: Vec::new(),
             range: 0,
+            span: history::RANGES[0].1,
+            notes: Vec::new(),
+            lanes_off: 0,
+            overlay: false,
+            history_drag: None,
+            history_options: false,
             back: 0,
             heat: false,
             moment: None,
@@ -820,13 +840,16 @@ impl Conn {
                 self.net_use.clear();
             }
             Event::History(records) => self.records = records,
+            Event::Notes(notes) => self.notes = notes,
+            Event::Note(note) => self.notes.push(note),
             Event::Record(record) => {
                 let time = record.time;
                 self.records.push(record);
                 // About once an hour, merge what has grown old.
                 if self.records.len().is_multiple_of(720) {
                     let records = std::mem::take(&mut self.records);
-                    self.records = conn_core::history::thin(records, time);
+                    let keep = conn_core::history::keep_for(self.settings.history_days);
+                    self.records = conn_core::history::thin(records, time, keep);
                 }
             }
         }
@@ -1275,6 +1298,11 @@ impl Conn {
                 let typed = self.input.trim().trim_matches('"').to_owned();
                 match which {
                     Words::DeviceName(key) => self.name_device(&key, &typed),
+                    Words::HistoryDates => self.show_dates(&typed),
+                    Words::HistoryFolder => {
+                        self.settings.history_folder = typed;
+                        self.store_history();
+                    }
                     Words::HideRules => self.settings.hide_rules = typed,
                     Words::FileManager => self.settings.file_manager = typed,
                 }
@@ -1661,7 +1689,7 @@ impl Conn {
                 self.startup.iter().filter(|i| i.enabled).count()
             ),
             Page::Network => format!("{} connections and listeners", self.connections.len()),
-            Page::History => "The last thirty days of readings.".to_owned(),
+            Page::History => "Readings kept on this PC.".to_owned(),
             Page::Settings => "How Conn behaves on this PC.".to_owned(),
         };
         let can_undo = self.can_undo();
@@ -2201,6 +2229,16 @@ impl Conn {
             (None, Some(Dialog::Words(Words::DeviceName(_)))) => (
                 "Name this part",
                 "The name shown in the list on Performance. Empty puts Windows' name back.",
+                "Save",
+            ),
+            (None, Some(Dialog::Words(Words::HistoryDates))) => (
+                "Show these days",
+                "Like 2026-12-01 to 2026-12-03. Times too: 2026-12-01 14:00 to 2026-12-01 16:00.",
+                "Show",
+            ),
+            (None, Some(Dialog::Words(Words::HistoryFolder))) => (
+                "Keep history in",
+                "A folder's full path. The history moves there. Empty is Conn's own folder.",
                 "Save",
             ),
             (None, Some(Dialog::Words(Words::HideRules))) => (

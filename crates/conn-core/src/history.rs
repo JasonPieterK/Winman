@@ -33,7 +33,12 @@ pub struct Record {
     pub net: u64,
     /// The busiest apps: name and CPU percent.
     pub top: Vec<(String, f32)>,
+    /// The processor's power, where the PC has a meter.
+    pub watts: Option<f32>,
 }
+
+/// Marks the pair that holds the power, among the app pairs.
+const WATTS: &str = "\u{1}W";
 
 impl Record {
     pub fn to_line(&self) -> String {
@@ -41,8 +46,11 @@ impl Record {
             "{}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}",
             self.time, self.cpu, self.gpu, self.ram, self.vram, self.disk, self.net
         );
+        if let Some(watts) = self.watts {
+            line += &format!("\t{WATTS}\t{watts:.1}");
+        }
         for (name, cpu) in &self.top {
-            let name = name.replace(['\t', '\n'], " ");
+            let name = name.replace(['\t', '\n', '\u{1}'], " ");
             line += &format!("\t{name}\t{cpu:.1}");
         }
         line
@@ -59,9 +67,14 @@ impl Record {
             disk: f.next()?.parse().ok()?,
             net: f.next()?.parse().ok()?,
             top: Vec::new(),
+            watts: None,
         };
         while let (Some(name), Some(cpu)) = (f.next(), f.next()) {
-            record.top.push((name.to_owned(), cpu.parse().ok()?));
+            if name == WATTS {
+                record.watts = Some(cpu.parse().ok()?);
+            } else {
+                record.top.push((name.to_owned(), cpu.parse().ok()?));
+            }
         }
         Some(record)
     }
@@ -71,21 +84,29 @@ pub fn default_location() -> PathBuf {
     crate::journal::data_dir().join("history.tsv")
 }
 
-/// Records no older than `KEEP` before `now`, oldest first.
-pub fn load(path: &Path, now: u64) -> Vec<Record> {
+/// How long to keep, in seconds, for a chosen number of days. 0 is 30 days.
+pub fn keep_for(days: u32) -> u64 {
+    match days {
+        0 => KEEP,
+        days => u64::from(days.min(366)) * 24 * 60 * 60,
+    }
+}
+
+/// Records no older than `keep` seconds before `now`, oldest first.
+pub fn load(path: &Path, now: u64, keep: u64) -> Vec<Record> {
     let records = fs::read_to_string(path).map_or_else(
         |_| Vec::new(),
         |text| text.lines().filter_map(Record::parse).collect(),
     );
-    thin(records, now)
+    thin(records, now, keep)
 }
 
 /// Drop what is too old, and of records over a day old keep the busiest of
 /// each five minutes.
-pub fn thin(records: Vec<Record>, now: u64) -> Vec<Record> {
+pub fn thin(records: Vec<Record>, now: u64, keep: u64) -> Vec<Record> {
     let mut kept: Vec<Record> = Vec::with_capacity(records.len());
     for record in records {
-        if record.time + KEEP < now {
+        if record.time + keep < now {
             continue;
         }
         if record.time + FINE < now
@@ -118,6 +139,79 @@ pub fn rewrite(path: &Path, records: &[Record]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// The history file in a chosen folder. Empty is Conn's own.
+pub fn location(folder: &str) -> PathBuf {
+    if folder.trim().is_empty() {
+        default_location()
+    } else {
+        Path::new(folder.trim()).join("history.tsv")
+    }
+}
+
+/// Apps noted in each record for a chosen number. 0 is 20.
+pub fn top_for(top: u32) -> usize {
+    match top {
+        0 => TOP,
+        top => top.min(100) as usize,
+    }
+}
+
+/// Something that happened, shown on the history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub time: u64,
+    pub words: String,
+}
+
+/// The events file that goes with a history file.
+pub fn notes_location(history: &Path) -> PathBuf {
+    history.with_file_name("history-events.tsv")
+}
+
+pub fn load_notes(path: &Path, now: u64, keep: u64) -> Vec<Note> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter_map(|line| {
+            let (time, words) = line.split_once('\t')?;
+            Some(Note {
+                time: time.parse().ok()?,
+                words: words.to_owned(),
+            })
+        })
+        .filter(|note| note.time + keep >= now)
+        .collect()
+}
+
+pub fn append_note(path: &Path, note: &Note) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let words = note.words.replace(['\t', '\n', '\r'], " ");
+    writeln!(file, "{}\t{words}", note.time)
+}
+
+/// Take a history file and its events to another folder.
+pub fn relocate(from: &Path, to: &Path) -> io::Result<()> {
+    if from == to {
+        return Ok(());
+    }
+    if let Some(dir) = to.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    for (from, to) in [
+        (from.to_path_buf(), to.to_path_buf()),
+        (notes_location(from), notes_location(to)),
+    ] {
+        // A history already there is the one that is kept.
+        if from.exists() && !to.exists() {
+            fs::copy(&from, &to)?;
+            fs::remove_file(from)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,10 +229,12 @@ mod tests {
             disk: 7,
             net: 8,
             top: vec![("Chrome".to_owned(), 4.5)],
+            watts: Some(42.5),
         };
         append(&path, &record).unwrap();
-        assert_eq!(load(&path, 1_000_010), vec![record]);
-        assert!(load(&path, 1_000_000 + KEEP + 1).is_empty());
+        assert_eq!(load(&path, 1_000_010, KEEP), vec![record]);
+        assert!(load(&path, 1_000_000 + KEEP + 1, KEEP).is_empty());
+        assert_eq!(load(&path, 1_000_000 + KEEP + 1, keep_for(60)).len(), 1);
         let _ = fs::remove_file(path);
     }
 
@@ -150,8 +246,8 @@ mod tests {
             ..Record::default()
         };
         let records = vec![at(3000, 1.0), at(3005, 9.0), at(3010, 2.0), at(3305, 4.0)];
-        assert_eq!(thin(records.clone(), 3400).len(), 4);
-        let thinned = thin(records, 3305 + FINE + 1);
+        assert_eq!(thin(records.clone(), 3400, KEEP).len(), 4);
+        let thinned = thin(records, 3305 + FINE + 1, KEEP);
         let cpu: Vec<f32> = thinned.iter().map(|r| r.cpu).collect();
         assert_eq!(cpu, [9.0, 4.0]);
     }
