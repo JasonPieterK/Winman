@@ -13,7 +13,7 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOBOBJECT_NET_RATE_CONTROL_INFORMATION, JOBOBJECTINFOCLASS, JobObjectCpuRateControlInformation,
     JobObjectExtendedLimitInformation, JobObjectNetRateControlInformation, OpenJobObjectW,
-    SetInformationJobObject, TerminateJobObject,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows::core::{BOOL, HSTRING, Result};
 
@@ -80,8 +80,34 @@ impl Job {
         }
     }
 
+    /// False only when Windows says nothing of this kind is set. Lifting a cap
+    /// that was never set is an error to Windows, and is none to Conn.
+    fn is_set<T: Default>(&self, class: JOBOBJECTINFOCLASS, flags: fn(&T) -> u32) -> bool {
+        let mut info = T::default();
+        let size = u32::try_from(size_of::<T>()).expect("job structs are small");
+        // SAFETY: `info` is the struct that `class` fills and `size` is its size.
+        let read = unsafe {
+            QueryInformationJobObject(
+                Some(self.handle()),
+                class,
+                (&raw mut info).cast(),
+                size,
+                None,
+            )
+        };
+        read.is_err() || flags(&info) != 0
+    }
+
     /// Hard cap on CPU time, as a share of the whole PC. `None` lifts it.
     pub fn cpu_cap(&self, percent: Option<u32>) -> Result<()> {
+        if percent.is_none()
+            && !self.is_set(
+                JobObjectCpuRateControlInformation,
+                |i: &JOBOBJECT_CPU_RATE_CONTROL_INFORMATION| i.ControlFlags.0,
+            )
+        {
+            return Ok(());
+        }
         let info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
             ControlFlags: percent.map_or(JOB_OBJECT_CPU_RATE_CONTROL(0), |_| {
                 JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
@@ -117,6 +143,14 @@ impl Job {
 
     /// Cap on outgoing network bytes per second. `None` lifts it.
     pub fn upload_cap(&self, bytes_per_second: Option<u64>) -> Result<()> {
+        if bytes_per_second.is_none()
+            && !self.is_set(
+                JobObjectNetRateControlInformation,
+                |i: &JOBOBJECT_NET_RATE_CONTROL_INFORMATION| i.ControlFlags.0,
+            )
+        {
+            return Ok(());
+        }
         let info = JOBOBJECT_NET_RATE_CONTROL_INFORMATION {
             MaxBandwidth: bytes_per_second.unwrap_or(0),
             ControlFlags: bytes_per_second.map_or(JOB_OBJECT_NET_RATE_CONTROL_FLAGS(0), |_| {

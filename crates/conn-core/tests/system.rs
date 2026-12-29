@@ -212,7 +212,7 @@ fn a_child_process_can_be_read_dumped_suspended_and_put_back() {
     let written = Journal::load(&journal).unwrap();
     assert!(written.programs.iter().any(|p| p.pid == pid && p.paused));
     assert_eq!(sampler.details(&apps)[&pid].priority, "Low");
-    assert!(engine.release_all().is_empty());
+    assert_eq!(engine.release_all(), Vec::<String>::new());
     assert!(engine.suspended().is_empty());
     assert_eq!(sampler.details(&apps)[&pid].priority, before);
 
@@ -314,7 +314,7 @@ fn a_ram_cap_is_on_the_whole_app_and_lowers_what_it_shows() {
     std::thread::sleep(std::time::Duration::from_secs(2));
     let after = app_of(&mut sampler, &pids);
     assert!(after.ram < 320 * MB, "{}", after.ram / MB);
-    assert!(engine.release_all().is_empty());
+    assert_eq!(engine.release_all(), Vec::<String>::new());
 
     for child in &mut children {
         child.kill().unwrap();
@@ -364,7 +364,7 @@ fn a_cpu_limit_falls_back_to_cores_where_a_percentage_cannot_reach() {
     assert_eq!(mask.count_ones() as usize, (cores * 50 + 50) / 100);
     assert!(engine.notes()[&app.key][0].contains("cores"));
 
-    assert!(engine.release_all().is_empty());
+    assert_eq!(engine.release_all(), Vec::<String>::new());
     let (mask, _) =
         conn_power::apps::affinity(std::os::windows::io::AsHandle::as_handle(&handle)).unwrap();
     assert_eq!(mask.count_ones() as usize, cores);
