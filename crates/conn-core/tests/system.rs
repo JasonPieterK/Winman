@@ -185,7 +185,9 @@ fn a_child_process_can_be_read_dumped_suspended_and_put_back() {
     );
     assert!(info.command.contains("pause"), "{}", info.command);
     assert!(!info.company.is_empty());
-    assert_eq!(info.priority, "Normal");
+    // A build runner may start programs below normal.
+    let before = info.priority;
+    assert!(!before.is_empty());
 
     let modules = tools::modules(pid).unwrap();
     assert!(
@@ -212,7 +214,7 @@ fn a_child_process_can_be_read_dumped_suspended_and_put_back() {
     assert_eq!(sampler.details(&apps)[&pid].priority, "Low");
     assert!(engine.release_all().is_empty());
     assert!(engine.suspended().is_empty());
-    assert_eq!(sampler.details(&apps)[&pid].priority, "Normal");
+    assert_eq!(sampler.details(&apps)[&pid].priority, before);
 
     child.kill().unwrap();
     child.wait().unwrap();
