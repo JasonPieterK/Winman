@@ -6,7 +6,8 @@ Save your work first. Conn does not overclock.
 
 Run it
 ------
-1. Unzip the download. Double-click conn.exe.
+1. Run conn-setup.exe to install, or unzip the download and double-click
+   conn.exe.
 2. Windows may show "Windows protected your PC", because the program is not
    code signed. Choose "More info", then "Run anyway".
 3. Press "Run as administrator" in the top bar. Some programs can only be
@@ -17,6 +18,8 @@ Stop it
 -------
 - ALL OFF button, or Ctrl+Alt+0 from any app.
 - Closing Conn also puts everything back.
+- The hang guard lets go by itself. You can turn it off in Settings or on
+  Safety; Conn then says "Hang guard off" at the top.
 - After a restart of the PC no limit remains.
 
 Try first
@@ -29,6 +32,11 @@ priority, pausing other apps, GPU priority with two windows side by side,
 restore and the hang guard. The upload cap only reaches connections opened
 after you set it.
 
+Limits cover every process of an app, new ones too. Where Windows walls a
+process off (browsers do), Conn holds it to fewer cores instead and says so.
+Windows has no percentage limit for the GPU: only priority and a frame cap.
+A build test limits a real browser under load to check CPU and RAM.
+
 Not proven: GPU priority for a game in front. To check: pick the game on
 Controls, press "Check in your game", switch to the game and play for a
 minute. Conn then shows the game's share of the card both ways. A game with
@@ -36,30 +44,36 @@ anti-cheat is measured and never changed.
 
 Pages
 -----
-- Processes: Apps, Tree and List views; pick your columns; sort by any of
-  them; search with name:, pid:, user:, path:, cmd:, title:, company: and "|"
-  for either; hold Ctrl or press Pause to stop the list moving. Click a row
-  for details: end, end tree, suspend, priority, window actions, libraries,
-  memory dump. Tools: run a program, find what is using a file, restart
-  Explorer, export CSV. Games with anti-cheat are never opened.
-- Performance: processor threads, kernel time, memory and commit, graphics
-  card, disks (activity, response time, NVMe health), adapters, battery and
-  temperatures.
-- Services: start, stop, restart, how each one starts, filters, and delete.
-  Only services other companies installed can be deleted. Windows core,
-  security and anti-cheat services are locked.
-- Startup: registry, Startup folder, scheduled tasks and Store apps. "Off"
-  keeps the entry. Delete saves a copy first. Store apps can only be off.
-- Network: each app's connections, or totals by app. You can cut a connected
-  IPv4 TCP one.
-- History: 30 days, a heat map and CSV export. Recorded only while Conn is
-  open, in %LOCALAPPDATA%\Conn\history.tsv on this PC.
-- Settings: colours, tray, stay on top, sign in, first page, small monitor,
-  warnings, Ctrl+Alt+C, size units, power plan, processor temperature,
-  updates, install, Task Manager, settings backup, diagnostic summary.
+- Processes: Apps, Tree, List, Users and Map views. Columns: pick, order and
+  widen them. Search with name:, pid:, user:, path:, cmd:, title:, company:
+  and "|" for either. Ctrl+click picks several to end together. The list
+  holds its order under the pointer. Pin an app to the top, or add a note.
+  "memory growing" marks steady growth. Details: end, end tree, suspend,
+  priority, window actions, libraries, threads, signature check, memory dump,
+  sign a user out. Click a fact to copy it. Tools: run (also as another
+  user), find what is using a file or folder (or drop it on the page),
+  restart Explorer, export CSV. Games with anti-cheat are never opened.
+- Performance: processor threads and caches, memory, slots and page files,
+  graphics card clocks and slot, disks (model, activity, NVMe and SATA
+  health), adapters and link speed, battery and temperatures.
+- Services: start, stop, restart, start type, filters, delete, export. Only
+  services other companies installed can be deleted.
+- Startup: registry, Startup folder, scheduled tasks and Store apps.
+- Network: connections, totals by app with sending and receiving speed (needs
+  the background service or administrator), filters, export, cut.
+- History: 30 days, heat map, follow one program, clear, CSV. Recorded only
+  while Conn is open, on this PC.
+- Settings (searchable): colours, text size, language (15), graphs, tints,
+  tray icon, warnings, shortcut keys, small and taskbar monitors, power plan,
+  processor ceiling, graphics power and which card a program uses, AI access
+  (read only, off), background service, updates, install, Task Manager,
+  backup, about.
 
 Saved values: on Controls press Save. "On at start" puts them on each time
 Conn sees the app. To remove an installed Conn: Windows Settings, Apps, Conn.
+
+Add or change words: Settings, Language, "Save the words to edit", then put
+the file in %LOCALAPPDATA%\Conn\lang as <code>.txt, for example id.txt.
 
 Processor temperature (optional)
 --------------------------------
@@ -84,16 +98,23 @@ administrator Command Prompt:
 
 reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f /reg:64
 
-Not tested on your PC: CPU priority, efficiency mode, cores, disk priority,
-"Give all" as a whole, temperatures, drive health, every action on Processes,
-Services, Startup and Network, install, the Task Manager replacement, the
-small monitor, the shortcut and the tray icon.
+Not tested on your PC: everything added after your test runs.
 
 Sample mode (changes nothing): run conn.exe --demo
 
 conn-arm64.exe is the same program for ARM PCs. It has not been run.
 
-Not in this build: the privileged service, network use of each program, a
-taskbar monitor, languages other than English, health of SATA and USB disks,
-a GPU power limit, choosing between two graphics cards, AI access, a winget
-package and a code signature.
+Still to fill before a release: update address and signing keys, code signing
+certificate (a paid one), website, winget address and hash.
+
+Not in this build, and why:
+- NPU readings: no NPU to test against.
+- SAS drive health: no SAS drive to test against.
+- Motherboard fan speeds and live RAM timings: reading them means writing to
+  chips on the board, which can harm it.
+- Choosing the card Conn draws itself on: the drawing library picks it.
+- Starting programs as SYSTEM or TrustedInstaller: it means taking another
+  program's identity, and antivirus software blocks that.
+- Keep-loaded: your tests did not show it working.
+- A list of open handles: Windows has no documented way to read it.
+- Arabic is shown left to right.
