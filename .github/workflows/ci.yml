@@ -115,8 +115,12 @@ jobs:
             f=$(find pawn -name "$m" | head -1)
             test -n "$f" || { echo "::error::$m is not in the release"; exit 1; }
             cp "$f" sensor/
-            echo "::notice::$m $(sha256sum "sensor/$m" | cut -d' ' -f1)"
           done
+          # The files as first checked. A change in the release stops the build.
+          sha256sum -c <<'SUMS' || { echo "::error::a sensor module changed"; exit 1; }
+          d6ed85d65ab17a22f813ef98207d6d537155ee2ded5976a21cb48413c9b92e5f  sensor/IntelMSR.bin
+          dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91  sensor/AMDFamily17.bin
+          SUMS
           gh api repos/namazso/PawnIO.Modules/contents/COPYING -q .content | base64 -d > sensor/PawnIO-modules-COPYING.txt
       - name: Collect the app
         if: always()
