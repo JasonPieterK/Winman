@@ -242,6 +242,9 @@ enum Dialog {
     FindLock,
     RunOther,
     ClearHistory,
+    Note {
+        key: String,
+    },
     SignOut {
         session: u32,
         user: String,
@@ -1097,6 +1100,10 @@ impl Conn {
                 self.picked = None;
                 self.send(Command::Tool(Tool::SignOut(session)));
             }
+            Some(Dialog::Note { key, .. }) => {
+                let note = self.input.clone();
+                self.set_note(&key, &note);
+            }
             Some(Dialog::ClearHistory) => {
                 self.records.clear();
                 self.follow = None;
@@ -1293,7 +1300,7 @@ impl Conn {
         }
         if matches!(
             self.dialog,
-            Some(Dialog::Run { .. } | Dialog::RunOther | Dialog::FindLock)
+            Some(Dialog::Run { .. } | Dialog::RunOther | Dialog::FindLock | Dialog::Note { .. })
         ) {
             self.type_input(event, cx);
             return;
@@ -1720,7 +1727,9 @@ impl Conn {
         }
         match dialog {
             Dialog::Run { admin } => return Some(self.input_sheet(Some(*admin), cx)),
-            Dialog::RunOther | Dialog::FindLock => return Some(self.input_sheet(None, cx)),
+            Dialog::RunOther | Dialog::FindLock | Dialog::Note { .. } => {
+                return Some(self.input_sheet(None, cx));
+            }
             Dialog::Found { title, lines } => return Some(self.found_sheet(title, lines, cx)),
             _ => {}
         }
@@ -1886,6 +1895,7 @@ impl Conn {
             Dialog::Run { .. }
             | Dialog::RunOther
             | Dialog::FindLock
+            | Dialog::Note { .. }
             | Dialog::Found { .. }
             | Dialog::Hotkey => {
                 return None;
@@ -1981,6 +1991,11 @@ impl Conn {
                 "Run a program",
                 "A program, folder, document or command",
                 "Run",
+            ),
+            (None, Some(Dialog::Note { .. })) => (
+                "Your note",
+                "A few words about this app. Empty removes it.",
+                "Save",
             ),
             (None, Some(Dialog::RunOther)) => (
                 "Run as another user",

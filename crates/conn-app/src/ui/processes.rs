@@ -725,6 +725,12 @@ impl Conn {
                     .when(row.pid.is_none() && self.growing.contains(&row.key), |el| {
                         el.child(text("memory growing", 11., t.acct))
                     })
+                    .when(
+                        row.pid.is_none() && !self.note_of(&row.key).is_empty(),
+                        |el| {
+                            el.child(text(self.note_of(&row.key).to_owned(), 11.5, t.t3).truncate())
+                        },
+                    )
                     .when(row.info.hung, |el| el.child(icon("hourglass", 13., t.bad)))
                     .when(row.pid.is_some_and(|p| self.suspended.contains(&p)), |el| {
                         el.child(icon("pause", 13., t.acct))
@@ -1130,6 +1136,7 @@ impl Conn {
             })
             .collect();
         fact("Services", services.join(", "));
+        fact("Your note", self.note_of(&app.key).to_owned());
         if self.growing.contains(&app.key) {
             fact(
                 "Growth",
@@ -1336,6 +1343,14 @@ impl Conn {
                 }),
             ),
         );
+        let key = app.key.clone();
+        actions = actions.child(small("note", "save", "Note").on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.input = this.note_of(&key).to_owned();
+                this.dialog = Some(Dialog::Note { key: key.clone() });
+                cx.notify();
+            },
+        )));
         actions = actions.child(small("threads", "layers", "Threads").on_click(cx.listener(
             move |this, _, _, cx| {
                 this.send(Command::Tool(Tool::Threads(lead)));
@@ -1406,8 +1421,18 @@ impl Conn {
                 )
         });
 
-        let lines = facts.into_iter().map(|(label, words)| {
+        // A click on a fact copies its value.
+        let lines = facts.into_iter().enumerate().map(|(i, (label, words))| {
+            let value = words.clone();
             div()
+                .id(("fact", i))
+                .cursor_pointer()
+                .hover(|s| s.bg(Theme::alpha(t.t1, 0.06)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                    this.notice = Some("Copied".to_owned());
+                    cx.notify();
+                }))
                 .flex()
                 .gap(px(10.))
                 .py(px(5.))
@@ -1568,6 +1593,32 @@ impl Conn {
             pins.push(key);
         }
         self.settings.pins = pins.join("|");
+        self.store_settings();
+    }
+
+    fn note_of(&self, key: &str) -> &str {
+        self.settings
+            .notes
+            .split('|')
+            .find_map(|entry| entry.split_once(':').filter(|(k, _)| *k == key))
+            .map_or("", |(_, note)| note)
+    }
+
+    /// Keep a note about an app, or drop it when empty.
+    pub(super) fn set_note(&mut self, key: &str, note: &str) {
+        let mut notes: Vec<String> = self
+            .settings
+            .notes
+            .split('|')
+            .filter(|e| !e.is_empty() && e.split(':').next() != Some(key))
+            .map(str::to_owned)
+            .collect();
+        // These two marks hold the list together.
+        let note = note.replace(['|', '\n', '\r'], " ");
+        if !note.trim().is_empty() {
+            notes.push(format!("{key}:{}", note.trim()));
+        }
+        self.settings.notes = notes.join("|");
         self.store_settings();
     }
 

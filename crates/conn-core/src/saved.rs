@@ -158,6 +158,8 @@ pub struct Settings {
     pub guard_end: bool,
     /// Apps kept at the top, separated by commas.
     pub pins: String,
+    /// The user's own words about an app, as `key:note` joined by `|`.
+    pub notes: String,
     /// Column widths the user dragged: name=width, separated by commas.
     pub widths: String,
     /// Shade busy cells in the process list.
@@ -206,6 +208,7 @@ impl Settings {
             ("hotkey_key", &self.hotkey_key),
             ("guard_end", &self.guard_end),
             ("pins", &self.pins),
+            ("notes", &self.notes),
             ("widths", &self.widths),
             ("heat", &self.heat),
             ("language", &self.language),
@@ -254,6 +257,7 @@ impl Settings {
                 "hotkey_key" => value.clone_into(&mut settings.hotkey_key),
                 "guard_end" => settings.guard_end = value == "true",
                 "pins" => value.clone_into(&mut settings.pins),
+                "notes" => value.clone_into(&mut settings.notes),
                 "widths" => value.clone_into(&mut settings.widths),
                 "heat" => settings.heat = value == "true",
                 "language" => value.clone_into(&mut settings.language),
@@ -367,6 +371,7 @@ mod tests {
             hotkey_key: "J".to_owned(),
             guard_end: true,
             pins: "a.exe,b.exe".to_owned(),
+            notes: "a.exe:keep this one".to_owned(),
             widths: "CPU=90".to_owned(),
             heat: true,
             language: "id".to_owned(),
