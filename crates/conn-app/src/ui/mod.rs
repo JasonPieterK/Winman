@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
+use widgets::Mirror as _;
 
 use conn_core::history::Record;
 use conn_core::limits::REALTIME;
@@ -1383,7 +1384,7 @@ impl Conn {
     pub fn app_tile(&self, key: &str, side: f32) -> AnyElement {
         let t = &self.theme;
         let base = div()
-            .flex()
+            .flex_rtl()
             .flex_none()
             .items_center()
             .justify_center()
@@ -1439,7 +1440,7 @@ impl Conn {
             let ink = if page == self.page { t.pill_ink } else { t.t2 };
             div()
                 .id(("nav", i))
-                .flex()
+                .flex_rtl()
                 .flex_col()
                 .items_center()
                 .justify_center()
@@ -1470,7 +1471,7 @@ impl Conn {
             .items_stretch()
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .justify_center()
                     .pt(px(gap * 2.))
                     .pb(px(gap * 2.))
@@ -1528,7 +1529,7 @@ impl Conn {
         };
         let can_undo = self.can_undo();
         div()
-            .flex()
+            .flex_rtl()
             .flex_none()
             .items_center()
             .gap(px(14.))
@@ -1536,7 +1537,7 @@ impl Conn {
             .child(tile(self.page.icon(), 52., t.acc, t.accink))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
@@ -1546,7 +1547,7 @@ impl Conn {
             .when(self.demo, |el| {
                 el.child(
                     div()
-                        .flex()
+                        .flex_rtl()
                         .flex_none()
                         .items_center()
                         .gap(px(6.))
@@ -1564,7 +1565,7 @@ impl Conn {
                 el.child(
                     div()
                         .id("guard-off")
-                        .flex()
+                        .flex_rtl()
                         .flex_none()
                         .items_center()
                         .gap(px(6.))
@@ -1631,7 +1632,7 @@ impl Conn {
         let t = self.theme;
         let strip = |edge| {
             div()
-                .flex()
+                .flex_rtl()
                 .flex_none()
                 .items_center()
                 .gap(px(12.))
@@ -1736,7 +1737,7 @@ impl Conn {
             .top_0()
             .left_0()
             .size_full()
-            .flex()
+            .flex_rtl()
             .items_center()
             .justify_center()
             .bg(t.veil)
@@ -1770,7 +1771,7 @@ impl Conn {
         let dialog = self.dialog.as_ref()?;
         if matches!(dialog, Dialog::Hotkey) {
             let content = div()
-                .flex()
+                .flex_rtl()
                 .flex_col()
                 .gap(px(14.))
                 .child(strong("Press the new keys", 25., t.t1))
@@ -1791,7 +1792,7 @@ impl Conn {
         }
         let row = |name: &'static str, label: &str, value: &str| {
             div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .gap(px(10.))
                 .h(px(38.))
@@ -1990,13 +1991,13 @@ impl Conn {
             "It goes back by itself in 15 seconds unless you press Keep. Danger confirms cannot be switched off."
         };
         let content = div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .gap(px(14.))
             .child(
-                div().flex().child(
+                div().flex_rtl().child(
                     div()
-                        .flex()
+                        .flex_rtl()
                         .items_center()
                         .gap(px(6.))
                         .px(px(10.))
@@ -2009,10 +2010,10 @@ impl Conn {
                 ),
             )
             .child(strong(title, 25., t.t1))
-            .child(div().flex().flex_col().children(rows))
+            .child(div().flex_rtl().flex_col().children(rows))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .gap(px(12.))
                     .p(px(14.))
                     .rounded(px(14.))
@@ -2026,7 +2027,7 @@ impl Conn {
             )
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .justify_end()
                     .gap(px(10.))
                     .child(
@@ -2081,13 +2082,13 @@ impl Conn {
             text(format!("{}|", self.input), 14., t.t1)
         };
         let content = div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .gap(px(14.))
             .child(strong(title, 23., t.t1))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .min_h(px(44.))
                     .px(px(14.))
@@ -2124,13 +2125,13 @@ impl Conn {
                     .child(
                         div()
                             .id("all-privileges")
-                            .flex()
+                            .flex_rtl()
                             .items_center()
                             .gap(px(10.))
                             .cursor_pointer()
                             .child(
                                 div()
-                                    .flex()
+                                    .flex_rtl()
                                     .items_center()
                                     .justify_center()
                                     .size(px(22.))
@@ -2158,7 +2159,7 @@ impl Conn {
             })
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .justify_end()
                     .gap(px(10.))
                     .child(
@@ -2187,14 +2188,14 @@ impl Conn {
         let empty = lines.is_empty();
         let content =
             div()
-                .flex()
+                .flex_rtl()
                 .flex_col()
                 .gap(px(14.))
                 .child(strong(title.to_owned(), 19., t.t1))
                 .child(
                     div()
                         .id("found")
-                        .flex()
+                        .flex_rtl()
                         .flex_col()
                         .max_h(px(340.))
                         .overflow_y_scroll()
@@ -2209,7 +2210,7 @@ impl Conn {
                 )
                 .child(
                     div()
-                        .flex()
+                        .flex_rtl()
                         .justify_end()
                         .gap(px(10.))
                         .child(button(&t, "copy", "save", "Copy", Look::Quiet).on_click(
@@ -2233,7 +2234,7 @@ impl Conn {
         let t = self.theme;
         let line = |name: &'static str, words: &'static str| {
             div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .gap(px(12.))
                 .child(tile(name, 34., t.well, t.acct))
@@ -2241,7 +2242,7 @@ impl Conn {
         };
         let ticked = self.ticked;
         let content = div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .gap(px(14.))
             .child(tile("alert", 52., t.badbg, t.bad))
@@ -2265,14 +2266,14 @@ impl Conn {
             .child(
                 div()
                     .id("understand")
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .gap(px(12.))
                     .h(px(44.))
                     .cursor_pointer()
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .items_center()
                             .justify_center()
                             .size(px(24.))
@@ -2290,7 +2291,7 @@ impl Conn {
                     })),
             )
             .child(
-                div().flex().justify_end().child(
+                div().flex_rtl().justify_end().child(
                     button(&t, "continue", "check", "Continue", Look::Main)
                         .when(!ticked, |el| el.opacity(0.4))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2333,6 +2334,7 @@ impl Render for Conn {
         div()
             .relative()
             .size_full()
+            .when(lang::right_to_left(), |el| el.text_right())
             .font_family("Figtree")
             .font_weight(FontWeight::NORMAL)
             .text_color(t.t1)
@@ -2360,14 +2362,14 @@ impl Render for Conn {
             .child(
                 div()
                     .relative()
-                    .flex()
+                    .flex_rtl()
                     .size_full()
                     .gap(px(18.))
                     .p(px(18.))
                     .child(self.rail(window.viewport_size().height, cx))
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .flex_col()
                             .flex_1()
                             .min_w_0()

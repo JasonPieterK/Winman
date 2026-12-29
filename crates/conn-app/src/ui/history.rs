@@ -1,6 +1,7 @@
 //! The past thirty days: one lane per reading, a heat map of the hours and
 //! who was busy at any moment.
 
+use super::widgets::Mirror as _;
 use conn_core::history::{EVERY, Record};
 use conn_core::when;
 use gpui::{
@@ -147,20 +148,20 @@ impl Conn {
         card(&t)
             .flex_1()
             .min_h(px(72.))
-            .flex_row()
+            .row_rtl()
             .items_center()
             .gap(px(14.))
             .px(px(16.))
             .py(px(10.))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .w(px(128.))
                     .flex_none()
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .items_center()
                             .gap(px(8.))
                             .child(icon(metric.icon(), 15., t.acct))
@@ -212,7 +213,7 @@ impl Conn {
         let stamp = when::stamp(r.time, when::local_offset());
         let line = |name: String, v: String| {
             div()
-                .flex()
+                .flex_rtl()
                 .gap(px(8.))
                 .py(px(6.))
                 .border_t_1()
@@ -269,7 +270,7 @@ impl Conn {
             }
         }
         let hours = div()
-            .flex()
+            .flex_rtl()
             .gap(px(3.))
             .child(div().w(px(84.)).flex_none())
             .children((0..24).map(|h| div().flex_1().child(text(format!("{h:02}"), 10.5, t.t3))));
@@ -299,7 +300,7 @@ impl Conn {
                     .into_any_element()
             });
             div()
-                .flex()
+                .flex_rtl()
                 .gap(px(3.))
                 .items_center()
                 .child(div().w(px(84.)).flex_none().child(text(
@@ -380,7 +381,7 @@ impl Conn {
         let heat = self.heat;
         let toolbar =
             div()
-                .flex()
+                .flex_rtl()
                 .flex_none()
                 .items_center()
                 .gap(px(8.))
@@ -452,7 +453,7 @@ impl Conn {
             let end = self.range_end();
             let offset = when::local_offset();
             div()
-                .flex()
+                .flex_rtl()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
@@ -469,13 +470,13 @@ impl Conn {
                 ))
                 .child(
                     div()
-                        .flex()
+                        .flex_rtl()
                         .flex_1()
                         .min_h_0()
                         .gap(px(12.))
                         .child(
                             div()
-                                .flex()
+                                .flex_rtl()
                                 .flex_col()
                                 .flex_1()
                                 .min_w_0()
@@ -488,7 +489,7 @@ impl Conn {
                 .into_any_element()
         };
         div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .size_full()
             .gap(px(10.))

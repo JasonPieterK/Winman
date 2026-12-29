@@ -1,5 +1,6 @@
 //! Each part of the PC: a live graph and the facts about it.
 
+use super::widgets::Mirror as _;
 use std::collections::VecDeque;
 
 use conn_core::Machine;
@@ -93,7 +94,7 @@ impl Conn {
         let tail = self.device_line(&device);
         div()
             .id(("device", i))
-            .flex()
+            .flex_rtl()
             .flex_none()
             .items_center()
             .gap(px(10.))
@@ -112,7 +113,7 @@ impl Conn {
             .child(icon(glyph, 18., t.acct))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
@@ -140,7 +141,7 @@ impl Conn {
     fn named_fact(&self, label: String, value: String) -> Div {
         let t = self.theme;
         div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .w(px(188.))
             .py(px(6.))
@@ -475,7 +476,7 @@ impl Conn {
             .gap(px(12.))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_baseline()
                     .gap(px(12.))
                     .child(strong(title, 22., t.t1))
@@ -490,7 +491,7 @@ impl Conn {
             )));
 
         let mut right = div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .flex_1()
             .min_w_0()
@@ -506,7 +507,7 @@ impl Conn {
                     .map(|v| v / 100.0)
                     .collect();
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .w(px(124.))
                     .p(px(8.))
@@ -515,7 +516,7 @@ impl Conn {
                     .bg(t.well)
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .justify_between()
                             .child(text(
                                 match self.machine.efficient.get(i) {
@@ -542,7 +543,7 @@ impl Conn {
                     .max_h(px(210.))
                     .p(px(12.))
                     .overflow_y_scroll()
-                    .child(div().flex().flex_wrap().gap(px(8.)).children(threads)),
+                    .child(div().flex_rtl().flex_wrap().gap(px(8.)).children(threads)),
             );
         }
         right = right.child(
@@ -550,11 +551,11 @@ impl Conn {
                 .flex_none()
                 .px(px(20.))
                 .py(px(10.))
-                .child(div().flex().flex_wrap().gap_x(px(16.)).children(facts)),
+                .child(div().flex_rtl().flex_wrap().gap_x(px(16.)).children(facts)),
         );
 
         div()
-            .flex()
+            .flex_rtl()
             .size_full()
             .gap(px(12.))
             .child(list)

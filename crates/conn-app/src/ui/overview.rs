@@ -1,5 +1,6 @@
 //! Six live readings, one minute of the chosen one, and who has the power.
 
+use super::widgets::Mirror as _;
 use gpui::{
     AnyElement, App, Bounds, Context, IntoElement, ParentElement, Pixels, Rgba, Styled, Window,
     canvas, div, fill, prelude::*, px, relative,
@@ -73,7 +74,7 @@ impl Conn {
             }))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .justify_between()
                     .child(strong(metric.name(), 13.5, t.t2))
@@ -90,7 +91,7 @@ impl Conn {
             )
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_baseline()
                     .gap(px(5.))
                     .child(strong(head.big, 30., t.t1))
@@ -140,7 +141,7 @@ impl Conn {
         )
         .size_full();
 
-        let mut legend = div().flex().items_center().gap(px(14.));
+        let mut legend = div().flex_rtl().items_center().gap(px(14.));
         if split {
             for (name, ink, label) in [
                 ("star", t.acc, "Chosen apps"),
@@ -150,7 +151,7 @@ impl Conn {
             ] {
                 legend = legend.child(
                     div()
-                        .flex()
+                        .flex_rtl()
                         .items_center()
                         .gap(px(6.))
                         .child(icon(name, 14., ink))
@@ -194,7 +195,7 @@ impl Conn {
             .gap(px(12.))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .gap(px(10.))
                     .child(icon(metric.icon(), 18., t.acct))
@@ -213,7 +214,7 @@ impl Conn {
             )
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .justify_between()
                     .child(text("60 s ago", 12., t.t3))
                     .child(text("30 s", 12., t.t3))
@@ -239,7 +240,7 @@ impl Conn {
             .overflow_hidden();
         body = body.child(
             div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .gap(px(8.))
                 .child(icon("bolt", 16., t.acct))
@@ -268,12 +269,12 @@ impl Conn {
         };
         let stat = |value: String, name: &'static str, label: &'static str| {
             div()
-                .flex()
+                .flex_rtl()
                 .flex_col()
                 .child(strong(value, 23., t.t1))
                 .child(
                     div()
-                        .flex()
+                        .flex_rtl()
                         .items_center()
                         .gap(px(5.))
                         .child(icon(name, 12., t.t3))
@@ -283,7 +284,7 @@ impl Conn {
         let key = app.key.clone();
         body.child(
             div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .gap(px(12.))
                 .child(self.app_tile(&app.key, 48.))
@@ -293,7 +294,7 @@ impl Conn {
         .when(!tight, |el| {
             el.child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .gap(px(22.))
                     .child(stat(format!("{:.0}%", app.cpu), "cpu", "CPU"))
                     .child(stat(
@@ -344,7 +345,7 @@ impl Conn {
             .w(px(300.))
             .h(px(72.))
             .flex_none()
-            .flex_row()
+            .row_rtl()
             .items_center()
             .gap(px(14.))
             .px(px(20.))
@@ -360,7 +361,7 @@ impl Conn {
             })
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .child(strong(
                         if self.settings.guard_off {
@@ -390,7 +391,7 @@ impl Conn {
                 }
                 let cell = |name: &'static str, value: String| {
                     div()
-                        .flex()
+                        .flex_rtl()
                         .items_center()
                         .gap(px(7.))
                         .w(px(150.))
@@ -399,7 +400,7 @@ impl Conn {
                 };
                 div()
                     .id(("top", i))
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .h(px(36.))
                     .px(px(8.))
@@ -414,7 +415,7 @@ impl Conn {
                     }))
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .items_center()
                             .gap(px(10.))
                             .flex_1()
@@ -431,7 +432,7 @@ impl Conn {
                     .child(
                         div()
                             .w(px(220.))
-                            .flex()
+                            .flex_rtl()
                             .items_center()
                             .gap(px(7.))
                             .child(icon("controls", 14., t.acct))
@@ -454,21 +455,21 @@ impl Conn {
             .collect();
 
         div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .size_full()
             .gap(px(14.))
-            .child(div().flex().flex_none().gap(px(14.)).children(cards))
+            .child(div().flex_rtl().flex_none().gap(px(14.)).children(cards))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_1()
                     .min_h_0()
                     .gap(px(14.))
                     .child(self.chart(cx))
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .flex_col()
                             .flex_none()
                             .h_full()

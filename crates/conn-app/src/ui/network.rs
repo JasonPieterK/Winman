@@ -1,5 +1,6 @@
 //! Who is talking to whom.
 
+use super::widgets::Mirror as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
@@ -70,7 +71,7 @@ impl Conn {
                 el.child(
                     div()
                         .id(("cut", i))
-                        .flex()
+                        .flex_rtl()
                         .items_center()
                         .justify_center()
                         .size(px(28.))
@@ -155,7 +156,7 @@ impl Conn {
             &BY_APP,
             div()
                 .id("by-app-list")
-                .flex()
+                .flex_rtl()
                 .flex_col()
                 .size_full()
                 .overflow_y_scroll()
@@ -214,13 +215,13 @@ impl Conn {
             .into_any_element()
         };
         div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .size_full()
             .gap(px(12.))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_none()
                     .items_center()
                     .gap(px(14.))

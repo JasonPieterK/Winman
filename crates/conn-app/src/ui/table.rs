@@ -1,5 +1,6 @@
 //! The search box, heading row and list that the table pages share.
 
+use super::widgets::Mirror as _;
 use gpui::{AnyElement, Div, IntoElement, ParentElement, Styled, div, px};
 
 use super::Conn;
@@ -13,7 +14,7 @@ impl Conn {
     pub(super) fn search_box(&self, hint: &'static str) -> Div {
         let t = self.theme;
         div()
-            .flex()
+            .flex_rtl()
             .flex_none()
             .items_center()
             .gap(px(10.))
@@ -39,7 +40,7 @@ impl Conn {
 
 /// One cell of a row, sized like its column.
 pub fn cell(column: Column) -> Div {
-    let base = div().flex().items_center().gap(px(8.)).pr(px(10.));
+    let base = div().flex_rtl().items_center().gap(px(8.)).pr(px(10.));
     if column.1 == 0.0 {
         base.flex_1().min_w_0()
     } else {
@@ -49,7 +50,7 @@ pub fn cell(column: Column) -> Div {
 
 pub fn row(t: &Theme) -> Div {
     div()
-        .flex()
+        .flex_rtl()
         .items_center()
         .w_full()
         .h(px(44.))

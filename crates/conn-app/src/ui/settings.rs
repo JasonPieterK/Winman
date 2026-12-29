@@ -1,5 +1,6 @@
 //! The window's own choices, the power plan and putting Conn on the PC.
 
+use super::widgets::Mirror as _;
 use conn_core::journal::data_dir;
 use conn_core::saved;
 use conn_core::update::SOURCE;
@@ -42,7 +43,7 @@ impl Conn {
     ) -> Div {
         let t = self.theme;
         div()
-            .flex()
+            .flex_rtl()
             .items_center()
             .gap(px(12.))
             .py(px(10.))
@@ -51,7 +52,7 @@ impl Conn {
             .child(icon(glyph, 17., t.acct))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
@@ -366,7 +367,7 @@ impl Conn {
             ))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_wrap()
                     .gap(px(8.))
                     .child(part(
@@ -425,8 +426,8 @@ impl Conn {
                 12.5,
                 t.t2,
             ))
-            .child(div().flex().flex_wrap().child(strip_style))
-            .child(div().flex().child(strip_side));
+            .child(div().flex_rtl().flex_wrap().child(strip_style))
+            .child(div().flex_rtl().child(strip_side));
 
         let chosen = self.settings.language.clone();
         let chips = std::iter::once(("", "Windows"))
@@ -438,7 +439,7 @@ impl Conn {
                     .id(("language", i))
                     .h(px(28.))
                     .px(px(10.))
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .rounded(px(14.))
                     .border_1()
@@ -456,14 +457,14 @@ impl Conn {
             .p(px(18.))
             .gap(px(10.))
             .child(heading("Language"))
-            .child(div().flex().flex_wrap().gap(px(6.)).children(chips))
+            .child(div().flex_rtl().flex_wrap().gap(px(6.)).children(chips))
             .child(text(
                 "Longer explanations stay English. Arabic keeps the left to right layout.",
                 12.,
                 t.t3,
             ))
             .child(
-                div().flex().child(
+                div().flex_rtl().child(
                     button(
                         &t,
                         "words",
@@ -521,6 +522,33 @@ impl Conn {
             },
             cx,
         );
+        // Windows' own per program setting, read when a program starts.
+        let own = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let drawn = self
+            .card_choices
+            .get(&own.to_lowercase())
+            .copied()
+            .unwrap_or(0)
+            .min(2);
+        let draw_card = (self.cards > 1).then(|| {
+            self.segments(
+                "set-own-card",
+                &["Windows", "Save power", "Fast card"],
+                drawn,
+                96.,
+                true,
+                move |this, i| {
+                    this.send(Command::GpuChoice {
+                        path: own.clone(),
+                        choice: i,
+                    });
+                    this.note("Changed which graphics card Conn draws on");
+                },
+                cx,
+            )
+        });
         let window = card(&t)
             .p(px(18.))
             .child(heading("Window"))
@@ -542,6 +570,14 @@ impl Conn {
             .child(self.setting("window", "Text size", "All words in the window.", text_size))
             .child(self.setting("gauge", "Graphs", "Calm redraws less.", motion))
             .child(self.setting("layers", "Tint busy cells", "In Processes.", tint))
+            .children(draw_card.map(|choice| {
+                self.setting(
+                    "gpu",
+                    "Conn draws on",
+                    "Takes effect when Conn restarts.",
+                    choice,
+                )
+            }))
             .child(self.setting(
                 "window",
                 "Icon beside the clock",
@@ -677,7 +713,7 @@ impl Conn {
             .p(px(18.))
             .gap(px(10.))
             .child(heading("Power plan"))
-            .child(div().flex().flex_wrap().gap(px(8.)).children(plans))
+            .child(div().flex_rtl().flex_wrap().gap(px(8.)).children(plans))
             .child(text(
                 "Windows' own plans. ALL OFF or quitting Conn puts your old one back.",
                 12.,
@@ -685,7 +721,7 @@ impl Conn {
             ))
             .when_some(ceilings, |el, ceilings| {
                 el.child(heading("Processor ceiling"))
-                    .child(div().flex().flex_wrap().gap(px(8.)).children(ceilings))
+                    .child(div().flex_rtl().flex_wrap().gap(px(8.)).children(ceilings))
                     .child(text(
                         "Slows the whole processor, in the plan in use. ALL OFF puts it back.",
                         12.,
@@ -696,7 +732,7 @@ impl Conn {
                 // Read back from the card, so a refused change shows as none.
                 let watts = self.card_power.map_or(0, |c| c.now / 1000);
                 el.child(heading("Graphics card power"))
-                    .child(div().flex().flex_wrap().gap(px(8.)).children(steps))
+                    .child(div().flex_rtl().flex_wrap().gap(px(8.)).children(steps))
                     .child(text(
                         format!(
                             "Caps the watts of an NVIDIA card, never above its default. Needs \
@@ -725,7 +761,7 @@ impl Conn {
             ))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_wrap()
                     .gap(px(8.))
                     .child(
@@ -778,7 +814,7 @@ impl Conn {
             ))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .gap(px(8.))
                     .child(
@@ -817,7 +853,7 @@ impl Conn {
             updater::State::Available(release) => Some(release.clone()),
             _ => None,
         };
-        let mut actions = div().flex().flex_wrap().gap(px(8.)).child(
+        let mut actions = div().flex_rtl().flex_wrap().gap(px(8.)).child(
             button(&t, "update-check", "undo", "Check now", Look::Quiet)
                 .h(px(36.))
                 .when(!configured, |el| el.opacity(0.4))
@@ -856,7 +892,7 @@ impl Conn {
         }
         let line = |words: &'static str, control: AnyElement| {
             div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .child(text(words, 13., t.t2).flex_1())
                 .child(control)
@@ -897,7 +933,7 @@ impl Conn {
             ))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .gap(px(8.))
                     .child(small("backup", "upload", "Export").on_click(cx.listener(
                         |this, _, _, cx| {
@@ -924,7 +960,7 @@ impl Conn {
                 12.5,
                 t.t2,
             ))
-            .child(div().flex().child(
+            .child(div().flex_rtl().child(
                 small("diagnostics", "save", "Copy a diagnostic summary").on_click(cx.listener(
                     |this, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.diagnostics()));
@@ -938,7 +974,7 @@ impl Conn {
             ))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_wrap()
                     .gap(px(8.))
                     .child(small("guide", "file", "User guide").on_click(cx.listener(
@@ -979,7 +1015,7 @@ impl Conn {
 
         let cards = div()
             .id("settings")
-            .flex()
+            .flex_rtl()
             .items_start()
             .flex_1()
             .min_h_0()
@@ -988,7 +1024,7 @@ impl Conn {
             .overflow_y_scroll()
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
@@ -1000,7 +1036,7 @@ impl Conn {
             )
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .w(px(400.))
                     .flex_none()
@@ -1016,11 +1052,11 @@ impl Conn {
                     .children(self.wanted("about help guide hardware report log website licence support").then_some(about)),
             );
         div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .size_full()
             .gap(px(10.))
-            .child(div().flex().child(self.search_box("Search settings")))
+            .child(div().flex_rtl().child(self.search_box("Search settings")))
             .child(cards)
             .into_any_element()
     }
@@ -1053,7 +1089,7 @@ impl Conn {
             ))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .child(
                         button(&t, "windows-one", "window", "Open Windows' one", Look::Quiet)
@@ -1067,7 +1103,7 @@ impl Conn {
                     .child(switch),
             )
             .child(
-                div().flex().child(
+                div().flex_rtl().child(
                     button(&t, "taskmgr-recover", "save", "Save a recovery file", Look::Quiet)
                         .h(px(36.))
                         .on_click(cx.listener(|this, _, _, cx| {

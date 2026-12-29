@@ -1,5 +1,6 @@
 //! Windows services: what runs, and start, stop and restart.
 
+use super::widgets::Mirror as _;
 use conn_core::services::{Action, Service, Start, State, deletable};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
@@ -78,7 +79,7 @@ impl Conn {
     fn service_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let mut bar = div()
-            .flex()
+            .flex_rtl()
             .flex_none()
             .items_center()
             .gap(px(10.))
@@ -206,7 +207,7 @@ impl Conn {
             .into_any_element()
         };
         div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .size_full()
             .gap(px(12.))

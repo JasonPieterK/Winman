@@ -1,5 +1,6 @@
 //! Values saved for an app, and putting them on by themselves.
 
+use super::widgets::Mirror as _;
 use conn_core::Limits;
 use conn_core::saved::{self, Saved};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
@@ -80,7 +81,7 @@ impl Conn {
         };
         let owned = key.to_owned();
         let mut strip = div()
-            .flex()
+            .flex_rtl()
             .flex_none()
             .items_center()
             .gap(px(8.))

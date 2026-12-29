@@ -4,6 +4,7 @@
 //! The game itself is only touched if Conn may touch it, so a game with
 //! anti-cheat is measured and left alone.
 
+use super::widgets::Mirror as _;
 use std::time::Instant;
 
 use conn_core::limits::{GPU_HIGH, GPU_LOW, GPU_NORMAL};
@@ -180,7 +181,7 @@ impl Conn {
         };
         Some(
             div()
-                .flex()
+                .flex_rtl()
                 .flex_none()
                 .items_center()
                 .gap(px(12.))
@@ -208,7 +209,7 @@ impl Conn {
         let report = self.check_report.as_ref()?;
         let line = |label: &'static str, (game, card): (f32, f32)| {
             div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .h(px(38.))
                 .border_t_1()
@@ -218,7 +219,7 @@ impl Conn {
                 .child(text(format!("card {card:.0}% busy"), 13., t.t3).w(px(120.)))
         };
         let content = div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .gap(px(14.))
             .child(strong(
@@ -228,7 +229,7 @@ impl Conn {
             ))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .child(line("Everything normal", report.normal))
                     .child(line("Other apps set to Low", report.low)),
@@ -239,7 +240,7 @@ impl Conn {
                 12.5,
                 t.t3,
             ))
-            .child(div().flex().justify_end().child(
+            .child(div().flex_rtl().justify_end().child(
                 button(&t, "check-done", "check", "Done", Look::Main).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.check_report = None;

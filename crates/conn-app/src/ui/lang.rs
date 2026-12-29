@@ -3,6 +3,7 @@
 //! in Conn's folder, `lang\<code>.txt`, one `English|yours` pair to a line.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{PoisonError, RwLock};
 
 use gpui::SharedString;
@@ -32,6 +33,13 @@ pub const LANGUAGES: [(&str, &str); 15] = [
 const LARGEST: u64 = 256 * 1024;
 /// Neither is a longer translation used, so that a file cannot flood a page.
 const LONGEST: usize = 300;
+
+static RIGHT_TO_LEFT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the chosen language is read from the right.
+pub fn right_to_left() -> bool {
+    RIGHT_TO_LEFT.load(Ordering::Relaxed)
+}
 
 static WORDS: RwLock<Option<HashMap<String, SharedString>>> = RwLock::new(None);
 
@@ -84,6 +92,7 @@ fn add_own(words: &mut HashMap<String, SharedString>, text: &str) {
 
 /// Choose the language for everything drawn from now on.
 pub fn set(code: &str) {
+    RIGHT_TO_LEFT.store(code == "ar", Ordering::Relaxed);
     let mut words = table(code);
     let file = conn_core::journal::data_dir()
         .join("lang")

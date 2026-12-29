@@ -1,5 +1,6 @@
 //! A small monitor that stays above other windows. Drag it anywhere.
 
+use super::widgets::Mirror as _;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Size,
     Styled, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowHandle, WindowKind,
@@ -33,7 +34,7 @@ impl Render for Mini {
         let line = |metric: Metric, value: String| {
             let past = main.trace(metric);
             div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .gap(px(8.))
                 .h(px(28. * grow))
@@ -45,16 +46,18 @@ impl Render for Mini {
                     Theme::alpha(t.acc, 0.18),
                     t.acc,
                 )))
-                .child(div().flex().justify_end().w(px(74. * grow)).child(strong(
-                    value,
-                    12.5 * grow,
-                    t.t1,
-                )))
+                .child(
+                    div()
+                        .flex_rtl()
+                        .justify_end()
+                        .w(px(74. * grow))
+                        .child(strong(value, 12.5 * grow, t.t1)),
+                )
         };
         let speed = |(value, unit): (String, &str)| format!("{value} {unit}");
         div()
             .id("mini")
-            .flex()
+            .flex_rtl()
             .flex_col()
             .size_full()
             .px(px(12.))
@@ -67,7 +70,7 @@ impl Render for Mini {
             })
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .child(strong("Conn", 12., t.t2).flex_1())
                     .child(

@@ -1,6 +1,7 @@
 //! Every running app and process: three views, the columns you choose, a
 //! details pane and the tools that go with a process.
 
+use super::widgets::Mirror as _;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
@@ -572,7 +573,7 @@ impl Conn {
         let t = self.theme;
         if row.section {
             return div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .gap(px(10.))
                 .h(px(ROW))
@@ -608,7 +609,7 @@ impl Conn {
             let (key, pid) = (row.key.clone(), row.pid);
             div()
                 .id(("open", i))
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .justify_center()
                 .size(px(24.))
@@ -648,7 +649,7 @@ impl Conn {
         };
         let cells = columns.iter().map(|&(column, _, width)| {
             let cell = div()
-                .flex()
+                .flex_rtl()
                 .flex_none()
                 .items_center()
                 .gap(px(7.))
@@ -694,7 +695,7 @@ impl Conn {
         });
         div()
             .id(("process", i))
-            .flex()
+            .flex_rtl()
             .items_center()
             .w_full()
             .h(px(ROW))
@@ -727,12 +728,16 @@ impl Conn {
             }))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_1()
                     .min_w(px(NAME))
                     .items_center()
                     .gap(px(8.))
-                    .pl(px(indent))
+                    .when_else(
+                        super::lang::right_to_left(),
+                        |el| el.pr(px(indent)),
+                        |el| el.pl(px(indent)),
+                    )
                     .child(div().w(px(24.)).flex_none().children(arrow))
                     .child(tile)
                     .child(strong(row.name.clone(), 13., t.t1).min_w_0().truncate())
@@ -764,7 +769,7 @@ impl Conn {
             let on = sorted == column;
             div()
                 .id(("sort", i))
-                .flex()
+                .flex_rtl()
                 .flex_none()
                 .items_center()
                 .gap(px(4.))
@@ -807,7 +812,7 @@ impl Conn {
             })
             .collect();
         div()
-            .flex()
+            .flex_rtl()
             .flex_none()
             .items_center()
             .h(px(34.))
@@ -837,7 +842,7 @@ impl Conn {
             .unwrap_or(0);
         let paused = self.frozen.is_some();
         div()
-            .flex()
+            .flex_rtl()
             .flex_none()
             .items_center()
             .gap(px(8.))
@@ -919,7 +924,7 @@ impl Conn {
         let t = self.theme;
         let strip = || {
             div()
-                .flex()
+                .flex_rtl()
                 .flex_none()
                 .flex_wrap()
                 .items_center()
@@ -948,7 +953,7 @@ impl Conn {
                     let chosen = chosen.clone();
                     div()
                         .id(("column", i))
-                        .flex()
+                        .flex_rtl()
                         .items_center()
                         .gap(px(6.))
                         .h(px(28.))
@@ -990,7 +995,7 @@ impl Conn {
                     };
                     Some(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .items_center()
                             .gap(px(2.))
                             .h(px(28.))
@@ -1197,7 +1202,7 @@ impl Conn {
         };
         // Windows, security software, protected games and Conn are only looked at.
         let changeable = app.kind == Kind::App;
-        let mut actions = div().flex().flex_wrap().gap(px(6.));
+        let mut actions = div().flex_rtl().flex_wrap().gap(px(6.));
         if changeable {
             let name = row.name.clone();
             let key = app.key.clone();
@@ -1415,7 +1420,7 @@ impl Conn {
             ];
             let now = info.get(&lead).map_or("", |i| i.priority);
             div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .gap(px(4.))
                 .child(text("Priority", 12., t.t3).flex_1())
@@ -1454,7 +1459,7 @@ impl Conn {
                     this.notice = Some("Copied".to_owned());
                     cx.notify();
                 }))
-                .flex()
+                .flex_rtl()
                 .gap(px(10.))
                 .py(px(5.))
                 .border_b_1()
@@ -1471,7 +1476,7 @@ impl Conn {
                 .gap(px(10.))
                 .child(
                     div()
-                        .flex()
+                        .flex_rtl()
                         .items_center()
                         .gap(px(10.))
                         .child(self.app_tile(&app.key, 34.))
@@ -1497,7 +1502,7 @@ impl Conn {
                     // still reaches every fact.
                     div()
                         .id("facts")
-                        .flex()
+                        .flex_rtl()
                         .flex_col()
                         .flex_1()
                         .min_h_0()
@@ -1505,7 +1510,7 @@ impl Conn {
                         .overflow_y_scroll()
                         .child(actions.flex_none())
                         .children(priority.map(|p| p.flex_none()))
-                        .child(div().flex().flex_col().flex_none().children(lines)),
+                        .child(div().flex_rtl().flex_col().flex_none().children(lines)),
                 )
                 .into_any_element(),
         )
@@ -1539,12 +1544,12 @@ impl Conn {
         let table = card(&t).flex_1().min_w_0().min_h_0().p(px(6.)).child(
             div()
                 .id("process-table")
-                .flex()
+                .flex_rtl()
                 .size_full()
                 .overflow_x_scroll()
                 .child(
                     div()
-                        .flex()
+                        .flex_rtl()
                         .flex_col()
                         .flex_1()
                         .h_full()
@@ -1555,7 +1560,7 @@ impl Conn {
         );
         let table = div()
             .id("held")
-            .flex()
+            .flex_rtl()
             .flex_col()
             .flex_1()
             .min_w_0()
@@ -1572,7 +1577,7 @@ impl Conn {
         };
         div()
             .id("processes")
-            .flex()
+            .flex_rtl()
             .flex_col()
             .size_full()
             .gap(px(10.))
@@ -1588,7 +1593,7 @@ impl Conn {
             .children(self.panel_row(cx))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_1()
                     .min_h_0()
                     .gap(px(10.))
@@ -1716,7 +1721,7 @@ impl Conn {
                     .cursor_pointer()
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .flex_col()
                             .size_full()
                             .overflow_hidden()

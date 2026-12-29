@@ -1,5 +1,6 @@
 //! What starts with Windows, with a switch on each.
 
+use super::widgets::Mirror as _;
 use conn_core::startup::Item;
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
@@ -28,7 +29,7 @@ impl Conn {
         let (gone, title) = (item.name.clone(), item.title.clone());
         let switch = div()
             .id(("startup", i))
-            .flex()
+            .flex_rtl()
             .items_center()
             .w(px(52.))
             .h(px(28.))
@@ -54,7 +55,7 @@ impl Conn {
         let delete = item.deletable().then(|| {
             div()
                 .id(("startup-delete", i))
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .justify_center()
                 .size(px(30.))
@@ -131,13 +132,13 @@ impl Conn {
             .into_any_element()
         };
         div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .size_full()
             .gap(px(12.))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_none()
                     .items_center()
                     .gap(px(14.))

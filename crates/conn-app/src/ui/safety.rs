@@ -1,5 +1,6 @@
 //! What keeps the PC usable, and what happened so far.
 
+use super::widgets::Mirror as _;
 use conn_core::limits::{CPU_FLOOR, OTHERS_CPU_FLOOR, RAM_FLOOR};
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
@@ -12,7 +13,7 @@ impl Conn {
         let t = self.theme;
         let title = |glyph: &'static str, words: &'static str| {
             div()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .gap(px(12.))
                 .child(tile(glyph, 38., t.well, t.acct))
@@ -20,7 +21,7 @@ impl Conn {
         };
         let line = |glyph: &'static str, what: &'static str, then: String| -> Div {
             div()
-                .flex()
+                .flex_rtl()
                 .gap(px(10.))
                 .py(px(9.))
                 .border_t_1()
@@ -35,7 +36,7 @@ impl Conn {
         let guard = panel()
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .justify_between()
                     .child(title("shield", "Hang guard"))
@@ -57,7 +58,7 @@ impl Conn {
             .child({
                 let ends = self.settings.guard_end;
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .gap(px(10.))
                     .child(
@@ -100,7 +101,7 @@ impl Conn {
             ))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .child(line(
                         "x_box",
@@ -138,7 +139,7 @@ impl Conn {
             .child(title("lock", "The floor under every control"))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .child(line(
                         "shield",
@@ -163,7 +164,7 @@ impl Conn {
                         "No control raises clocks, voltage or power above default.".into(),
                     )),
             )
-            .child(div().flex().child(
+            .child(div().flex_rtl().child(
                 button(&t, "safety-off", "power", "ALL OFF now", Look::Danger).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.all_off();
@@ -184,7 +185,7 @@ impl Conn {
                     format!("{} min ago", ago / 60)
                 };
                 div()
-                    .flex()
+                    .flex_rtl()
                     .gap(px(10.))
                     .py(px(7.))
                     .border_t_1()
@@ -205,7 +206,7 @@ impl Conn {
                     t.t3,
                 ))
             } else {
-                div().flex().flex_col().children(events)
+                div().flex_rtl().flex_col().children(events)
             });
 
         let running = self.testing.is_some();
@@ -219,7 +220,7 @@ impl Conn {
                 t.t2,
             ))
             .child(
-                div().flex().child(
+                div().flex_rtl().child(
                     button(
                         &t,
                         "self-test",
@@ -242,14 +243,14 @@ impl Conn {
 
         div()
             .id("safety")
-            .flex()
+            .flex_rtl()
             .flex_col()
             .size_full()
             .gap(px(14.))
             .overflow_y_scroll()
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_none()
                     .items_start()
                     .gap(px(14.))

@@ -3,9 +3,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Div, ElementId, FontWeight, Hsla, IntoElement,
-    ParentElement, PathBuilder, Pixels, Rgba, SharedString, Stateful, Styled, Window, canvas, div,
-    fill, point, prelude::*, px, size, svg,
+    AnyElement, App, Bounds, ContentMask, Div, ElementId, FlexDirection, FontWeight, Hsla,
+    IntoElement, ParentElement, PathBuilder, Pixels, Rgba, SharedString, Stateful, Styled, Window,
+    canvas, div, fill, point, prelude::*, px, size, svg,
 };
 
 use super::lang::tr;
@@ -21,9 +21,36 @@ pub fn icon(name: &str, side: f32, color: impl Into<Hsla>) -> AnyElement {
 }
 
 /// A frosted card.
+/// Rows that run from the right in a language read that way.
+pub trait Mirror: Styled + Sized {
+    /// Like `flex`: a row, unless the element is already a column.
+    fn flex_rtl(mut self) -> Self {
+        let column = matches!(
+            self.style().flex_direction,
+            Some(FlexDirection::Column | FlexDirection::ColumnReverse)
+        );
+        if column || !super::lang::right_to_left() {
+            self.flex()
+        } else {
+            self.flex().flex_row_reverse()
+        }
+    }
+
+    /// Like `flex_row`, also turning a column into a row.
+    fn row_rtl(self) -> Self {
+        if super::lang::right_to_left() {
+            self.flex_row_reverse()
+        } else {
+            self.flex_row()
+        }
+    }
+}
+
+impl<T: Styled> Mirror for T {}
+
 pub fn card(t: &Theme) -> Div {
     div()
-        .flex()
+        .flex_rtl()
         .flex_col()
         .bg(t.glass)
         .border_1()
@@ -48,7 +75,7 @@ pub fn strong(value: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
 /// A square holding an icon.
 pub fn tile(name: &str, side: f32, bg: impl Into<Hsla>, ink: impl Into<Hsla>) -> Div {
     div()
-        .flex()
+        .flex_rtl()
         .flex_none()
         .items_center()
         .justify_center()
@@ -85,7 +112,7 @@ pub fn button(
     };
     div()
         .id(id)
-        .flex()
+        .flex_rtl()
         .flex_none()
         .items_center()
         .justify_center()

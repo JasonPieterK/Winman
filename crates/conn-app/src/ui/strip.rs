@@ -2,6 +2,7 @@
 //! for each screen that has one. Windows offers no place for it, so it is a
 //! small window kept exactly over the bar.
 
+use super::widgets::Mirror as _;
 use std::time::Duration;
 
 use gpui::{
@@ -81,7 +82,7 @@ fn readings(main: &Conn) -> Vec<Reading> {
 
 fn pair(t: &Theme, r: &Reading) -> Div {
     div()
-        .flex()
+        .flex_rtl()
         .items_baseline()
         .gap(px(4.))
         .child(text(r.name, 10.5, t.t3))
@@ -94,61 +95,67 @@ impl Render for Strip {
         let t = main.theme;
         let style = main.settings.strip.clone();
         let list = readings(main);
-        let body = div().flex().items_center().justify_between().size_full();
-        let body =
-            match style.as_str() {
-                "Icons" => body.children(list.iter().map(|r| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(icon(r.metric.icon(), 13., t.acct))
-                        .child(strong(r.words.clone(), 12., t.t1))
-                })),
-                "Bars" => body.children(list.iter().map(|r| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .justify_end()
-                                .w(px(10.))
-                                .h(px(22.))
-                                .rounded(px(3.))
-                                .bg(t.well)
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .h(px(22. * r.share.clamp(0.0, 1.0)))
-                                        .rounded(px(3.))
-                                        .bg(t.acc),
-                                ),
-                        )
-                        .child(text(r.name, 9., t.t3))
-                })),
-                "Graphs" => body.gap(px(8.)).children(list.iter().map(|r| {
-                    div().flex().flex_col().flex_1().child(pair(&t, r)).child(
-                        div().h(px(18.)).child(area(
-                            main.trace(r.metric),
-                            20.0,
-                            Theme::alpha(t.acc, 0.22),
-                            t.acc,
-                        )),
+        let body = div()
+            .flex_rtl()
+            .items_center()
+            .justify_between()
+            .size_full();
+        let body = match style.as_str() {
+            "Icons" => body.children(list.iter().map(|r| {
+                div()
+                    .flex_rtl()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(icon(r.metric.icon(), 13., t.acct))
+                    .child(strong(r.words.clone(), 12., t.t1))
+            })),
+            "Bars" => body.children(list.iter().map(|r| {
+                div()
+                    .flex_rtl()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .flex_rtl()
+                            .flex_col()
+                            .justify_end()
+                            .w(px(10.))
+                            .h(px(22.))
+                            .rounded(px(3.))
+                            .bg(t.well)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(22. * r.share.clamp(0.0, 1.0)))
+                                    .rounded(px(3.))
+                                    .bg(t.acc),
+                            ),
                     )
-                })),
-                "Two rows" => body.flex_wrap().children(
-                    list.iter()
-                        .map(|r| pair(&t, r).w(px(86.)).justify_between()),
-                ),
-                _ => body.children(list.iter().map(|r| pair(&t, r))),
-            };
+                    .child(text(r.name, 9., t.t3))
+            })),
+            "Graphs" => body.gap(px(8.)).children(list.iter().map(|r| {
+                div()
+                    .flex_rtl()
+                    .flex_col()
+                    .flex_1()
+                    .child(pair(&t, r))
+                    .child(div().h(px(18.)).child(area(
+                        main.trace(r.metric),
+                        20.0,
+                        Theme::alpha(t.acc, 0.22),
+                        t.acc,
+                    )))
+            })),
+            "Two rows" => body.flex_wrap().children(
+                list.iter()
+                    .map(|r| pair(&t, r).w(px(86.)).justify_between()),
+            ),
+            _ => body.children(list.iter().map(|r| pair(&t, r))),
+        };
         div()
             .id("strip")
-            .flex()
+            .flex_rtl()
             .size_full()
             .px(px(10.))
             .py(px(2.))

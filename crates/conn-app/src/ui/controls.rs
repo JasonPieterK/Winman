@@ -1,5 +1,6 @@
 //! The levers for one app. Nothing here is a preset: you set each value.
 
+use super::widgets::Mirror as _;
 use conn_core::limits::{
     CPU_FLOOR, FPS_FLOOR, FPS_TOP, GPU_PRIORITIES, OTHERS_CPU_FLOOR, PRIORITIES, RAM_FLOOR,
     UPLOAD_FLOOR,
@@ -96,7 +97,7 @@ impl Conn {
             _ => ("shield", t.ok),
         };
         div()
-            .flex()
+            .flex_rtl()
             .items_center()
             .gap(px(4.))
             .h(px(20.))
@@ -215,13 +216,13 @@ impl Conn {
             .right_0()
             .rounded(px(24.))
             .bg(fill)
-            .flex()
+            .flex_rtl()
             .justify_center()
             .child(
                 div()
                     .mt(px(5.))
                     .size(px(KNOB - 8.))
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .justify_center()
                     .child(icon(glyph, 17., t.accink)),
@@ -238,7 +239,7 @@ impl Conn {
         };
 
         div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .flex_1()
             .min_w_0()
@@ -247,7 +248,7 @@ impl Conn {
             .when(!enabled, |el| el.opacity(0.4))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .gap(px(7.))
                     .child(icon(glyph, 15., t.acct))
@@ -269,7 +270,12 @@ impl Conn {
                     .child(div().relative().size_full().child(filled))
                     .child(input),
             )
-            .child(text(note, 11.5, t.t3).text_center().max_w(px(140.)))
+            .child(
+                text(note, 11.5, t.t3)
+                    .max_w(px(140.))
+                    // Centred lines of right to left words land outside.
+                    .when(!super::lang::right_to_left(), |el| el.text_center()),
+            )
             .into_any_element()
     }
 
@@ -294,7 +300,12 @@ impl Conn {
             .rounded(px(17.))
             .bg(t.pill)
             .with_spring(id, theme::glide().to(current as f32), move |el, v| {
-                el.left(px(3. + v * width))
+                // The choices run from the right in a language read that way.
+                if super::lang::right_to_left() {
+                    el.right(px(3. + v * width))
+                } else {
+                    el.left(px(3. + v * width))
+                }
             });
         let items = labels.iter().enumerate().map(|(i, label)| {
             let choose = choose.clone();
@@ -309,7 +320,7 @@ impl Conn {
                 .id((id, i))
                 .w(px(width))
                 .h_full()
-                .flex()
+                .flex_rtl()
                 .items_center()
                 .justify_center()
                 .child(strong(*label, 12.5, ink))
@@ -323,7 +334,7 @@ impl Conn {
         });
         div()
             .relative()
-            .flex()
+            .flex_rtl()
             .flex_none()
             .h(px(36.))
             .p(px(3.))
@@ -346,7 +357,7 @@ impl Conn {
         let l = self.limits(key);
         let label = |glyph: &'static str, words: &'static str| {
             div()
-                .flex()
+                .flex_rtl()
                 .flex_none()
                 .items_center()
                 .gap(px(8.))
@@ -354,7 +365,7 @@ impl Conn {
                 .child(icon(glyph, 15., t.acct))
                 .child(strong(words, 13.5, t.t1))
         };
-        let row = || div().flex().items_center().gap(px(10.));
+        let row = || div().flex_rtl().items_center().gap(px(10.));
         let owned = key.to_owned();
         let set = move |change: fn(&mut Limits, usize)| {
             let key = owned.clone();
@@ -383,7 +394,7 @@ impl Conn {
                 let key = key.to_owned();
                 div()
                     .id(("core", core))
-                    .flex()
+                    .flex_rtl()
                     .items_center()
                     .justify_center()
                     .size(px(if cores > 16 { 24. } else { 30. }))
@@ -556,13 +567,13 @@ impl Conn {
             )
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .items_start()
                     .gap(px(10.))
                     .child(label("cores", "Cores"))
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .flex_wrap()
                             .flex_1()
                             .min_w_0()
@@ -618,7 +629,7 @@ impl Conn {
                 let on = key == self.selected;
                 div()
                     .id(("pick", i))
-                    .flex()
+                    .flex_rtl()
                     .flex_none()
                     .items_center()
                     .gap(px(10.))
@@ -637,7 +648,7 @@ impl Conn {
                     .child(self.app_tile(&key, 34.))
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .flex_col()
                             .flex_1()
                             .min_w_0()
@@ -672,7 +683,7 @@ impl Conn {
                 .gap(px(8.))
                 .child(
                     div()
-                        .flex()
+                        .flex_rtl()
                         .items_center()
                         .gap(px(8.))
                         .child(icon(glyph, 16., t.acct))
@@ -687,7 +698,7 @@ impl Conn {
                 )))
         };
         let mut column = div()
-            .flex()
+            .flex_rtl()
             .flex_col()
             .flex_none()
             .w(px(232.))
@@ -746,7 +757,7 @@ impl Conn {
                     .overflow_hidden()
                     .child(
                         div()
-                            .flex()
+                            .flex_rtl()
                             .items_center()
                             .gap(px(8.))
                             .child(icon("lock", 15., t.t1))
@@ -754,7 +765,7 @@ impl Conn {
                     )
                     .children(cannot.into_iter().map(|(glyph, words)| {
                         div()
-                            .flex()
+                            .flex_rtl()
                             .gap(px(8.))
                             .pt(px(7.))
                             .border_t_1()
@@ -788,7 +799,7 @@ impl Conn {
 
         let mut header = card(&t)
             .flex_none()
-            .flex_row()
+            .row_rtl()
             .items_center()
             .gap(px(12.))
             .h(px(76.))
@@ -796,7 +807,7 @@ impl Conn {
             .child(self.app_tile(&key, 46.))
             .child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
@@ -870,7 +881,7 @@ impl Conn {
 
         let mut center = div()
             .id("levers")
-            .flex()
+            .flex_rtl()
             .flex_col()
             .flex_1()
             .min_w_0()
@@ -887,7 +898,7 @@ impl Conn {
         if let Some((glyph, words)) = warning {
             center = center.child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_none()
                     .items_center()
                     .gap(px(10.))
@@ -904,7 +915,7 @@ impl Conn {
         for words in self.blocked.get(&key).into_iter().flatten() {
             center = center.child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_none()
                     .items_start()
                     .gap(px(10.))
@@ -927,7 +938,7 @@ impl Conn {
             };
             center = center.child(
                 div()
-                    .flex()
+                    .flex_rtl()
                     .flex_none()
                     .items_start()
                     .gap(px(10.))
@@ -957,7 +968,7 @@ impl Conn {
             .child(
                 card(&t)
                     .flex_none()
-                    .flex_row()
+                    .row_rtl()
                     .items_start()
                     .py(px(16.))
                     .px(px(8.))
@@ -966,7 +977,7 @@ impl Conn {
             .child(self.switches(&key, enabled, width, cx));
 
         div()
-            .flex()
+            .flex_rtl()
             .size_full()
             .gap(px(12.))
             .child(self.app_list(cx))
