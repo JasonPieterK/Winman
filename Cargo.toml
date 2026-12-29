@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/conn-power", "crates/conn-proof"]
+members = ["crates/conn-app", "crates/conn-core", "crates/conn-power", "crates/conn-proof"]
 resolver = "2"
 
 [workspace.package]
@@ -10,6 +10,7 @@ repository = "https://github.com/JasonPieterK/Winman"
 publish = false
 
 [workspace.dependencies]
+conn-core = { path = "crates/conn-core" }
 conn-power = { path = "crates/conn-power" }
 windows = "0.101"
 

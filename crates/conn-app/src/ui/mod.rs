@@ -1,0 +1,1291 @@
+//! The window: what it remembers, what you can ask, and the frame around pages.
+
+mod controls;
+mod overview;
+mod processes;
+mod safety;
+mod theme;
+mod widgets;
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use conn_core::limits::REALTIME;
+use conn_core::{App as PcApp, Kind, Limits, Reading};
+use futures::StreamExt;
+use gpui::{
+    AnimationExt as _, AnyElement, App, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent,
+    ObjectFit, RenderImage, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, img, prelude::*, px, size,
+};
+
+use self::theme::Theme;
+use self::widgets::{Look, button, card, icon, strong, text, tile};
+use crate::Options;
+use crate::assets::{Assets, FONTS};
+use crate::worker::{self, Command, Event};
+
+/// The key under which all other apps share limits. Matches the engine.
+pub const OTHERS: &str = "*others";
+const HISTORY: usize = 60;
+const KEEP_FOR: Duration = Duration::from_secs(15);
+const TWEEN: Duration = Duration::from_millis(320);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Page {
+    Overview,
+    Controls,
+    Processes,
+    Safety,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [
+        Page::Overview,
+        Page::Controls,
+        Page::Processes,
+        Page::Safety,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Page::Overview => "Overview",
+            Page::Controls => "Controls",
+            Page::Processes => "Processes",
+            Page::Safety => "Safety",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Page::Overview => "overview",
+            Page::Controls => "controls",
+            Page::Processes => "processes",
+            Page::Safety => "shield",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Metric {
+    Cpu,
+    Gpu,
+    Ram,
+    Vram,
+    Disk,
+    Net,
+}
+
+impl Metric {
+    pub const ALL: [Metric; 6] = [
+        Metric::Cpu,
+        Metric::Gpu,
+        Metric::Ram,
+        Metric::Vram,
+        Metric::Disk,
+        Metric::Net,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Metric::Cpu => "CPU",
+            Metric::Gpu => "GPU",
+            Metric::Ram => "RAM",
+            Metric::Vram => "GPU memory",
+            Metric::Disk => "Disk",
+            Metric::Net => "Network",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Metric::Cpu => "cpu",
+            Metric::Gpu => "gpu",
+            Metric::Ram => "ram",
+            Metric::Vram => "vram",
+            Metric::Disk => "disk",
+            Metric::Net => "net",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Lever {
+    Cpu,
+    RamLoaded,
+    RamTotal,
+    Frames,
+    Upload,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sort {
+    Cpu,
+    Memory,
+    Disk,
+    Gpu,
+    Name,
+}
+
+/// One second of history. Shares are of the whole PC, 0..1.
+#[derive(Clone, Copy, Default)]
+pub struct Point {
+    /// Per metric: chosen apps, other apps, Windows.
+    pub split: [[f32; 3]; 6],
+    /// Per metric: the total in its own unit.
+    pub total: [f64; 6],
+}
+
+enum Dialog {
+    Change { key: String, limits: Limits },
+    GiveAll { key: String },
+    Close { key: String },
+}
+
+type Plan = (BTreeMap<String, Limits>, Vec<String>);
+
+pub struct Conn {
+    pub theme: Theme,
+    background: Arc<RenderImage>,
+    commands: Sender<Command>,
+    pub demo: bool,
+    pub elevated: bool,
+    pub cores: usize,
+    pub gpu_name: Option<String>,
+    pub reading: Reading,
+    pub apps: Vec<PcApp>,
+    pub icons: HashMap<String, Arc<RenderImage>>,
+    pub history: VecDeque<Point>,
+    /// Per app: CPU %, GPU %, RAM bytes.
+    pub app_history: HashMap<String, VecDeque<(f32, f32, u64)>>,
+    /// Control changes and guard actions, by sample number.
+    pub marks: Vec<(u64, String)>,
+    pub samples: u64,
+    pub wanted: BTreeMap<String, Limits>,
+    pub chosen: Vec<String>,
+    undo: Vec<Plan>,
+    pub page: Page,
+    pub metric: Metric,
+    pub selected: String,
+    pub expanded: BTreeSet<String>,
+    pub filter: String,
+    pub sort: Sort,
+    dialog: Option<Dialog>,
+    keep: Option<(Instant, Plan)>,
+    pub drag: Option<(Lever, f32)>,
+    /// Newest first: when and what.
+    pub log: Vec<(Instant, String)>,
+    notice: Option<String>,
+    accepted: bool,
+    ticked: bool,
+    tween_from: Instant,
+    focus: FocusHandle,
+}
+
+fn accepted_file() -> std::path::PathBuf {
+    conn_core::journal::data_dir().join("accepted")
+}
+
+impl Conn {
+    fn new(options: &Options, commands: Sender<Command>, cx: &mut Context<Self>) -> Self {
+        let theme = if options.light {
+            theme::light()
+        } else {
+            theme::dark()
+        };
+        let page = Page::ALL
+            .into_iter()
+            .find(|p| {
+                options
+                    .page
+                    .as_deref()
+                    .is_some_and(|n| p.name().eq_ignore_ascii_case(n))
+            })
+            .unwrap_or(Page::Overview);
+        let show = options.show.as_deref();
+        let accepted = show != Some("firstrun")
+            && (options.demo || options.shot.is_some() || accepted_file().exists());
+        #[cfg(windows)]
+        let elevated = conn_power::process::is_elevated();
+        #[cfg(not(windows))]
+        let elevated = true;
+        let mut this = Self {
+            theme,
+            background: theme::background(&theme),
+            commands,
+            demo: options.demo,
+            elevated,
+            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            gpu_name: None,
+            reading: Reading::default(),
+            apps: Vec::new(),
+            icons: HashMap::new(),
+            history: VecDeque::new(),
+            app_history: HashMap::new(),
+            marks: Vec::new(),
+            samples: 0,
+            wanted: BTreeMap::new(),
+            chosen: Vec::new(),
+            undo: Vec::new(),
+            page,
+            metric: Metric::Cpu,
+            selected: String::new(),
+            expanded: BTreeSet::new(),
+            filter: String::new(),
+            sort: Sort::Cpu,
+            dialog: None,
+            keep: None,
+            drag: None,
+            log: Vec::new(),
+            notice: None,
+            accepted,
+            ticked: false,
+            tween_from: Instant::now(),
+            focus: cx.focus_handle(),
+        };
+        if options.demo {
+            this.cores = 12;
+            this.selected = "hd-player.exe".to_owned();
+            this.wanted.insert(
+                "hd-player.exe".to_owned(),
+                Limits {
+                    cpu: 20,
+                    priority: 0,
+                    ..Limits::default()
+                },
+            );
+            this.chosen
+                .push("fortniteclient-win64-shipping.exe".to_owned());
+            if show == Some("giveall") {
+                this.dialog = Some(Dialog::GiveAll {
+                    key: "fortniteclient-win64-shipping.exe".to_owned(),
+                });
+            }
+        }
+
+        // Tell the guard the window still answers, and run the undo countdown.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        this
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        self.send(Command::Heartbeat);
+        if let Some((until, _)) = &self.keep {
+            if Instant::now() >= *until {
+                self.revert();
+                self.note("Not kept in 15 seconds, so it went back.");
+            }
+            cx.notify();
+        }
+    }
+
+    fn send(&self, command: Command) {
+        // The worker only stops when the window does.
+        let _ = self.commands.send(command);
+    }
+
+    fn take(&mut self, event: Event) {
+        match event {
+            Event::Sample { reading, apps } => self.sample(reading, apps),
+            Event::Icons(icons) => self.icons.extend(icons),
+            Event::Refused(list) => {
+                if let Some(first) = list.first() {
+                    let more = match list.len() {
+                        1 => String::new(),
+                        n => format!(" (and {} more)", n - 1),
+                    };
+                    self.notice = Some(format!("{first}{more}"));
+                    for line in list {
+                        if self.log.first().is_none_or(|(_, l)| *l != line) {
+                            self.note(&line);
+                        }
+                    }
+                }
+            }
+            Event::Cleared(why) => {
+                self.wanted.clear();
+                self.chosen.clear();
+                self.keep = None;
+                self.dialog = None;
+                let text = format!("Hang guard let go. {why}");
+                self.marks
+                    .push((self.samples, "Hang guard let go".to_owned()));
+                self.note(&text);
+                self.notice = Some(text);
+            }
+            Event::Notice(text) => {
+                self.note(&text);
+                self.notice = Some(text);
+            }
+            Event::Gpu(name) => self.gpu_name = name,
+        }
+    }
+
+    fn sample(&mut self, reading: Reading, apps: Vec<PcApp>) {
+        let mut point = Point::default();
+        let ram_total = reading.ram_total.max(1) as f32;
+        for app in &apps {
+            let who = if self.chosen.contains(&app.key) {
+                0
+            } else if app.kind == Kind::Windows {
+                2
+            } else {
+                1
+            };
+            point.split[Metric::Cpu as usize][who] += app.cpu / 100.0;
+            point.split[Metric::Gpu as usize][who] += app.gpu.unwrap_or(0.0) / 100.0;
+            point.split[Metric::Ram as usize][who] += app.ram as f32 / ram_total;
+        }
+        point.total = [
+            f64::from(reading.cpu),
+            f64::from(reading.gpu.unwrap_or(0.0)),
+            reading.ram as f64,
+            reading.vram.unwrap_or(0) as f64,
+            reading.disk as f64,
+            reading.net as f64,
+        ];
+        // Scale the per app shares so that they add up to what Windows reports.
+        for metric in [Metric::Cpu, Metric::Gpu, Metric::Ram] {
+            let m = metric as usize;
+            let used = match metric {
+                Metric::Ram => point.total[m] as f32 / ram_total,
+                _ => point.total[m] as f32 / 100.0,
+            };
+            let sum: f32 = point.split[m].iter().sum();
+            if sum > 0.0 {
+                for share in &mut point.split[m] {
+                    *share *= used / sum;
+                }
+            }
+        }
+        self.history.push_back(point);
+        while self.history.len() > HISTORY {
+            self.history.pop_front();
+        }
+        self.samples += 1;
+        for app in &apps {
+            let line = self.app_history.entry(app.key.clone()).or_default();
+            line.push_back((app.cpu, app.gpu.unwrap_or(0.0), app.ram));
+            while line.len() > 30 {
+                line.pop_front();
+            }
+        }
+        self.app_history
+            .retain(|key, _| apps.iter().any(|a| a.key == *key));
+        self.marks
+            .retain(|(at, _)| self.samples - at < HISTORY as u64);
+        self.reading = reading;
+        self.apps = apps;
+        if !self.apps.iter().any(|a| a.key == self.selected)
+            && self.selected != OTHERS
+            && let Some(app) = self.busiest()
+        {
+            self.selected = app.key.clone();
+        }
+        self.tween_from = Instant::now();
+    }
+
+    pub fn app(&self, key: &str) -> Option<&PcApp> {
+        self.apps.iter().find(|a| a.key == key)
+    }
+
+    /// Apps worth offering controls for: ordinary ones and guarded games.
+    pub fn choosable(&self) -> Vec<&PcApp> {
+        let mut list: Vec<&PcApp> = self
+            .apps
+            .iter()
+            .filter(|a| matches!(a.kind, Kind::App | Kind::Game))
+            .collect();
+        list.sort_by(|a, b| b.ram.cmp(&a.ram).then_with(|| a.key.cmp(&b.key)));
+        list
+    }
+
+    fn busiest(&self) -> Option<&PcApp> {
+        self.choosable()
+            .into_iter()
+            .max_by(|a, b| a.cpu.total_cmp(&b.cpu))
+    }
+
+    pub fn limits(&self, key: &str) -> Limits {
+        self.wanted.get(key).cloned().unwrap_or_default()
+    }
+
+    pub fn name_of(&self, key: &str) -> String {
+        if key == OTHERS {
+            "All other apps".to_owned()
+        } else {
+            self.app(key)
+                .map_or_else(|| key.to_owned(), |a| a.name.clone())
+        }
+    }
+
+    pub fn progress(&self) -> f32 {
+        let p = (self.tween_from.elapsed().as_secs_f32() / TWEEN.as_secs_f32()).min(1.0);
+        1.0 - (1.0 - p).powi(3)
+    }
+
+    pub fn tweening(&self) -> bool {
+        self.tween_from.elapsed() < TWEEN
+    }
+
+    /// True while something that can crash or freeze is on.
+    pub fn danger_on(&self) -> bool {
+        self.wanted.contains_key(OTHERS) || self.wanted.values().any(Limits::is_dangerous)
+    }
+
+    fn note(&mut self, text: &str) {
+        self.log.insert(0, (Instant::now(), text.to_owned()));
+        self.log.truncate(50);
+    }
+
+    fn plan(&self) -> Plan {
+        (self.wanted.clone(), self.chosen.clone())
+    }
+
+    fn set_plan(&mut self, (wanted, chosen): Plan) {
+        self.wanted = wanted;
+        self.chosen = chosen;
+        let (wanted, chosen) = self.plan();
+        self.send(Command::Want { wanted, chosen });
+    }
+
+    /// Ask for new limits. Dangerous steps wait for a yes.
+    pub fn propose(&mut self, key: &str, limits: Limits) {
+        if self.app(key).is_some_and(|a| a.kind.locked()) {
+            return;
+        }
+        let limits = limits.clamped(key == OTHERS, self.cores);
+        let old = self.limits(key);
+        if limits == old {
+            return;
+        }
+        let tighter =
+            |new: Option<u64>, old: Option<u64>| new.is_some_and(|n| old.is_none_or(|o| n < o));
+        let dangerous = (limits.paused && !old.paused)
+            || tighter(limits.ram_total, old.ram_total)
+            || tighter(limits.ram_loaded, old.ram_loaded)
+            || (limits.priority == REALTIME && old.priority != REALTIME)
+            || (key == OTHERS && old.is_neutral());
+        if dangerous {
+            self.dialog = Some(Dialog::Change {
+                key: key.to_owned(),
+                limits,
+            });
+        } else {
+            self.commit(key, limits);
+        }
+    }
+
+    fn commit(&mut self, key: &str, limits: Limits) {
+        self.undo.push(self.plan());
+        let summary = limits.summary();
+        let what = if summary.is_empty() {
+            format!("{} back to normal", self.name_of(key))
+        } else {
+            format!("{}: {summary}", self.name_of(key))
+        };
+        self.marks.push((self.samples, what.clone()));
+        self.note(&what);
+        let (mut wanted, chosen) = self.plan();
+        if limits.is_neutral() {
+            wanted.remove(key);
+        } else {
+            wanted.insert(key.to_owned(), limits);
+        }
+        self.set_plan((wanted, chosen));
+    }
+
+    pub fn ask_give_all(&mut self, key: &str) {
+        self.dialog = Some(Dialog::GiveAll {
+            key: key.to_owned(),
+        });
+    }
+
+    pub fn ask_close(&mut self, key: &str) {
+        self.dialog = Some(Dialog::Close {
+            key: key.to_owned(),
+        });
+    }
+
+    fn agree(&mut self) {
+        let before = self.plan();
+        match self.dialog.take() {
+            Some(Dialog::Change { key, limits }) => {
+                self.commit(&key, limits);
+                self.keep = Some((Instant::now() + KEEP_FOR, before));
+            }
+            Some(Dialog::GiveAll { key }) => {
+                self.undo.push(before.clone());
+                let mut wanted = before.0.clone();
+                wanted.insert(OTHERS.to_owned(), Limits::others_for_give_all());
+                if self.app(&key).is_some_and(|a| !a.kind.locked()) {
+                    wanted.insert(key.clone(), Limits::chosen_for_give_all());
+                } else {
+                    wanted.remove(&key);
+                }
+                let what = format!("Give all to {}", self.name_of(&key));
+                self.marks.push((self.samples, what.clone()));
+                self.note(&what);
+                self.set_plan((wanted, vec![key]));
+                self.keep = Some((Instant::now() + KEEP_FOR, before));
+            }
+            Some(Dialog::Close { key }) => {
+                if let Some(app) = self.app(&key)
+                    && app.kind == Kind::App
+                {
+                    let pids = app.procs.iter().map(|p| p.pid).collect();
+                    let what = format!("Closed {}", app.name);
+                    self.note(&what);
+                    self.send(Command::End(pids));
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn revert(&mut self) {
+        if let Some((_, plan)) = self.keep.take() {
+            self.set_plan(plan);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    fn undo_last(&mut self) {
+        if let Some(plan) = self.undo.pop() {
+            self.keep = None;
+            self.note("Undid the last change");
+            self.set_plan(plan);
+        }
+    }
+
+    pub fn all_off(&mut self) {
+        self.wanted.clear();
+        self.chosen.clear();
+        self.undo.clear();
+        self.keep = None;
+        self.marks.push((self.samples, "ALL OFF".to_owned()));
+        self.note("ALL OFF: everything went back to how it was");
+        self.send(Command::AllOff);
+    }
+
+    fn switch_theme(&mut self) {
+        self.theme = if self.theme.light {
+            theme::dark()
+        } else {
+            theme::light()
+        };
+        self.background = theme::background(&self.theme);
+    }
+
+    fn accept(&mut self) {
+        self.accepted = true;
+        if !self.demo {
+            let file = accepted_file();
+            let saved = file
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&file, "1"));
+            if saved.is_err() {
+                self.notice = Some("Your answer could not be saved.".to_owned());
+            }
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent) {
+        let key = event.keystroke.key.as_str();
+        if key == "escape" {
+            if self.dialog.take().is_none() {
+                self.filter.clear();
+            }
+            return;
+        }
+        if self.page != Page::Processes || self.dialog.is_some() {
+            return;
+        }
+        if key == "backspace" {
+            self.filter.pop();
+        } else if let Some(typed) = &event.keystroke.key_char
+            && !event.keystroke.modifiers.control
+            && typed.chars().all(|c| !c.is_control())
+            && self.filter.len() < 40
+        {
+            self.filter.push_str(typed);
+        }
+    }
+
+    /// An app's own icon, or a glyph in the same tile.
+    pub fn app_tile(&self, key: &str, side: f32) -> AnyElement {
+        let t = &self.theme;
+        let base = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(side))
+            .rounded(px((side * 0.28).round()))
+            .bg(t.well)
+            .border_1()
+            .border_color(t.line);
+        if let Some(image) = self.icons.get(key) {
+            return base
+                .child(img(image.clone()).size(px((side * 0.66).round())))
+                .into_any_element();
+        }
+        let glyph = match key {
+            OTHERS => Some("app_all"),
+            "fortniteclient-win64-shipping.exe" => Some("app_fn"),
+            "hd-player.exe" => Some("app_bs"),
+            "chrome.exe" => Some("app_ch"),
+            "discord.exe" => Some("app_dc"),
+            "obs64.exe" => Some("app_ob"),
+            _ => None,
+        };
+        match glyph {
+            Some(name) => base.child(icon(name, (side * 0.56).round(), t.t1)),
+            None => {
+                let letter: String = self.name_of(key).chars().take(1).collect();
+                base.child(strong(letter, (side * 0.45).round(), t.t1))
+            }
+        }
+        .into_any_element()
+    }
+
+    fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let at = Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0);
+        let highlight = div()
+            .absolute()
+            .left(px(7.))
+            .w(px(70.))
+            .h(px(58.))
+            .rounded(px(16.))
+            .bg(t.pill)
+            .with_spring("nav-glide", theme::glide().to(at as f32), |el, v| {
+                el.top(px(v * 64.))
+            });
+        let items = Page::ALL.into_iter().enumerate().map(|(i, page)| {
+            let ink = if page == self.page { t.pill_ink } else { t.t2 };
+            div()
+                .id(("nav", i))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .h(px(58.))
+                .mb(px(6.))
+                .mx(px(7.))
+                .rounded(px(16.))
+                .cursor_pointer()
+                .when(page != self.page, |el| {
+                    el.hover(|s| s.bg(Theme::alpha(t.t1, 0.08)))
+                })
+                .child(icon(page.icon(), 20., ink))
+                .child(strong(page.name(), 11.5, ink))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+        });
+        card(&t)
+            .w(px(86.))
+            .flex_none()
+            .h_full()
+            .items_stretch()
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .pt(px(14.))
+                    .pb(px(14.))
+                    .child(tile("logo", 48., t.acc, gpui::white())),
+            )
+            .child(div().relative().child(highlight).children(items))
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let subtitle: String = match self.page {
+            Page::Overview => {
+                let mut parts = vec![format!("{} threads", self.cores)];
+                if self.reading.ram_total > 0 {
+                    parts.push(format!(
+                        "{:.0} GB RAM",
+                        self.reading.ram_total as f64 / (1u64 << 30) as f64
+                    ));
+                }
+                parts.extend(self.gpu_name.clone());
+                parts.join(", ")
+            }
+            Page::Controls => "Every control starts neutral. No presets.".to_owned(),
+            Page::Processes => format!(
+                "{} apps, {} processes",
+                self.apps.len(),
+                self.apps.iter().map(|a| a.procs.len()).sum::<usize>()
+            ),
+            Page::Safety => "What protects you while controls are on.".to_owned(),
+        };
+        let can_undo = self.can_undo();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(14.))
+            .h(px(56.))
+            .child(tile(self.page.icon(), 52., t.acc, t.accink))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(strong(self.page.name(), 26., t.t1))
+                    .child(text(subtitle, 13., t.t3).truncate()),
+            )
+            .when(self.demo, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(30.))
+                        .px(px(12.))
+                        .rounded(px(15.))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(t.line)
+                        .child(icon("flask", 14., t.t3))
+                        .child(text("Sample data, nothing changes", 12., t.t3)),
+                )
+            })
+            .when(!self.demo && !self.elevated, |el| {
+                el.child(
+                    button(&t, "admin", "shield", "Run as administrator", Look::Quiet).on_click(
+                        cx.listener(|_, _, _, _cx| {
+                            #[cfg(windows)]
+                            if crate::sys::restart_as_admin() {
+                                _cx.quit();
+                            }
+                        }),
+                    ),
+                )
+            })
+            .child(
+                button(
+                    &t,
+                    "theme",
+                    if t.light { "moon" } else { "sun" },
+                    if t.light { "Dark" } else { "Light" },
+                    Look::Quiet,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.switch_theme();
+                    cx.notify();
+                })),
+            )
+            .child(
+                button(&t, "undo", "undo", "Undo", Look::Quiet)
+                    .when(!can_undo, |el| el.opacity(0.4))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.undo_last();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button(&t, "all-off", "power", "ALL OFF", Look::Danger).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.all_off();
+                        cx.notify();
+                    },
+                )),
+            )
+    }
+
+    /// The strip under the header: the countdown, the red bar or a notice.
+    fn bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let strip = |edge| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(12.))
+                .h(px(52.))
+                .px(px(18.))
+                .rounded(px(18.))
+                .border_1()
+                .border_color(edge)
+                .bg(t.badbg)
+        };
+        let (id, body): (&str, AnyElement) = if let Some((until, _)) = &self.keep {
+            let left = until.saturating_duration_since(Instant::now()).as_secs() + 1;
+            (
+                "keep",
+                strip(t.bad)
+                    .child(icon("hourglass", 18., t.bad))
+                    .child(
+                        strong(format!("Keep this? It goes back in {left} s."), 14., t.t1).flex_1(),
+                    )
+                    .child(
+                        button(&t, "keep", "check", "Keep", Look::Main)
+                            .h(px(34.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.keep = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button(&t, "revert", "undo", "Put back", Look::Quiet)
+                            .h(px(34.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.revert();
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        } else if self.danger_on() {
+            (
+                "danger",
+                strip(t.bad)
+                    .child(icon("alert", 18., t.bad))
+                    .child(
+                        strong(
+                            "Danger controls are on. Apps can freeze or lose unsaved work.",
+                            14.,
+                            t.t1,
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        button(&t, "bar-off", "power", "ALL OFF", Look::Danger)
+                            .h(px(34.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.all_off();
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        } else if let Some(notice) = &self.notice {
+            (
+                "notice",
+                strip(t.acc)
+                    .child(icon("info", 18., t.acct))
+                    .child(
+                        text(notice.clone(), 13.5, t.t1)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        button(&t, "dismiss", "x", "Dismiss", Look::Quiet)
+                            .h(px(34.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.notice = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            return None;
+        };
+        Some(
+            div()
+                .child(body)
+                .with_animation(SharedString::from(id), theme::enter(320), |el, d| {
+                    el.opacity(d)
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn sheet(&self, edge: gpui::Rgba, content: impl IntoElement, id: &'static str) -> AnyElement {
+        let t = self.theme;
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(t.veil)
+            .occlude()
+            .child(
+                div()
+                    .w(px(560.))
+                    .p(px(28.))
+                    .rounded(px(28.))
+                    .bg(t.solid)
+                    .border_1()
+                    .border_color(edge)
+                    .shadow_lg()
+                    .child(content)
+                    .relative()
+                    .with_animation(id, theme::enter(380), |el, d| {
+                        el.opacity(d).top(px((1.0 - d) * 18.))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        if !self.accepted {
+            return Some(self.first_run(cx));
+        }
+        let dialog = self.dialog.as_ref()?;
+        let row = |name: &'static str, label: &str, value: &str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(38.))
+                .border_t_1()
+                .border_color(t.line)
+                .child(icon(name, 16., t.acct))
+                .child(text(label.to_owned(), 14., t.t2).flex_1().min_w_0())
+                .child(strong(value.to_owned(), 14., t.t1))
+        };
+        let (title, rows, worst, yes): (String, Vec<gpui::Div>, &str, &str) = match dialog {
+            Dialog::GiveAll { key } => {
+                let name = self.name_of(key);
+                let own = if self.app(key).is_some_and(|a| a.kind.locked()) {
+                    "Not touched, anti-cheat"
+                } else {
+                    "High priority"
+                };
+                (
+                    format!("Give everything to {name}?"),
+                    vec![
+                        row("app_fn", "This app", own),
+                        row("cpu", "Other apps, CPU", "15% each, efficiency on"),
+                        row("ram", "Other apps, RAM and disk", "Low priority"),
+                        row("shield", "Windows and security software", "Not touched"),
+                    ],
+                    "Other apps freeze or stutter. The PC can stop answering. The hang guard will try to let go.",
+                    "Give all",
+                )
+            }
+            Dialog::Change { key, limits } => (
+                format!("Change {}?", self.name_of(key)),
+                vec![row("controls", "After this", &limits.summary())],
+                if limits.paused {
+                    "The app stops completely until you resume it. It can lose its connection."
+                } else if limits.ram_total.is_some() {
+                    "The app can crash when it asks for more memory. Unsaved work is lost."
+                } else if limits.ram_loaded.is_some() {
+                    "The app gets much slower and can stutter."
+                } else if limits.priority == REALTIME {
+                    "Realtime can starve Windows. The mouse and keyboard can stop answering."
+                } else {
+                    "Every other app slows down at once."
+                },
+                "Apply",
+            ),
+            Dialog::Close { key } => {
+                let count = self.app(key).map_or(0, |a| a.procs.len());
+                (
+                    format!("Close {}?", self.name_of(key)),
+                    vec![row("x_box", "Processes to end", &count.to_string())],
+                    "Unsaved work in this app is lost. There is no undo.",
+                    "Close app",
+                )
+            }
+        };
+        let footer = if matches!(dialog, Dialog::Close { .. }) {
+            "Danger confirms cannot be switched off."
+        } else {
+            "It goes back by itself in 15 seconds unless you press Keep. Danger confirms cannot be switched off."
+        };
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(
+                div().flex().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .h(px(26.))
+                        .rounded(px(13.))
+                        .border_1()
+                        .border_color(t.bad)
+                        .child(icon("alert", 13., t.bad))
+                        .child(strong("DANGER", 12., t.bad)),
+                ),
+            )
+            .child(strong(title, 25., t.t1))
+            .child(div().flex().flex_col().children(rows))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .p(px(14.))
+                    .rounded(px(14.))
+                    .bg(t.badbg)
+                    .child(icon("flame", 18., t.bad))
+                    .child(
+                        text(format!("Worst case: {worst}"), 13.5, t.t1)
+                            .flex_1()
+                            .min_w_0(),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(
+                        button(&t, "no", "x", "Cancel", Look::Quiet).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.dialog = None;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        button(&t, "yes", "bolt", yes.to_owned(), Look::Main).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.agree();
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .child(text(footer, 12., t.t3));
+        Some(self.sheet(t.bad, content, "danger-sheet"))
+    }
+
+    fn first_run(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let line = |name: &'static str, words: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(tile(name, 34., t.well, t.acct))
+                .child(text(words, 14., t.t2).flex_1().min_w_0())
+        };
+        let ticked = self.ticked;
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(tile("alert", 52., t.badbg, t.bad))
+            .child(strong("Conn can slow, freeze or crash this PC", 25., t.t1))
+            .child(line(
+                "disk",
+                "Unsaved work can be lost. Save it before you change a control.",
+            ))
+            .child(line(
+                "gauge",
+                "Conn does not overclock. It moves what the PC already has.",
+            ))
+            .child(line(
+                "undo",
+                "ALL OFF, or Ctrl+Alt+0, puts everything back.",
+            ))
+            .child(line(
+                "shield",
+                "Windows, security software and anti-cheat are never changed.",
+            ))
+            .child(
+                div()
+                    .id("understand")
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .h(px(44.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.))
+                            .rounded(px(7.))
+                            .border_1()
+                            .border_color(if ticked { t.acc } else { t.t3 })
+                            .when(ticked, |el| {
+                                el.bg(t.acc).child(icon("check", 16., t.accink))
+                            }),
+                    )
+                    .child(strong("I understand", 15., t.t1))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ticked = !this.ticked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    button(&t, "continue", "check", "Continue", Look::Main)
+                        .when(!ticked, |el| el.opacity(0.4))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.ticked {
+                                this.accept();
+                                cx.notify();
+                            }
+                        })),
+                ),
+            );
+        self.sheet(t.bad, content, "first-run")
+    }
+}
+
+impl Render for Conn {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page == Page::Overview && self.tweening() {
+            window.request_animation_frame();
+        }
+        let t = self.theme;
+        let body = match self.page {
+            Page::Overview => self.overview(cx),
+            Page::Controls => self.controls(cx),
+            Page::Processes => self.processes(cx),
+            Page::Safety => self.safety(cx),
+        };
+        let page = self.page.name();
+        div()
+            .relative()
+            .size_full()
+            .font_family("Figtree")
+            .font_weight(FontWeight::NORMAL)
+            .text_color(t.t1)
+            .bg(gpui::rgb(t.bg))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, _, cx| {
+                this.key(event);
+                cx.notify();
+            }))
+            .child(
+                img(self.background.clone())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Fill),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .size_full()
+                    .gap(px(18.))
+                    .p(px(18.))
+                    .child(self.rail(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .gap(px(14.))
+                            .child(self.header(cx))
+                            .children(self.bar(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    .child(body)
+                                    .with_animation(page, theme::enter(360), |el, d| {
+                                        el.opacity(d).top(px((1.0 - d) * 12.))
+                                    }),
+                            ),
+                    ),
+            )
+            .children(self.overlay(cx))
+    }
+}
+
+pub fn run(options: Options) {
+    let app = gpui_platform::application().with_assets(Assets);
+    app.run(move |cx: &mut App| {
+        if let Err(e) = cx
+            .text_system()
+            .add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect())
+        {
+            eprintln!("The built in font did not load: {e}");
+        }
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+
+        let (events, mut inbox) = futures::channel::mpsc::unbounded();
+        let commands = worker::start(options.demo, events);
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(1180.), px(760.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Conn".into()),
+                    ..TitlebarOptions::default()
+                }),
+                ..WindowOptions::default()
+            },
+            {
+                let options = options.clone();
+                move |window, cx| {
+                    let view = cx.new(|cx| Conn::new(&options, commands, cx));
+                    view.update(cx, |this, cx| window.focus(&this.focus, cx));
+                    view
+                }
+            },
+        );
+        cx.spawn(async move |cx| {
+            let window = match opened.await {
+                Ok(window) => window,
+                Err(e) => {
+                    eprintln!("Conn could not open its window: {e}");
+                    cx.update(|cx| cx.quit());
+                    return;
+                }
+            };
+            while let Some(event) = inbox.next().await {
+                let taken = window.update(cx, |this, _, cx| {
+                    this.take(event);
+                    cx.notify();
+                });
+                if taken.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        #[cfg(windows)]
+        if let Some(path) = options.shot.clone() {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(7)).await;
+                if let Err(e) = crate::sys::capture_window(&path) {
+                    eprintln!("No picture: {e}");
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+        cx.activate(true);
+    });
+}

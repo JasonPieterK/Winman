@@ -1,0 +1,21 @@
+[package]
+name = "conn-core"
+description = "What Conn reads from the PC, and how it applies limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+conn-power = { workspace = true }
+sysinfo = "0.40"
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Performance",
+    "Win32_UI_WindowsAndMessaging",
+] }

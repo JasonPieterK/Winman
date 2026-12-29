@@ -1,0 +1,32 @@
+[package]
+name = "conn-app"
+description = "The Conn window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "conn"
+path = "src/main.rs"
+
+[dependencies]
+conn-core = { workspace = true }
+conn-power = { workspace = true }
+futures = "0.3"
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "x11"] }
+image = { version = "0.25", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = "0.1"

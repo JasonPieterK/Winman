@@ -1,0 +1,186 @@
+//! One reading of the PC, with programs grouped into apps.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::time::Instant;
+
+use sysinfo::{Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+use crate::classify::{self, Kind};
+
+#[derive(Debug, Clone, Default)]
+pub struct Proc {
+    pub pid: u32,
+    /// Percent of the whole PC.
+    pub cpu: f32,
+    pub ram: u64,
+    /// Bytes per second.
+    pub disk: u64,
+    pub gpu: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct App {
+    /// The lower case file name, which is how Conn remembers an app.
+    pub key: String,
+    pub name: String,
+    pub exe: Option<PathBuf>,
+    pub kind: Kind,
+    pub procs: Vec<Proc>,
+    pub cpu: f32,
+    pub ram: u64,
+    pub disk: u64,
+    pub gpu: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Reading {
+    /// Percent of the whole PC.
+    pub cpu: f32,
+    pub ram: u64,
+    pub ram_total: u64,
+    /// Bytes per second.
+    pub disk: u64,
+    /// Bytes per second, both ways.
+    pub net: u64,
+    /// `None` when Windows or the driver does not report it.
+    pub gpu: Option<f32>,
+    pub vram: Option<u64>,
+    pub vram_total: Option<u64>,
+}
+
+pub struct Sampler {
+    system: System,
+    networks: Option<Networks>,
+    last: Instant,
+    #[cfg(windows)]
+    gpu: Option<crate::win::gpu::GpuCounters>,
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sampler {
+    pub fn new() -> Self {
+        Self {
+            system: System::new().expect("this system can list its programs"),
+            networks: Networks::new_with_refreshed_list().ok(),
+            last: Instant::now(),
+            #[cfg(windows)]
+            gpu: crate::win::gpu::GpuCounters::open(),
+        }
+    }
+
+    pub fn logical_cores(&self) -> usize {
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    }
+
+    pub fn gpu_name(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            self.gpu.as_ref().and_then(|g| g.name.clone())
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    pub fn sample(&mut self) -> (Reading, Vec<App>) {
+        let seconds = self.last.elapsed().as_secs_f64().max(0.001);
+        self.last = Instant::now();
+
+        self.system.refresh_cpu_usage();
+        self.system.refresh_memory();
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .with_disk_usage()
+                .with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        if let Some(networks) = &mut self.networks {
+            networks.refresh(true);
+        }
+
+        let per_second = |bytes: u64| (bytes as f64 / seconds) as u64;
+        let net: u64 = self
+            .networks
+            .iter()
+            .flat_map(|n| n.values())
+            .map(|n| n.received() + n.transmitted())
+            .sum();
+
+        #[allow(unused_mut)]
+        let mut reading = Reading {
+            cpu: self.system.global_cpu_usage(),
+            ram: self.system.used_memory(),
+            ram_total: self.system.total_memory(),
+            net: per_second(net),
+            ..Reading::default()
+        };
+
+        #[allow(unused_mut)]
+        let mut gpu_by_pid: HashMap<u32, f32> = HashMap::new();
+        #[cfg(windows)]
+        if let Some(counters) = &mut self.gpu
+            && let Some(sample) = counters.sample()
+        {
+            reading.gpu = Some(sample.total);
+            reading.vram = sample.vram;
+            reading.vram_total = counters.vram_total;
+            gpu_by_pid = sample.by_pid;
+        }
+
+        let cores = self.logical_cores() as f32;
+        let mut apps: BTreeMap<String, App> = BTreeMap::new();
+        for (pid, process) in self.system.processes() {
+            // Linux lists threads as processes; Windows does not.
+            if process.thread_kind().is_some() {
+                continue;
+            }
+            let file = process.name().to_string_lossy().into_owned();
+            let pid = pid.as_u32();
+            if pid == 0 {
+                continue;
+            }
+            let io = process.disk_usage();
+            let proc = Proc {
+                pid,
+                cpu: process.cpu_usage() / cores,
+                ram: process.memory(),
+                disk: per_second(io.read_bytes + io.written_bytes),
+                gpu: reading
+                    .gpu
+                    .map(|_| gpu_by_pid.get(&pid).copied().unwrap_or(0.0)),
+            };
+            reading.disk += proc.disk;
+            let exe = process.exe().map(PathBuf::from);
+            let key = file.to_ascii_lowercase();
+            let app = apps.entry(key.clone()).or_insert_with(|| App {
+                name: classify::display_name(&file),
+                kind: classify::kind(&file, exe.as_deref()),
+                key,
+                exe,
+                procs: Vec::new(),
+                cpu: 0.0,
+                ram: 0,
+                disk: 0,
+                gpu: reading.gpu.map(|_| 0.0),
+            });
+            app.cpu += proc.cpu;
+            app.ram += proc.ram;
+            app.disk += proc.disk;
+            if let (Some(total), Some(g)) = (app.gpu.as_mut(), proc.gpu) {
+                *total += g;
+            }
+            app.procs.push(proc);
+        }
+        (reading, apps.into_values().collect())
+    }
+}

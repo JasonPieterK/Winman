@@ -1,0 +1,157 @@
+//! What each program was like before Conn touched it, saved before the change.
+//!
+//! The hang guard reads this file, so it can put things back after Conn is gone.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Values a program had before the first change. `None` was never changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Original {
+    pub pid: u32,
+    /// Start time, so a reused process id is not mistaken for this program.
+    pub started: u64,
+    pub class: Option<usize>,
+    pub affinity: Option<u64>,
+    pub efficiency: Option<bool>,
+    pub ram_low: bool,
+    pub io: Option<u32>,
+    pub ram_loaded: bool,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Journal {
+    /// Names of the job objects that hold limits.
+    pub jobs: Vec<String>,
+    pub programs: Vec<Original>,
+}
+
+fn opt<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| "-".to_owned(), |v| v.to_string())
+}
+
+impl Journal {
+    pub fn is_empty(&self) -> bool {
+        self.jobs.is_empty() && self.programs.is_empty()
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        for job in &self.jobs {
+            out += &format!("job\t{job}\n");
+        }
+        for p in &self.programs {
+            out += &format!(
+                "proc\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                p.pid,
+                p.started,
+                opt(p.class),
+                opt(p.affinity),
+                opt(p.efficiency.map(u8::from)),
+                u8::from(p.ram_low),
+                opt(p.io),
+                u8::from(p.ram_loaded),
+                u8::from(p.paused),
+            );
+        }
+        out
+    }
+
+    pub fn parse(text: &str) -> Self {
+        let mut journal = Self::default();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            match f.as_slice() {
+                ["job", name] if !name.is_empty() => journal.jobs.push((*name).to_owned()),
+                [
+                    "proc",
+                    pid,
+                    started,
+                    class,
+                    affinity,
+                    eff,
+                    ram_low,
+                    io,
+                    loaded,
+                    paused,
+                ] => {
+                    let (Ok(pid), Ok(started)) = (pid.parse(), started.parse()) else {
+                        continue;
+                    };
+                    journal.programs.push(Original {
+                        pid,
+                        started,
+                        class: class.parse().ok(),
+                        affinity: affinity.parse().ok(),
+                        efficiency: eff.parse::<u8>().ok().map(|v| v != 0),
+                        ram_low: *ram_low == "1",
+                        io: io.parse().ok(),
+                        ram_loaded: *loaded == "1",
+                        paused: *paused == "1",
+                    });
+                }
+                _ => {}
+            }
+        }
+        journal
+    }
+
+    pub fn default_location() -> PathBuf {
+        data_dir().join("journal.txt")
+    }
+
+    pub fn load(path: &Path) -> io::Result<Self> {
+        match fs::read_to_string(path) {
+            Ok(text) => Ok(Self::parse(&text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, self.to_text())?;
+        fs::rename(&tmp, path)
+    }
+}
+
+/// Where Conn keeps its files.
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("Conn")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let journal = Journal {
+            jobs: vec!["Local\\Conn-1-chrome.exe".to_owned()],
+            programs: vec![Original {
+                pid: 42,
+                started: 9000,
+                class: Some(2),
+                affinity: None,
+                efficiency: Some(false),
+                ram_low: true,
+                io: Some(2),
+                ram_loaded: false,
+                paused: true,
+            }],
+        };
+        assert_eq!(Journal::parse(&journal.to_text()), journal);
+    }
+
+    #[test]
+    fn junk_is_ignored() {
+        assert!(Journal::parse("nope\nproc\tx\ty\njob\t\n").is_empty());
+    }
+}

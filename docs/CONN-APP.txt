@@ -1,0 +1,37 @@
+Conn, first app build
+=====================
+
+WARNING: Conn can slow, freeze or crash the PC. Unsaved work can be lost.
+Save your work first. Conn does not overclock.
+
+Run it
+------
+1. Unzip the download. Double-click conn.exe.
+2. Windows may show "Windows protected your PC", because the program is not
+   code signed. Choose "More info", then "Run anyway".
+3. Press "Run as administrator" in the top bar. Some programs can only be
+   changed that way.
+4. Tick "I understand", then Continue.
+
+Stop it
+-------
+- ALL OFF button, or Ctrl+Alt+0 from any app.
+- Closing Conn also puts everything back.
+- After a restart of the PC no limit remains.
+
+Try first
+---------
+Open a program you do not care about, such as a second browser. On Controls,
+set its CPU limit to 20%, watch it slow down, then press ALL OFF.
+
+What your test run proved: CPU limit, RAM caps, NVIDIA frame cap, low RAM
+priority, restore and the hang guard. The upload cap only reaches connections
+opened after you set it.
+
+Not tested on your PC: CPU priority, efficiency mode, cores, disk priority,
+pause and "Give all" as a whole.
+
+Sample mode (changes nothing): run conn.exe --demo
+
+Not in this build: Performance, Services, Startup, Network and History pages,
+saved settings per app, tray icon, installer and updates.

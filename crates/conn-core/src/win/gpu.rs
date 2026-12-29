@@ -1,0 +1,176 @@
+//! GPU use and memory from the same Windows counters Task Manager reads.
+
+use std::collections::HashMap;
+
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+use windows::Win32::System::Performance::{
+    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+    PdhOpenQueryW,
+};
+use windows::core::{PCWSTR, w};
+
+pub struct GpuSample {
+    /// Busiest engine, percent.
+    pub total: f32,
+    pub by_pid: HashMap<u32, f32>,
+    /// Dedicated GPU memory in use, bytes.
+    pub vram: Option<u64>,
+}
+
+pub struct GpuCounters {
+    query: PDH_HQUERY,
+    engines: PDH_HCOUNTER,
+    memory: PDH_HCOUNTER,
+    pub name: Option<String>,
+    pub vram_total: Option<u64>,
+}
+
+// SAFETY: the handles are only used by the thread that owns this value at the time.
+unsafe impl Send for GpuCounters {}
+
+impl GpuCounters {
+    pub fn open() -> Option<Self> {
+        let mut query = PDH_HQUERY::default();
+        // SAFETY: `query` is a valid output.
+        if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        let mut engines = PDH_HCOUNTER::default();
+        let mut memory = PDH_HCOUNTER::default();
+        // SAFETY: the query is open and the paths are constant wide strings.
+        let added = unsafe {
+            PdhAddEnglishCounterW(
+                query,
+                w!(r"\GPU Engine(*)\Utilization Percentage"),
+                0,
+                &mut engines,
+            )
+        };
+        if added != 0 {
+            // SAFETY: the query is open.
+            unsafe { PdhCloseQuery(query) };
+            return None;
+        }
+        // SAFETY: as above. A missing memory counter only hides that number.
+        unsafe {
+            PdhAddEnglishCounterW(
+                query,
+                w!(r"\GPU Adapter Memory(*)\Dedicated Usage"),
+                0,
+                &mut memory,
+            );
+            PdhCollectQueryData(query);
+        }
+        let (name, vram_total) = adapter();
+        Some(Self {
+            query,
+            engines,
+            memory,
+            name,
+            vram_total,
+        })
+    }
+
+    pub fn sample(&mut self) -> Option<GpuSample> {
+        // SAFETY: the query is open.
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return None;
+        }
+        let engines = values(self.engines)?;
+        // An instance is named "pid_12_luid_.._phys_0_eng_3_engtype_3D".
+        let mut by_engine: HashMap<&str, f64> = HashMap::new();
+        let mut by_pid_engine: HashMap<(u32, &str), f64> = HashMap::new();
+        for (name, value) in &engines {
+            let Some(rest) = name.strip_prefix("pid_") else {
+                continue;
+            };
+            let Some((pid, engine)) = rest.split_once('_') else {
+                continue;
+            };
+            let Ok(pid) = pid.parse::<u32>() else {
+                continue;
+            };
+            *by_engine.entry(engine).or_default() += value;
+            *by_pid_engine.entry((pid, engine)).or_default() += value;
+        }
+        let total = by_engine.values().copied().fold(0.0, f64::max).min(100.0);
+        let mut by_pid: HashMap<u32, f32> = HashMap::new();
+        for ((pid, _), value) in by_pid_engine {
+            let best = by_pid.entry(pid).or_default();
+            *best = best.max(value.min(100.0) as f32);
+        }
+        let vram = values(self.memory).map(|v| v.iter().map(|(_, b)| *b as u64).sum());
+        Some(GpuSample {
+            total: total as f32,
+            by_pid,
+            vram,
+        })
+    }
+}
+
+impl Drop for GpuCounters {
+    fn drop(&mut self) {
+        // SAFETY: the query is open and closed once.
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
+fn values(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
+    let (mut size, mut count) = (0u32, 0u32);
+    // SAFETY: a null buffer asks for the size.
+    let status = unsafe {
+        PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None)
+    };
+    if status != PDH_MORE_DATA {
+        return None;
+    }
+    // u64 keeps the buffer aligned for the item struct.
+    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+    let items = buffer.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    // SAFETY: the buffer holds `size` bytes.
+    let status = unsafe {
+        PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items))
+    };
+    if status != 0 {
+        return None;
+    }
+    // SAFETY: Windows filled `count` items at the start of the buffer.
+    let items = unsafe { std::slice::from_raw_parts(items, count as usize) };
+    Some(
+        items
+            .iter()
+            .map(|item| {
+                // SAFETY: the name points into the same buffer and ends with zero.
+                let name = unsafe { item.szName.to_string() }.unwrap_or_default();
+                // SAFETY: we asked for doubles.
+                let value = unsafe { item.FmtValue.Anonymous.doubleValue };
+                (name, value)
+            })
+            .collect(),
+    )
+}
+
+/// The card with the most memory of its own.
+fn adapter() -> (Option<String>, Option<u64>) {
+    // SAFETY: plain factory creation.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return (None, None);
+    };
+    let mut best: (Option<String>, Option<u64>) = (None, None);
+    let mut index = 0;
+    // SAFETY: the factory is alive; a bad index returns an error.
+    while let Ok(card) = unsafe { factory.EnumAdapters1(index) } {
+        index += 1;
+        // SAFETY: the adapter is alive.
+        let Ok(desc) = (unsafe { card.GetDesc1() }) else {
+            continue;
+        };
+        let memory = desc.DedicatedVideoMemory as u64;
+        if memory > best.1.unwrap_or(0) {
+            let name = String::from_utf16_lossy(&desc.Description);
+            best = (Some(name.trim_end_matches('\0').to_owned()), Some(memory));
+        }
+    }
+    best
+}

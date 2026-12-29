@@ -7,6 +7,8 @@ pub mod hang;
 pub mod restore;
 
 #[cfg(windows)]
+pub mod apps;
+#[cfg(windows)]
 pub mod job;
 #[cfg(windows)]
 pub mod nvapi;

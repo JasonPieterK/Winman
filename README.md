@@ -7,10 +7,14 @@ lost.** Conn does not overclock.
 
 ## Status
 
-Stage 1: a proof test of the controls. There is no app yet.
+Stage 2, first build: Overview, Controls, Processes and Safety screens, with the
+controls that passed the proof test. Run it as described in
+[docs/CONN-APP.txt](docs/CONN-APP.txt).
 
 | Folder | What |
 | --- | --- |
+| `crates/conn-app` | The Conn window and the hang guard |
+| `crates/conn-core` | What Conn reads, what you may ask, and how it is applied |
 | `crates/conn-power` | The controls: caps, priority, restore list, hang rules |
 | `crates/conn-proof` | The test program that tries each control on copies of itself |
 

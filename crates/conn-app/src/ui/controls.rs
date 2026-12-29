@@ -1,0 +1,836 @@
+//! The levers for one app. Nothing here is a preset: you set each value.
+
+use conn_core::limits::{
+    CPU_FLOOR, FPS_FLOOR, FPS_TOP, OTHERS_CPU_FLOOR, PRIORITIES, RAM_FLOOR, UPLOAD_FLOOR,
+};
+use conn_core::{Kind, Limits};
+use gpui::{
+    AnimationExt as _, AnyElement, App, Bounds, Context, DispatchPhase, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Rgba, SharedString,
+    Styled, Window, canvas, div, prelude::*, px,
+};
+
+use super::theme::{self, Theme};
+use super::widgets::{Look, button, card, gigabytes, icon, rate, spark, strong, text};
+use super::{Conn, Lever, OTHERS};
+
+const TRACK: f32 = 140.0;
+const KNOB: f32 = 30.0;
+const UPLOAD_TOP: f64 = 100_000_000.0;
+
+impl Conn {
+    fn ram_top(&self) -> u64 {
+        self.reading.ram_total.max(RAM_FLOOR * 2)
+    }
+
+    /// Where the knob sits for these limits, 0 at the bottom.
+    fn position(&self, lever: Lever, l: &Limits) -> f32 {
+        let ram = |v: Option<u64>| {
+            v.map_or(1.0, |b| {
+                b.saturating_sub(RAM_FLOOR) as f32 / (self.ram_top() - RAM_FLOOR) as f32
+            })
+        };
+        match lever {
+            Lever::Cpu => (l.cpu as f32 - 1.0) / 99.0,
+            Lever::RamLoaded => ram(l.ram_loaded),
+            Lever::RamTotal => ram(l.ram_total),
+            Lever::Frames => l.fps.map_or(1.0, |f| {
+                (f - FPS_FLOOR) as f32 / (FPS_TOP - FPS_FLOOR) as f32
+            }),
+            Lever::Upload => l.upload.map_or(1.0, |u| {
+                let floor = UPLOAD_FLOOR as f64;
+                ((u as f64 / floor).ln() / (UPLOAD_TOP / floor).ln()) as f32
+            }),
+        }
+        .clamp(0.0, 1.0)
+    }
+
+    /// The limits with one lever moved. The very top means no cap.
+    fn moved(&self, lever: Lever, at: f32, mut l: Limits, floor: u32) -> Limits {
+        let at = at.clamp(0.0, 1.0);
+        let off = at >= 0.995;
+        let ram = || {
+            let step = 64 * 1024 * 1024;
+            let bytes = RAM_FLOOR + (f64::from(at) * (self.ram_top() - RAM_FLOOR) as f64) as u64;
+            (!off).then(|| (bytes / step).max(1) * step)
+        };
+        match lever {
+            Lever::Cpu => l.cpu = ((1.0 + at * 99.0).round() as u32).max(floor),
+            Lever::RamLoaded => l.ram_loaded = ram(),
+            Lever::RamTotal => l.ram_total = ram(),
+            Lever::Frames => {
+                let fps = FPS_FLOOR as f32 + at * (FPS_TOP - FPS_FLOOR) as f32;
+                l.fps = (!off).then(|| (fps / 5.0).round() as u32 * 5);
+            }
+            Lever::Upload => {
+                let floor = UPLOAD_FLOOR as f64;
+                let bytes = floor * (UPLOAD_TOP / floor).powf(f64::from(at));
+                l.upload = (!off).then_some(bytes as u64);
+            }
+        }
+        l
+    }
+
+    fn lever_value(&self, lever: Lever, l: &Limits) -> String {
+        let none = || "No cap".to_owned();
+        match lever {
+            Lever::Cpu if l.cpu >= 100 => none(),
+            Lever::Cpu => format!("{}%", l.cpu),
+            Lever::RamLoaded => l.ram_loaded.map_or_else(none, gigabytes),
+            Lever::RamTotal => l.ram_total.map_or_else(none, gigabytes),
+            Lever::Frames => l.fps.map_or_else(none, |f| format!("{f} fps")),
+            Lever::Upload => l.upload.map_or_else(none, |u| {
+                let (v, unit) = rate(u);
+                format!("{v} {unit}")
+            }),
+        }
+    }
+
+    fn badge(&self, level: &'static str) -> AnyElement {
+        let t = self.theme;
+        let (name, ink): (&str, Rgba) = match level {
+            "Danger" => ("flame", t.bad),
+            "Caution" => ("alert", t.acct),
+            _ => ("shield", t.ok),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(20.))
+            .px(px(8.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(ink)
+            .child(icon(name, 11., ink))
+            .child(strong(level, 11., ink))
+            .into_any_element()
+    }
+
+    fn lever(&self, lever: Lever, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let floor = if key == OTHERS {
+            OTHERS_CPU_FLOOR
+        } else {
+            CPU_FLOOR
+        };
+        let (name, glyph, level, note) = match lever {
+            Lever::Cpu => (
+                "CPU limit",
+                "cpu",
+                "Caution",
+                "Share of the whole PC. Low values stutter.",
+            ),
+            Lever::RamLoaded => (
+                "RAM in use",
+                "ram",
+                "Danger",
+                "Cap per process. The app gets slower.",
+            ),
+            Lever::RamTotal => (
+                "RAM total",
+                "layers",
+                "Danger",
+                "Hard cap per process. It can crash.",
+            ),
+            Lever::Frames => (
+                "Frame cap",
+                "film",
+                "Caution",
+                "NVIDIA only. Restart the app after.",
+            ),
+            Lever::Upload => (
+                "Upload cap",
+                "upload",
+                "Safe",
+                "Only connections opened after you set it.",
+            ),
+        };
+        let saved = self.limits(key);
+        let shown = match self.drag {
+            Some((l, at)) if l == lever => self.moved(lever, at, saved.clone(), floor),
+            _ => saved.clone(),
+        };
+        let at = self.position(lever, &shown);
+        let changed = at < 0.995;
+        let fill = if changed { t.acc } else { t.c3 };
+        let dragging = matches!(self.drag, Some((l, _)) if l == lever);
+
+        let entity = cx.entity();
+        let key_owned = key.to_owned();
+        let input = canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                if !enabled {
+                    return;
+                }
+                let fraction = move |p: Point<Pixels>| {
+                    let travel = bounds.size.height - px(KNOB);
+                    let up = bounds.origin.y + bounds.size.height - px(KNOB / 2.) - p.y;
+                    (up / travel).clamp(0.0, 1.0)
+                };
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && e.button == MouseButton::Left
+                        && bounds.contains(&e.position)
+                    {
+                        view.update(cx, |this, cx| {
+                            this.drag = Some((lever, fraction(e.position)));
+                            cx.notify();
+                        });
+                    }
+                });
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
+                    view.update(cx, |this, cx| {
+                        if matches!(this.drag, Some((l, _)) if l == lever) {
+                            this.drag = Some((lever, fraction(e.position)));
+                            cx.notify();
+                        }
+                    });
+                });
+                let view = entity.clone();
+                let key = key_owned.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                    view.update(cx, |this, cx| {
+                        if let Some((l, at)) = this.drag
+                            && l == lever
+                        {
+                            this.drag = None;
+                            let next = this.moved(lever, at, this.limits(&key), floor);
+                            this.propose(&key, next);
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+
+        let filled = div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .rounded(px(24.))
+            .bg(fill)
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .mt(px(5.))
+                    .size(px(KNOB - 8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(glyph, 17., t.accink)),
+            );
+        let height = move |v: f32| px(KNOB + v * (TRACK - KNOB - 6.));
+        // Under the pointer it follows at once; otherwise it glides to its place.
+        let filled: AnyElement = if dragging {
+            filled.h(height(at)).into_any_element()
+        } else {
+            let id = SharedString::from(format!("lever-{}-{key}", lever as usize));
+            filled
+                .with_spring(id, theme::glide().to(at), move |el, v| el.h(height(v)))
+                .into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(8.))
+            .when(!enabled, |el| el.opacity(0.4))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(icon(glyph, 15., t.acct))
+                    .child(strong(name, 13.5, t.t1)),
+            )
+            .child(strong(self.lever_value(lever, &shown), 22., t.t1))
+            .child(self.badge(level))
+            .child(
+                div()
+                    .relative()
+                    .w(px(56.))
+                    .h(px(TRACK))
+                    .p(px(3.))
+                    .rounded(px(28.))
+                    .bg(t.well)
+                    .border_1()
+                    .border_color(t.line)
+                    .when(enabled, |el| el.cursor_pointer())
+                    .child(div().relative().size_full().child(filled))
+                    .child(input),
+            )
+            .child(text(note, 11.5, t.t3).text_center().max_w(px(140.)))
+            .into_any_element()
+    }
+
+    /// A row of choices with a highlight that glides between them.
+    #[allow(clippy::too_many_arguments)]
+    fn segments(
+        &self,
+        id: &'static str,
+        labels: &[&'static str],
+        current: usize,
+        width: f32,
+        enabled: bool,
+        choose: impl Fn(&mut Conn, usize) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        let highlight = div()
+            .absolute()
+            .top(px(3.))
+            .bottom(px(3.))
+            .w(px(width))
+            .rounded(px(17.))
+            .bg(t.pill)
+            .with_spring(id, theme::glide().to(current as f32), move |el, v| {
+                el.left(px(3. + v * width))
+            });
+        let items = labels.iter().enumerate().map(|(i, label)| {
+            let choose = choose.clone();
+            let ink = if i == current {
+                t.pill_ink
+            } else if *label == "Realtime" {
+                t.bad
+            } else {
+                t.t2
+            };
+            div()
+                .id((id, i))
+                .w(px(width))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(strong(*label, 12.5, ink))
+                .when(enabled, |el| {
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            choose(this, i);
+                            cx.notify();
+                        }))
+                })
+        });
+        div()
+            .relative()
+            .flex()
+            .flex_none()
+            .h(px(40.))
+            .p(px(3.))
+            .rounded(px(20.))
+            .bg(t.well)
+            .when(!enabled, |el| el.opacity(0.4))
+            .child(highlight)
+            .children(items)
+            .into_any_element()
+    }
+
+    fn switches(&self, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let l = self.limits(key);
+        let label = |glyph: &'static str, words: &'static str| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .w(px(128.))
+                .child(icon(glyph, 15., t.acct))
+                .child(strong(words, 13.5, t.t1))
+        };
+        let row = || div().flex().items_center().gap(px(10.));
+        let owned = key.to_owned();
+        let set = move |change: fn(&mut Limits, usize)| {
+            let key = owned.clone();
+            move |this: &mut Conn, i: usize| {
+                let mut next = this.limits(&key);
+                change(&mut next, i);
+                this.propose(&key, next);
+            }
+        };
+        let priorities: &[&'static str] = if key == OTHERS {
+            &PRIORITIES[..5]
+        } else {
+            &PRIORITIES
+        };
+
+        let cores = self.cores.min(64);
+        let all = if cores >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << cores) - 1
+        };
+        let mask = if l.cores == 0 { all } else { l.cores };
+        let chips: Vec<_> = (0..cores)
+            .map(|core| {
+                let on = mask & (1 << core) != 0;
+                let key = key.to_owned();
+                div()
+                    .id(("core", core))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(if cores > 16 { 24. } else { 30. }))
+                    .rounded(px(8.))
+                    .bg(if on {
+                        gpui::Hsla::from(t.acc)
+                    } else {
+                        gpui::Hsla::from(t.well)
+                    })
+                    .child(strong(
+                        core.to_string(),
+                        11.5,
+                        if on { t.accink } else { t.t2 },
+                    ))
+                    .when(enabled, |el| {
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut next = this.limits(&key);
+                                let now = if next.cores == 0 { all } else { next.cores };
+                                let flipped = now ^ (1 << core);
+                                // An app needs at least one core.
+                                if flipped != 0 {
+                                    next.cores = flipped;
+                                    this.propose(&key, next);
+                                    cx.notify();
+                                }
+                            }))
+                    })
+            })
+            .collect();
+
+        card(&t)
+            .p(px(18.))
+            .gap(px(12.))
+            .child(
+                row().child(label("prio", "CPU priority")).child(self.segments(
+                    "priority",
+                    priorities,
+                    l.priority,
+                    104.,
+                    enabled,
+                    set(|l, i| l.priority = i),
+                    cx,
+                )),
+            )
+            .child(
+                row()
+                    .child(label("ram", "RAM priority"))
+                    .child(self.segments(
+                        "ram-priority",
+                        &["Low", "Normal"],
+                        usize::from(!l.ram_low),
+                        72.,
+                        enabled,
+                        set(|l, i| l.ram_low = i == 0),
+                        cx,
+                    ))
+                    .child(div().w(px(18.)))
+                    .child(label("disk", "Disk priority"))
+                    .child(self.segments(
+                        "disk-priority",
+                        &["Low", "Normal"],
+                        usize::from(!l.disk_low),
+                        72.,
+                        enabled,
+                        set(|l, i| l.disk_low = i == 0),
+                        cx,
+                    )),
+            )
+            .child(
+                row()
+                    .child(label("leaf", "Efficiency"))
+                    .child(self.segments(
+                        "efficiency",
+                        &["Off", "On"],
+                        usize::from(l.efficiency),
+                        72.,
+                        enabled,
+                        set(|l, i| l.efficiency = i == 1),
+                        cx,
+                    ))
+                    .child(text("Slower cores, less power", 12.5, t.t3)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(label("cores", "Cores"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(5.))
+                            .when(!enabled, |el| el.opacity(0.4))
+                            .children(chips),
+                    ),
+            )
+            .child(text(
+                "Priority, efficiency, cores and disk priority use standard Windows calls. Your test run did not cover them.",
+                11.5,
+                t.t3,
+            ))
+            .into_any_element()
+    }
+
+    fn app_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let mut entries: Vec<(String, String, String)> = self
+            .choosable()
+            .into_iter()
+            .map(|a| {
+                let summary = self.limits(&a.key).summary();
+                let sub = if a.kind == Kind::Game {
+                    "Protected game".to_owned()
+                } else if summary.is_empty() {
+                    "Neutral".to_owned()
+                } else {
+                    summary
+                };
+                (a.key.clone(), a.name.clone(), sub)
+            })
+            .collect();
+        // Changed apps stay on top, so they are easy to find.
+        entries.sort_by_key(|(key, _, _)| !self.wanted.contains_key(key));
+        let others = self.limits(OTHERS).summary();
+        entries.insert(
+            0,
+            (
+                OTHERS.to_owned(),
+                "All other apps".to_owned(),
+                if others.is_empty() {
+                    "Neutral".to_owned()
+                } else {
+                    others
+                },
+            ),
+        );
+        let rows = entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, (key, name, sub))| {
+                let on = key == self.selected;
+                div()
+                    .id(("pick", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(56.))
+                    .px(px(10.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(if on {
+                        gpui::Hsla::from(t.acc)
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(on, |el| el.bg(t.well))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::alpha(t.t1, 0.07)))
+                    .child(self.app_tile(&key, 34.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(strong(name, 13.5, t.t1).truncate())
+                            .child(text(sub, 12., t.t3).truncate()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected.clone_from(&key);
+                        cx.notify();
+                    }))
+            });
+        card(&t)
+            .id("app-list")
+            .w(px(228.))
+            .flex_none()
+            .h_full()
+            .p(px(8.))
+            .gap(px(4.))
+            .overflow_y_scroll()
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn side(&self, key: &str) -> AnyElement {
+        let t = self.theme;
+        let history = self.app_history.get(key);
+        let mini = |name: &'static str, glyph: &'static str, value: String, line: Vec<f32>| {
+            card(&t)
+                .flex_none()
+                .h(px(112.))
+                .p(px(14.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon(glyph, 16., t.acct))
+                        .child(strong(name, 13.5, t.t2).flex_1())
+                        .child(strong(value, 21., t.t1)),
+                )
+                .child(div().flex_1().min_h_0().child(spark(line, t.c3, t.acc, 4)))
+        };
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(232.))
+            .h_full()
+            .gap(px(12.));
+        if let Some(app) = self.app(key) {
+            let ram_top = history
+                .map_or(1, |h| h.iter().map(|p| p.2).max().unwrap_or(1))
+                .max(1) as f32;
+            let series = |f: &dyn Fn(&(f32, f32, u64)) -> f32| {
+                history.map_or_else(Vec::new, |h| h.iter().map(f).collect())
+            };
+            // Small shares still need to show a shape.
+            let top = |f: &dyn Fn(&(f32, f32, u64)) -> f32| {
+                history.map_or(0.0, |h| h.iter().map(f).fold(0.0, f32::max)) * 1.2
+            };
+            let cpu_top = top(&|p| p.0).max(10.0);
+            let gpu_top = top(&|p| p.1).max(10.0);
+            column = column
+                .child(mini(
+                    "CPU",
+                    "cpu",
+                    format!("{:.0}%", app.cpu),
+                    series(&|p| p.0 / cpu_top),
+                ))
+                .child(mini(
+                    "GPU",
+                    "gpu",
+                    app.gpu
+                        .map_or_else(|| "n/a".to_owned(), |g| format!("{g:.0}%")),
+                    series(&|p| p.1 / gpu_top),
+                ))
+                .child(mini(
+                    "RAM",
+                    "ram",
+                    gigabytes(app.ram),
+                    series(&|p| p.2 as f32 / ram_top * 0.85),
+                ));
+        }
+        let cannot = [
+            (
+                "gpu",
+                "GPU: no share of its power. Only frame caps and closing other apps.",
+            ),
+            ("plug", "Power supply: software cannot split it."),
+            ("layers", "NPU and GPU memory: no control per app."),
+            ("gauge", "No overclocking. Default power is the top."),
+        ];
+        column
+            .child(
+                card(&t)
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(14.))
+                    .gap(px(8.))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon("lock", 15., t.t1))
+                            .child(strong("What no app can do", 13.5, t.t1)),
+                    )
+                    .children(cannot.into_iter().map(|(glyph, words)| {
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .pt(px(7.))
+                            .border_t_1()
+                            .border_color(t.line)
+                            .child(icon(glyph, 14., t.acct))
+                            .child(text(words, 12., t.t2).flex_1().min_w_0())
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let key = self.selected.clone();
+        let app = self.app(&key);
+        let is_others = key == OTHERS;
+        let kind = app.map_or(Kind::App, |a| a.kind);
+        let enabled = is_others || (app.is_some() && !kind.locked());
+        let name = self.name_of(&key);
+        let detail = match app {
+            Some(a) if a.procs.len() == 1 => "1 process".to_owned(),
+            Some(a) => format!("{} processes", a.procs.len()),
+            None if is_others => "One set of limits, put on each other app".to_owned(),
+            None => "Not running".to_owned(),
+        };
+        let paused = self.limits(&key).paused;
+        let pause_key = key.clone();
+        let close_key = key.clone();
+        let give_key = key.clone();
+        let reset_key = key.clone();
+
+        let mut header = card(&t)
+            .flex_none()
+            .flex_row()
+            .items_center()
+            .gap(px(12.))
+            .h(px(76.))
+            .px(px(16.))
+            .child(self.app_tile(&key, 46.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(strong(name, 21., t.t1).truncate())
+                    .child(text(detail, 12.5, t.t3).truncate()),
+            );
+        if self.wanted.contains_key(&key) {
+            header = header.child(
+                button(&t, "reset", "undo", "Neutral", Look::Quiet).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.propose(&reset_key, Limits::default());
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        if !is_others && app.is_some() {
+            if enabled {
+                header = header
+                    .child(
+                        button(
+                            &t,
+                            "pause",
+                            if paused { "play" } else { "pause" },
+                            if paused { "Resume" } else { "Pause" },
+                            Look::Quiet,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut next = this.limits(&pause_key);
+                            next.paused = !next.paused;
+                            this.propose(&pause_key, next);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        button(&t, "close", "x_box", "Close app", Look::Quiet).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.ask_close(&close_key);
+                                cx.notify();
+                            }),
+                        ),
+                    );
+            }
+            if enabled || kind == Kind::Game {
+                header = header.child(
+                    button(&t, "give-all", "bolt", "Give all", Look::Main).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.ask_give_all(&give_key);
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+        }
+
+        let warning = if !enabled && app.is_some() {
+            Some(("lock", kind.why_locked()))
+        } else if key == "hd-player.exe" {
+            Some((
+                "alert",
+                "Not checked: if BlueStacks runs on Hyper-V, the CPU limit may not reach it.",
+            ))
+        } else if is_others {
+            Some((
+                "alert",
+                "These limits reach each ordinary app, one by one, except the chosen one.",
+            ))
+        } else {
+            None
+        };
+
+        let mut center = div()
+            .id("levers")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(px(12.))
+            .overflow_y_scroll()
+            .child(header);
+        if let Some((glyph, words)) = warning {
+            center = center.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
+                    .h(px(40.))
+                    .px(px(16.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(t.acc)
+                    .bg(t.well)
+                    .child(icon(glyph, 17., t.acct))
+                    .child(text(words, 13., t.t1).min_w_0().truncate()),
+            );
+        }
+        let levers = [
+            Lever::Cpu,
+            Lever::RamLoaded,
+            Lever::RamTotal,
+            Lever::Frames,
+            Lever::Upload,
+        ]
+        .map(|l| {
+            // A frame cap is set per program file, so it has no shared form.
+            let on = enabled && !(is_others && l == Lever::Frames);
+            self.lever(l, &key, on, cx)
+        });
+        center = center
+            .child(
+                card(&t)
+                    .flex_none()
+                    .flex_row()
+                    .items_start()
+                    .py(px(16.))
+                    .px(px(8.))
+                    .children(levers),
+            )
+            .child(self.switches(&key, enabled, cx));
+
+        div()
+            .flex()
+            .size_full()
+            .gap(px(12.))
+            .child(self.app_list(cx))
+            .child(center)
+            .child(self.side(&key))
+            .into_any_element()
+    }
+}
