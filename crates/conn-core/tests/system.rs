@@ -9,6 +9,15 @@ use conn_core::startup::Place;
 use conn_core::win::{engine, machine, net, services, startup, tools};
 use conn_core::{App, Kind, Limits, Sampler};
 
+/// Tests that load the processor or wait on it take turns.
+static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    HEAVY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[test]
 fn services_are_listed_and_locks_hold() {
     let list = services::list().unwrap();
@@ -289,11 +298,12 @@ fn app_of(sampler: &mut Sampler, pids: &[u32]) -> App {
 #[test]
 fn a_ram_cap_is_on_the_whole_app_and_lowers_what_it_shows() {
     const MB: u64 = 1024 * 1024;
+    let _turn = turn();
     let mut children = [memory_user(300), memory_user(300)];
     let pids: Vec<u32> = children.iter().map(std::process::Child::id).collect();
     let mut sampler = Sampler::new();
     let mut before = app_of(&mut sampler, &pids);
-    for _ in 0..60 {
+    for _ in 0..240 {
         if before.ram > 600 * MB {
             break;
         }
@@ -325,6 +335,7 @@ fn a_ram_cap_is_on_the_whole_app_and_lowers_what_it_shows() {
 
 #[test]
 fn a_cpu_limit_falls_back_to_cores_where_a_percentage_cannot_reach() {
+    let _turn = turn();
     use std::os::windows::io::AsHandle;
 
     let cores = std::thread::available_parallelism().unwrap().get();
@@ -379,6 +390,7 @@ fn a_cpu_limit_falls_back_to_cores_where_a_percentage_cannot_reach() {
 /// busy. The limits have to hold the lot of them.
 #[test]
 fn limits_hold_a_whole_browser() {
+    let _turn = turn();
     let Some(browser) = [
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
