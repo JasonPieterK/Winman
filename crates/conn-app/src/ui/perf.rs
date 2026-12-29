@@ -6,7 +6,7 @@ use conn_core::Machine;
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
 use super::theme::Theme;
-use super::widgets::{card, gigabytes, icon, rate, spark, strong, text};
+use super::widgets::{card, gigabytes, icon, net_rate, rate, spark, strong, text};
 use super::{Conn, Metric};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -146,6 +146,10 @@ impl Conn {
             let (v, u) = rate(bytes);
             format!("{v} {u}")
         };
+        let net_speed = |bytes: u64| {
+            let (v, u) = net_rate(bytes);
+            format!("{v} {u}")
+        };
 
         let mut entries: Vec<(Device, &'static str, String, String)> = vec![
             (Device::Cpu, "cpu", "CPU".into(), format!("{:.0}%", r.cpu)),
@@ -178,7 +182,7 @@ impl Conn {
                 Device::Net(a.name.clone()),
                 "net",
                 a.name.clone(),
-                speed(a.down + a.up),
+                net_speed(a.down + a.up),
             )
         }));
 
@@ -332,8 +336,8 @@ impl Conn {
                     a.name.clone(),
                     a.addresses.join(", "),
                     vec![
-                        self.fact("Receiving", speed(a.down)),
-                        self.fact("Sending", speed(a.up)),
+                        self.fact("Receiving", net_speed(a.down)),
+                        self.fact("Sending", net_speed(a.up)),
                         self.fact("Received", gigabytes(a.received)),
                         self.fact("Sent", gigabytes(a.sent)),
                         self.fact("MAC address", a.mac.clone()),

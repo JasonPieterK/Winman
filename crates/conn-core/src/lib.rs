@@ -1,5 +1,6 @@
 //! What Conn reads from the PC, what you may ask for, and how it is applied.
 
+pub mod alerts;
 pub mod classify;
 pub mod connections;
 pub mod detail;
@@ -24,4 +25,4 @@ pub use classify::Kind;
 pub use connections::Connection;
 pub use detail::Machine;
 pub use limits::Limits;
-pub use sample::{App, Proc, Reading, Sampler};
+pub use sample::{App, Proc, Reading, Sampler, system_name};

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM};
 use windows::Win32::Security::{
     GetTokenInformation, LookupAccountSidW, PSID, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY,
     TOKEN_USER, TokenElevation, TokenUser,
@@ -21,11 +21,11 @@ use windows::Win32::System::ProcessStatus::{
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemInformation::IMAGE_FILE_MACHINE;
 use windows::Win32::System::Threading::{
-    GetPriorityClass, GetProcessHandleCount, IsWow64Process2, OpenProcess, OpenProcessToken,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetPriorityClass, GetProcessHandleCount, GetProcessIoCounters, GetProcessTimes, IO_COUNTERS,
+    IsWow64Process2, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible,
 };
 use windows::core::{BOOL, HSTRING, PWSTR};
 
@@ -65,8 +65,9 @@ fn snapshot() -> HashMap<u32, (u32, u32)> {
     found
 }
 
-/// The title of each process's first visible window that has one.
-fn titles() -> HashMap<u32, String> {
+/// The title of each process's first visible window that has one, and whether
+/// that window has stopped answering.
+fn titles() -> HashMap<u32, (String, bool)> {
     unsafe extern "system" fn found(window: HWND, list: LPARAM) -> BOOL {
         // SAFETY: the window was just listed; outputs are valid locals.
         unsafe {
@@ -77,15 +78,17 @@ fn titles() -> HashMap<u32, String> {
                 GetWindowThreadProcessId(window, Some(&mut pid));
                 if length > 0 {
                     // The pointer is the map passed to `EnumWindows` below.
-                    let list = &mut *(list.0 as *mut HashMap<u32, String>);
-                    list.entry(pid)
-                        .or_insert_with(|| String::from_utf16_lossy(&title[..length as usize]));
+                    let list = &mut *(list.0 as *mut HashMap<u32, (String, bool)>);
+                    let found = list.entry(pid).or_insert_with(|| {
+                        (String::from_utf16_lossy(&title[..length as usize]), false)
+                    });
+                    found.1 |= IsHungAppWindow(window).as_bool();
                 }
             }
         }
         true.into()
     }
-    let mut list: HashMap<u32, String> = HashMap::new();
+    let mut list: HashMap<u32, (String, bool)> = HashMap::new();
     // SAFETY: the callback only runs during this call.
     let _ = unsafe { EnumWindows(Some(found), LPARAM((&raw mut list) as isize)) };
     list
@@ -274,13 +277,15 @@ impl Reader {
         let mut result = HashMap::with_capacity(known.len());
         for p in known {
             let (parent, threads) = tree.get(&p.pid).copied().unwrap_or((0, 0));
+            let (title, hung) = titles.remove(&p.pid).unwrap_or_default();
             let mut info = Info {
                 pid: p.pid,
                 parent,
                 threads,
                 started: p.started,
                 cpu_time: p.cpu_time,
-                title: titles.remove(&p.pid).unwrap_or_default(),
+                title,
+                hung,
                 command: p.command,
                 ..Info::default()
             };
@@ -316,6 +321,21 @@ impl Reader {
                     .is_ok()
                     {
                         info.private = memory.PrivateUsage as u64;
+                        info.peak = memory.PeakWorkingSetSize as u64;
+                        info.page_faults = memory.PageFaultCount;
+                    }
+                    let mut io = IO_COUNTERS::default();
+                    if GetProcessIoCounters(handle.0, &mut io).is_ok() {
+                        info.read = io.ReadTransferCount;
+                        info.written = io.WriteTransferCount;
+                    }
+                    let mut times = [FILETIME::default(); 4];
+                    let [created, ended, kernel, user] = &mut times;
+                    if GetProcessTimes(handle.0, created, ended, kernel, user).is_ok() {
+                        let ticks = (u64::from(kernel.dwHighDateTime) << 32)
+                            | u64::from(kernel.dwLowDateTime);
+                        // Ticks are 100 nanoseconds.
+                        info.kernel_time = ticks / 10_000;
                     }
                 }
             }

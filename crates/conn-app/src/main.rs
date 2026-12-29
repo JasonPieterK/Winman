@@ -10,6 +10,8 @@ mod install;
 #[cfg(windows)]
 mod sys;
 #[cfg(windows)]
+mod taskmgr;
+#[cfg(windows)]
 mod tray;
 mod ui;
 mod updater;

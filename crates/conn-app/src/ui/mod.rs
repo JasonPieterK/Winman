@@ -4,6 +4,7 @@ mod check;
 mod controls;
 mod history;
 mod keep;
+mod mini;
 mod network;
 mod overview;
 mod perf;
@@ -314,6 +315,12 @@ pub struct Conn {
     pub sensor: Sensor,
     pub update: updater::State,
     pub installed: bool,
+    /// Whether Task Manager's shortcuts open Conn.
+    pub replaces_taskmgr: bool,
+    mini: Option<gpui::WindowHandle<mini::Mini>>,
+    alerts: conn_core::alerts::Watcher,
+    /// Where the window is now, to be remembered.
+    bounds_now: Option<String>,
     check: Option<check::Check>,
     check_report: Option<check::Report>,
     tween_from: Instant,
@@ -416,6 +423,13 @@ impl Conn {
             installed: !options.demo && crate::install::installed().is_some(),
             #[cfg(not(windows))]
             installed: false,
+            #[cfg(windows)]
+            replaces_taskmgr: !options.demo && crate::taskmgr::is_on(),
+            #[cfg(not(windows))]
+            replaces_taskmgr: false,
+            mini: None,
+            alerts: Default::default(),
+            bounds_now: None,
             sensor: Sensor::Off,
             update: updater::State::Idle,
             check: None,
@@ -443,6 +457,11 @@ impl Conn {
             }
         }
 
+        widgets::set_units(this.settings.decimal, this.settings.bits);
+        #[cfg(windows)]
+        if !this.demo && this.settings.hotkey {
+            crate::tray::hotkey(true);
+        }
         this.send(Command::Watch(this.page.watch()));
         if !this.demo && SOURCE.configured() && !this.settings.no_update_check {
             this.update = updater::State::Checking;
@@ -471,6 +490,12 @@ impl Conn {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.send(Command::Heartbeat);
+        if let Some(bounds) = self.bounds_now.take()
+            && bounds != self.settings.bounds
+        {
+            self.settings.bounds = bounds;
+            self.store_settings();
+        }
         if self.check.is_some() {
             self.run_check();
             cx.notify();
@@ -502,6 +527,11 @@ impl Conn {
                 #[cfg(windows)]
                 crate::sys::show_window();
             }
+            Event::Tray(Tray::Toggle) => {
+                #[cfg(windows)]
+                crate::sys::toggle_window();
+            }
+            Event::Tray(Tray::Monitor) => self.open_mini(cx),
             Event::Tray(Tray::AllOff) => self.all_off(),
             Event::Tray(Tray::Quit) => cx.quit(),
             Event::Sensor(sensor) => self.sensor = sensor,
@@ -628,6 +658,7 @@ impl Conn {
             .retain(|(at, _)| self.samples - at < HISTORY as u64);
         self.reading = reading;
         self.apps = apps;
+        self.watch_load();
         self.measure_check();
         if self.accepted {
             self.apply_saved();
@@ -639,6 +670,32 @@ impl Conn {
             self.selected = app.key.clone();
         }
         self.tween_from = Instant::now();
+    }
+
+    /// Keep the icon's words up to date and warn when the PC stays full.
+    fn watch_load(&mut self) {
+        let r = &self.reading;
+        let memory = r.ram as f32 / r.ram_total.max(1) as f32 * 100.0;
+        #[cfg(windows)]
+        if !self.demo {
+            crate::tray::status(&format!("Conn\nCPU {:.0}%  RAM {memory:.0}%", r.cpu));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let warning = self.alerts.add(r.cpu, memory, now);
+        if let Some(words) = warning.filter(|_| self.settings.alerts) {
+            self.note(words);
+            #[cfg(windows)]
+            if !self.demo {
+                crate::tray::notify(words);
+            }
+        }
+    }
+
+    pub fn open_mini(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        cx.defer(move |cx| mini::open(entity, cx));
     }
 
     pub fn app(&self, key: &str) -> Option<&PcApp> {
@@ -1879,6 +1936,29 @@ impl Render for Conn {
     }
 }
 
+/// Where the window was last time, if that is still on a screen.
+fn remembered(cx: &App) -> Option<Bounds<gpui::Pixels>> {
+    let settings = std::fs::read_to_string(saved::settings_file()).ok()?;
+    let parts: Vec<f32> = Settings::from_text(&settings)
+        .bounds
+        .split(',')
+        .filter_map(|p| p.parse().ok())
+        .collect();
+    let [x, y, width, height] = parts[..] else {
+        return None;
+    };
+    let bounds = Bounds {
+        origin: gpui::point(px(x), px(y)),
+        size: size(px(width.max(1100.)), px(height.max(620.))),
+    };
+    // The title bar must be reachable.
+    let grip = bounds.origin + gpui::point(bounds.size.width / 2., px(10.));
+    cx.displays()
+        .iter()
+        .any(|d| d.bounds().contains(&grip))
+        .then_some(bounds)
+}
+
 pub fn run(options: Options) {
     let app = gpui_platform::application().with_assets(Assets);
     app.run(move |cx: &mut App| {
@@ -1888,8 +1968,6 @@ pub fn run(options: Options) {
         {
             eprintln!("The built in font did not load: {e}");
         }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-
         let (events, mut inbox) = futures::channel::mpsc::unbounded();
         #[cfg(windows)]
         if options.shot.is_none() {
@@ -1909,7 +1987,7 @@ pub fn run(options: Options) {
             px(1440.).min(room.width * 0.96),
             px(900.).min(room.height * 0.92),
         );
-        let bounds = Bounds::centered(None, wanted, cx);
+        let bounds = remembered(cx).unwrap_or_else(|| Bounds::centered(None, wanted, cx));
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1924,7 +2002,25 @@ pub fn run(options: Options) {
                 let options = options.clone();
                 move |window, cx| {
                     let view = cx.new(|cx| Conn::new(&options, commands, cx));
-                    view.update(cx, |this, cx| window.focus(&this.focus, cx));
+                    view.update(cx, |this, cx| {
+                        window.focus(&this.focus, cx);
+                        cx.observe_window_bounds(window, |this, window, _| {
+                            if !window.is_maximized() && !this.demo {
+                                let b = window.bounds();
+                                this.bounds_now = Some(format!(
+                                    "{:.0},{:.0},{:.0},{:.0}",
+                                    f32::from(b.origin.x),
+                                    f32::from(b.origin.y),
+                                    f32::from(b.size.width),
+                                    f32::from(b.size.height)
+                                ));
+                            }
+                        })
+                        .detach();
+                        if options.show.as_deref() == Some("mini") {
+                            this.open_mini(cx);
+                        }
+                    });
                     view
                 }
             },
@@ -1938,6 +2034,16 @@ pub fn run(options: Options) {
                     return;
                 }
             };
+            // Closing the main window ends Conn; closing the monitor does not.
+            let main = window.window_id();
+            cx.update(|cx| {
+                cx.on_window_closed(move |cx, closed| {
+                    if closed == main {
+                        cx.quit();
+                    }
+                })
+                .detach();
+            });
             #[cfg(windows)]
             {
                 let ready = window.update(cx, |this, window, cx| {

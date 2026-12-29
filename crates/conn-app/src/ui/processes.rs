@@ -69,10 +69,16 @@ pub enum Col {
     Path,
     Command,
     Controls,
+    KernelTime,
+    Peak,
+    PageFaults,
+    ReadTotal,
+    WrittenTotal,
+    Status,
 }
 
 /// Every column after the name, in the order they are shown.
-const COLUMNS: [(Col, &str, f32); 23] = [
+const COLUMNS: [(Col, &str, f32); 29] = [
     (Col::Count, "Processes", 84.),
     (Col::Pid, "PID", 70.),
     (Col::User, "User", 110.),
@@ -95,6 +101,12 @@ const COLUMNS: [(Col, &str, f32); 23] = [
     (Col::Version, "Version", 120.),
     (Col::Path, "Path", 320.),
     (Col::Command, "Command line", 320.),
+    (Col::KernelTime, "Kernel time", 98.),
+    (Col::Peak, "Peak memory", 108.),
+    (Col::PageFaults, "Page faults", 100.),
+    (Col::ReadTotal, "Read total", 96.),
+    (Col::WrittenTotal, "Written total", 108.),
+    (Col::Status, "Status", 120.),
     (Col::Controls, "Controls", 170.),
 ];
 
@@ -192,6 +204,13 @@ fn value(row: &Row, column: Col) -> String {
         Col::Path => info.path.clone(),
         Col::Command => info.command.clone(),
         Col::Controls => String::new(),
+        Col::KernelTime => duration(info.kernel_time),
+        Col::Peak => gigabytes(info.peak),
+        Col::PageFaults => number(u64::from(info.page_faults)),
+        Col::ReadTotal => gigabytes(info.read),
+        Col::WrittenTotal => gigabytes(info.written),
+        Col::Status if info.hung => "Not responding".into(),
+        Col::Status => String::new(),
     }
 }
 
@@ -209,6 +228,12 @@ fn order(a: &Row, b: &Row, column: Col) -> Ordering {
         Col::Handles => b.info.handles.cmp(&a.info.handles),
         Col::Count => b.count.cmp(&a.count),
         Col::Started => b.info.started.cmp(&a.info.started),
+        Col::KernelTime => b.info.kernel_time.cmp(&a.info.kernel_time),
+        Col::Peak => b.info.peak.cmp(&a.info.peak),
+        Col::PageFaults => b.info.page_faults.cmp(&a.info.page_faults),
+        Col::ReadTotal => b.info.read.cmp(&a.info.read),
+        Col::WrittenTotal => b.info.written.cmp(&a.info.written),
+        Col::Status => b.info.hung.cmp(&a.info.hung),
         Col::Pid => a.pid.cmp(&b.pid),
         Col::Session => a.info.session.cmp(&b.info.session),
         Col::Name | Col::Controls => words(&a.name, &b.name),
@@ -303,6 +328,12 @@ impl Conn {
         sum.cpu_time = found.iter().map(|i| i.cpu_time).sum();
         sum.threads = found.iter().map(|i| i.threads).sum();
         sum.handles = found.iter().map(|i| i.handles).sum();
+        sum.kernel_time = found.iter().map(|i| i.kernel_time).sum();
+        sum.peak = found.iter().map(|i| i.peak).sum();
+        sum.page_faults = found.iter().map(|i| i.page_faults).sum();
+        sum.read = found.iter().map(|i| i.read).sum();
+        sum.written = found.iter().map(|i| i.written).sum();
+        sum.hung = found.iter().any(|i| i.hung);
         if let Some(exe) = &app.exe {
             sum.path = exe.display().to_string();
         }
@@ -583,7 +614,14 @@ impl Conn {
                     .pl(px(indent))
                     .child(div().w(px(24.)).flex_none().children(arrow))
                     .child(tile)
-                    .child(strong(row.name.clone(), 13., t.t1).min_w_0().truncate()),
+                    .child(strong(row.name.clone(), 13., t.t1).min_w_0().truncate())
+                    .when(row.info.hung, |el| el.child(icon("hourglass", 13., t.bad)))
+                    .when(row.pid.is_some_and(|p| self.suspended.contains(&p)), |el| {
+                        el.child(icon("pause", 13., t.acct))
+                    })
+                    .when(row.info.elevated == Some(true), |el| {
+                        el.child(icon("shield", 12., t.t3))
+                    }),
             )
             .children(cells)
             .into_any_element()
@@ -804,6 +842,27 @@ impl Conn {
                                 },
                             )),
                         )
+                        .child(small("open-all", "down", "Open all").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.expanded = this.apps.iter().map(|a| a.key.clone()).collect();
+                                this.closed.clear();
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            small("close-all", "chevron", "Close all").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.expanded.clear();
+                                    this.closed = this
+                                        .info
+                                        .values()
+                                        .map(|i| i.parent)
+                                        .filter(|p| this.info.contains_key(p))
+                                        .collect();
+                                    cx.notify();
+                                },
+                            )),
+                        )
                         .child(
                             small(
                                 "hide-windows",
@@ -869,7 +928,20 @@ impl Conn {
             }
             None => fact("Processes", app.procs.len().to_string()),
         }
+        let services: Vec<&str> = app
+            .procs
+            .iter()
+            .filter(|p| picked.pid.is_none_or(|pid| pid == p.pid))
+            .flat_map(|p| {
+                self.services
+                    .iter()
+                    .filter(move |s| s.pid == p.pid)
+                    .map(|s| s.display.as_str())
+            })
+            .collect();
+        fact("Services", services.join(", "));
         for column in [
+            Col::Status,
             Col::User,
             Col::Cpu,
             Col::CpuTime,
@@ -879,6 +951,11 @@ impl Conn {
             Col::Disk,
             Col::Threads,
             Col::Handles,
+            Col::Peak,
+            Col::KernelTime,
+            Col::PageFaults,
+            Col::ReadTotal,
+            Col::WrittenTotal,
             Col::Priority,
             Col::Arch,
             Col::Admin,
@@ -1238,8 +1315,7 @@ impl Conn {
 
     /// Write a file into the user's Documents folder and say where it went.
     pub(super) fn save_document(&mut self, name: &str, words: &str) {
-        let base = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-        let Some(folder) = base.map(|b| std::path::PathBuf::from(b).join("Documents")) else {
+        let Some(folder) = documents() else {
             self.notice = Some("No Documents folder to save to.".to_owned());
             return;
         };
@@ -1254,6 +1330,12 @@ impl Conn {
             Err(e) => format!("The file could not be saved: {e}"),
         });
     }
+}
+
+/// The user's Documents folder.
+pub(super) fn documents() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(std::path::PathBuf::from(base).join("Documents"))
 }
 
 /// Which strip is open under the toolbar.

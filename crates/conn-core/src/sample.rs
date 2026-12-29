@@ -53,6 +53,11 @@ pub struct Reading {
     pub cpu_temperature: Option<f32>,
 }
 
+/// The name and version of Windows, as it gives them.
+pub fn system_name() -> String {
+    System::long_os_version().unwrap_or_default()
+}
+
 pub struct Sampler {
     system: System,
     networks: Option<Networks>,

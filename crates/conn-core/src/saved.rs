@@ -123,6 +123,16 @@ pub struct Settings {
     pub columns: String,
     pub sort: String,
     pub hide_windows: bool,
+    /// Count sizes in thousands, not in 1024s.
+    pub decimal: bool,
+    /// Show network speed in bits.
+    pub bits: bool,
+    /// Warn when the processor or memory stays nearly full.
+    pub alerts: bool,
+    /// Ctrl+Alt+C shows or hides the window.
+    pub hotkey: bool,
+    /// Where the window was left: left, top, width, height.
+    pub bounds: String,
 }
 
 impl Settings {
@@ -130,7 +140,7 @@ impl Settings {
         format!(
             "light={}\nclose_to_tray={}\non_top={}\nstart_page={}\ncpu_sensor={}\n\
              no_update_check={}\nbeta={}\nskipped={}\nview={}\ncolumns={}\nsort={}\n\
-             hide_windows={}\n",
+             hide_windows={}\ndecimal={}\nbits={}\nalerts={}\nhotkey={}\nbounds={}\n",
             self.light,
             self.close_to_tray,
             self.on_top,
@@ -142,7 +152,12 @@ impl Settings {
             self.view,
             self.columns,
             self.sort,
-            self.hide_windows
+            self.hide_windows,
+            self.decimal,
+            self.bits,
+            self.alerts,
+            self.hotkey,
+            self.bounds
         )
     }
 
@@ -162,6 +177,11 @@ impl Settings {
                 "columns" => value.clone_into(&mut settings.columns),
                 "sort" => value.clone_into(&mut settings.sort),
                 "hide_windows" => settings.hide_windows = value == "true",
+                "decimal" => settings.decimal = value == "true",
+                "bits" => settings.bits = value == "true",
+                "alerts" => settings.alerts = value == "true",
+                "hotkey" => settings.hotkey = value == "true",
+                "bounds" => value.clone_into(&mut settings.bounds),
                 _ => {}
             }
         }
@@ -175,6 +195,24 @@ pub fn apps_file() -> PathBuf {
 
 pub fn settings_file() -> PathBuf {
     data_dir().join("settings.txt")
+}
+
+/// The settings and every app's saved values in one file, to keep or move.
+pub fn backup_to_text(settings: &Settings, apps: &BTreeMap<String, Saved>) -> String {
+    format!(
+        "[settings]\n{}[apps]\n{}",
+        settings.to_text(),
+        apps_to_text(apps)
+    )
+}
+
+/// `None` when the file is not one of Conn's backups.
+pub fn from_backup(text: &str, cores: usize) -> Option<(Settings, BTreeMap<String, Saved>)> {
+    let (settings, apps) = text.strip_prefix("[settings]")?.split_once("[apps]")?;
+    Some((
+        Settings::from_text(settings),
+        apps_from_text(apps.trim_start_matches(['\r', '\n']), cores),
+    ))
 }
 
 /// Write a whole file, or leave the old one as it was.
@@ -232,7 +270,34 @@ mod tests {
             columns: "CPU,PID".to_owned(),
             sort: "Memory reversed".to_owned(),
             hide_windows: true,
+            decimal: true,
+            bits: true,
+            alerts: true,
+            hotkey: true,
+            bounds: "1,2,3,4".to_owned(),
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn a_backup_reads_back() {
+        let settings = Settings {
+            light: true,
+            columns: "CPU,PID".to_owned(),
+            ..Settings::default()
+        };
+        let apps = BTreeMap::from([(
+            "chrome.exe".to_owned(),
+            Saved {
+                limits: crate::Limits {
+                    cpu: 40,
+                    ..crate::Limits::default()
+                },
+                at_start: true,
+            },
+        )]);
+        let text = backup_to_text(&settings, &apps);
+        assert_eq!(from_backup(&text, 8), Some((settings, apps)));
+        assert!(from_backup("hello", 8).is_none());
     }
 }

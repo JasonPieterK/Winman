@@ -1,5 +1,7 @@
 //! The pieces every page is made of.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use gpui::{
     AnyElement, App, Bounds, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
     Rgba, SharedString, Stateful, Styled, canvas, div, fill, point, prelude::*, px, size, svg,
@@ -124,23 +126,50 @@ pub fn spark(values: Vec<f32>, quiet: Rgba, accent: Rgba, bright: usize) -> impl
     .size_full()
 }
 
+/// How sizes are written, chosen in Settings.
+static DECIMAL: AtomicBool = AtomicBool::new(false);
+static BITS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_units(decimal: bool, bits: bool) {
+    DECIMAL.store(decimal, Ordering::Relaxed);
+    BITS.store(bits, Ordering::Relaxed);
+}
+
 pub fn gigabytes(bytes: u64) -> String {
-    let gb = bytes as f64 / (1u64 << 30) as f64;
+    let (giga, mega) = if DECIMAL.load(Ordering::Relaxed) {
+        (1e9, 1e6)
+    } else {
+        ((1u64 << 30) as f64, (1u64 << 20) as f64)
+    };
+    let gb = bytes as f64 / giga;
     if gb >= 1.0 {
         format!("{gb:.1} GB")
     } else {
-        format!("{:.0} MB", bytes as f64 / (1u64 << 20) as f64)
+        format!("{:.0} MB", bytes as f64 / mega)
     }
 }
 
 /// Bytes each second.
 pub fn rate(bytes: u64) -> (String, &'static str) {
-    let mb = bytes as f64 / 1_000_000.0;
-    if mb >= 10.0 {
-        (format!("{mb:.0}"), "MB/s")
-    } else if mb >= 0.1 {
-        (format!("{mb:.1}"), "MB/s")
+    scaled(bytes as f64, "MB/s", "KB/s")
+}
+
+/// A network speed, in bytes or bits as chosen.
+pub fn net_rate(bytes: u64) -> (String, &'static str) {
+    if BITS.load(Ordering::Relaxed) {
+        scaled(bytes as f64 * 8.0, "Mbit/s", "kbit/s")
     } else {
-        (format!("{:.0}", bytes as f64 / 1000.0), "KB/s")
+        rate(bytes)
+    }
+}
+
+fn scaled(per_second: f64, big: &'static str, small: &'static str) -> (String, &'static str) {
+    let mega = per_second / 1_000_000.0;
+    if mega >= 10.0 {
+        (format!("{mega:.0}"), big)
+    } else if mega >= 0.1 {
+        (format!("{mega:.1}"), big)
+    } else {
+        (format!("{:.0}", per_second / 1000.0), small)
     }
 }

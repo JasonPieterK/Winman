@@ -14,10 +14,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDYES, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OK, MB_YESNO,
-    MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_NOMOVE, SWP_NOSIZE,
-    SetForegroundWindow, SetWindowPos, ShowWindow,
+    EnumWindows, FindWindowW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDYES, IsIconic, IsWindowVisible,
+    MB_DEFBUTTON2, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNORMAL, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use windows::core::{BOOL, HSTRING, w};
 
@@ -156,6 +156,20 @@ fn bring_up(window: HWND) {
 pub fn show_window() {
     if let Some(window) = own_window() {
         bring_up(window);
+    }
+}
+
+/// Show the window, or hide it if it is already in front.
+pub fn toggle_window() {
+    if let Some(window) = own_window() {
+        // SAFETY: only reads about our own window.
+        let showing = unsafe { IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() };
+        // SAFETY: a plain read.
+        if showing && unsafe { GetForegroundWindow() } == window {
+            hide_window();
+        } else {
+            bring_up(window);
+        }
     }
 }
 

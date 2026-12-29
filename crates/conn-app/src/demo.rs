@@ -435,6 +435,12 @@ pub fn details(apps: &[App]) -> std::collections::HashMap<u32, Info> {
                     description: app.name.clone(),
                     company: "Sample company".to_owned(),
                     version: "1.0.0".to_owned(),
+                    kernel_time: u64::from(p.pid) * 21,
+                    peak: p.ram * 6 / 5,
+                    page_faults: p.pid * 310,
+                    read: u64::from(p.pid) * 1_700_000,
+                    written: u64::from(p.pid) * 400_000,
+                    hung: false,
                 },
             );
         }

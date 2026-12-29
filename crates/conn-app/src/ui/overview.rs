@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::theme::Theme;
-use super::widgets::{Look, button, card, icon, rate, spark, strong, text, tile};
+use super::widgets::{Look, button, card, icon, net_rate, rate, spark, strong, text, tile};
 use super::{Conn, HISTORY, Metric, Page};
 
 struct Head {
@@ -43,7 +43,7 @@ impl Conn {
                 (v, u.to_owned(), true)
             }
             Metric::Net => {
-                let (v, u) = rate(r.net);
+                let (v, u) = net_rate(r.net);
                 (v, u.to_owned(), true)
             }
         };

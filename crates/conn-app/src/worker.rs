@@ -95,6 +95,9 @@ pub enum Tool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tray {
     Open,
+    /// Show the window, or hide it if it shows.
+    Toggle,
+    Monitor,
     AllOff,
     Quit,
 }
@@ -187,9 +190,12 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                     Watch::Services => send(Event::Services(Ok(services.clone()))),
                     Watch::Startup => send(Event::Startup(startup.clone())),
                     Watch::Network => send(Event::Connections(connections.clone())),
-                    Watch::Processes => send(Event::Details(crate::demo::details(
-                        &crate::demo::sample(tick).1,
-                    ))),
+                    Watch::Processes => {
+                        send(Event::Services(Ok(services.clone())));
+                        send(Event::Details(crate::demo::details(
+                            &crate::demo::sample(tick).1,
+                        )))
+                    }
                     Watch::Machine | Watch::Nothing => true,
                 };
             }
@@ -449,6 +455,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 watch = w;
                 match watch {
                     Watch::Processes => {
+                        send(Event::Services(win::services::list()));
                         send(Event::Details(sampler.details(&apps)));
                     }
                     Watch::Machine => {

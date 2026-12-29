@@ -1,28 +1,38 @@
 //! The icon beside the clock, with Open, ALL OFF and Quit.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::channel::mpsc::UnboundedSender;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING, MSG,
-    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_LBUTTONUP,
-    WM_RBUTTONUP, WNDCLASSW,
+    FindWindowW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING,
+    MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::worker::{Event, Tray};
 
 const ICON_MESSAGE: u32 = WM_APP + 1;
+/// Take or give back the shortcut that shows the window.
+const HOTKEY_MESSAGE: u32 = WM_APP + 2;
+const HOTKEY: i32 = 1;
+static HOTKEY_WANTED: AtomicBool = AtomicBool::new(false);
 const OPEN: usize = 1;
 const ALL_OFF: usize = 2;
 const QUIT: usize = 3;
+const MONITOR: usize = 4;
 
 static EVENTS: OnceLock<UnboundedSender<Event>> = OnceLock::new();
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
@@ -69,6 +79,7 @@ fn menu(window: HWND) {
             return;
         };
         let _ = AppendMenuW(menu, MF_STRING, OPEN, w!("Open Conn"));
+        let _ = AppendMenuW(menu, MF_STRING, MONITOR, w!("Small monitor"));
         let _ = AppendMenuW(menu, MF_STRING, ALL_OFF, w!("ALL OFF"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Quit Conn"));
@@ -90,6 +101,7 @@ fn menu(window: HWND) {
             OPEN => send(Tray::Open),
             ALL_OFF => send(Tray::AllOff),
             QUIT => send(Tray::Quit),
+            MONITOR => send(Tray::Monitor),
             _ => {}
         }
     }
@@ -109,12 +121,88 @@ unsafe extern "system" fn handle(
         }
         return LRESULT(0);
     }
+    if message == WM_HOTKEY {
+        send(Tray::Toggle);
+        return LRESULT(0);
+    }
+    if message == HOTKEY_MESSAGE {
+        apply_hotkey(window);
+        return LRESULT(0);
+    }
     // Explorer restarted, so the icon has to be put back.
     if TASKBAR_CREATED.get() == Some(&message) {
         add(window);
     }
     // SAFETY: the arguments are passed on as they came.
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// Ctrl+Alt+C. Runs on the icon's own thread, which gets the presses.
+fn apply_hotkey(window: HWND) {
+    // SAFETY: registers and removes a shortcut of our own window.
+    unsafe {
+        let _ = UnregisterHotKey(Some(window), HOTKEY);
+        if HOTKEY_WANTED.load(Ordering::Relaxed)
+            && RegisterHotKey(
+                Some(window),
+                HOTKEY,
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                u32::from(b'C'),
+            )
+            .is_err()
+        {
+            balloon(window, "Another program already uses Ctrl+Alt+C.");
+        }
+    }
+}
+
+fn own() -> Option<HWND> {
+    // SAFETY: finds our own hidden window.
+    unsafe { FindWindowW(w!("ConnTray"), w!("Conn tray")) }.ok()
+}
+
+fn fill(to: &mut [u16], from: &str) {
+    let room = to.len() - 1;
+    to.fill(0);
+    for (to, from) in to[..room].iter_mut().zip(from.encode_utf16()) {
+        *to = from;
+    }
+}
+
+fn balloon(window: HWND, words: &str) {
+    let mut data = data(window);
+    data.uFlags = NIF_INFO;
+    fill(&mut data.szInfoTitle, "Conn");
+    fill(&mut data.szInfo, words);
+    // SAFETY: the data is complete and describes our own icon.
+    let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
+/// Show a Windows notice from the icon.
+pub fn notify(words: &str) {
+    if let Some(window) = own() {
+        balloon(window, words);
+    }
+}
+
+/// What the icon says when the pointer is over it.
+pub fn status(words: &str) {
+    if let Some(window) = own() {
+        let mut data = data(window);
+        data.uFlags = NIF_TIP;
+        fill(&mut data.szTip, words);
+        // SAFETY: as above.
+        let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+    }
+}
+
+/// Turn the Ctrl+Alt+C shortcut on or off.
+pub fn hotkey(on: bool) {
+    HOTKEY_WANTED.store(on, Ordering::Relaxed);
+    if let Some(window) = own() {
+        // SAFETY: a message of our own to our own window.
+        let _ = unsafe { PostMessageW(Some(window), HOTKEY_MESSAGE, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 /// Show the icon until the program ends.
@@ -153,6 +241,7 @@ pub fn start(events: UnboundedSender<Event>) {
                 return;
             };
             add(window);
+            apply_hotkey(window);
             let mut message = MSG::default();
             while GetMessageW(&mut message, None, 0, 0).as_bool() {
                 DispatchMessageW(&message);
@@ -165,9 +254,7 @@ pub fn start(events: UnboundedSender<Event>) {
 pub fn remove() {
     // SAFETY: finds our own hidden window and removes its icon.
     unsafe {
-        if let Ok(window) =
-            windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("ConnTray"), w!("Conn tray"))
-        {
+        if let Some(window) = own() {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data(window));
         }
     }

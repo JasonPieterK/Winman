@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::theme::Theme;
-use super::widgets::{Look, button, card, gigabytes, icon, rate, spark, strong, text};
+use super::widgets::{Look, button, card, gigabytes, icon, net_rate, rate, spark, strong, text};
 use super::{Conn, Metric};
 
 /// Name and seconds.
@@ -39,7 +39,12 @@ fn shown(metric: Metric, v: f64) -> String {
         Metric::Cpu | Metric::Gpu => format!("{v:.0}%"),
         Metric::Ram | Metric::Vram => gigabytes(v as u64),
         Metric::Disk | Metric::Net => {
-            let (n, unit) = rate(v as u64);
+            let how = if metric == Metric::Net {
+                net_rate
+            } else {
+                rate
+            };
+            let (n, unit) = how(v as u64);
             format!("{n} {unit}")
         }
     }

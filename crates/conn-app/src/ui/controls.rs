@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::theme::{self, Theme};
-use super::widgets::{Look, button, card, gigabytes, icon, rate, spark, strong, text};
+use super::widgets::{Look, button, card, gigabytes, icon, net_rate, spark, strong, text};
 use super::{Conn, Dialog, Lever, OTHERS};
 
 const TRACK: f32 = 120.0;
@@ -81,7 +81,7 @@ impl Conn {
             Lever::RamTotal => l.ram_total.map_or_else(none, gigabytes),
             Lever::Frames => l.fps.map_or_else(none, |f| format!("{f} fps")),
             Lever::Upload => l.upload.map_or_else(none, |u| {
-                let (v, unit) = rate(u);
+                let (v, unit) = net_rate(u);
                 format!("{v} {unit}")
             }),
         }

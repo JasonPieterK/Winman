@@ -30,6 +30,14 @@ pub struct Info {
     pub description: String,
     pub company: String,
     pub version: String,
+    pub kernel_time: u64,
+    pub peak: u64,
+    pub page_faults: u32,
+    /// Bytes since it started.
+    pub read: u64,
+    pub written: u64,
+    /// Its window has stopped answering.
+    pub hung: bool,
 }
 
 /// The words a search can be matched against.

@@ -130,6 +130,59 @@ impl Conn {
             cx,
         );
 
+        let sizes = self.segments(
+            "set-sizes",
+            &["1024", "1000"],
+            usize::from(self.settings.decimal),
+            70.,
+            true,
+            |this, i| {
+                this.settings.decimal = i == 1;
+                this.apply_units();
+            },
+            cx,
+        );
+        let speeds = self.segments(
+            "set-bits",
+            &["Bytes", "Bits"],
+            usize::from(self.settings.bits),
+            70.,
+            true,
+            |this, i| {
+                this.settings.bits = i == 1;
+                this.apply_units();
+            },
+            cx,
+        );
+        let alerts = self.on_off(
+            "set-alerts",
+            self.settings.alerts,
+            |this, on| {
+                this.settings.alerts = on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let hotkey = self.on_off(
+            "set-hotkey",
+            self.settings.hotkey,
+            |this, on| {
+                this.settings.hotkey = on;
+                #[cfg(windows)]
+                if !this.demo {
+                    crate::tray::hotkey(on);
+                }
+                this.store_settings();
+            },
+            cx,
+        );
+        let monitor = button(&t, "set-mini", "window", "Open", Look::Quiet)
+            .h(px(36.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_mini(cx);
+            }))
+            .into_any_element();
+
         let window = card(&t)
             .p(px(18.))
             .child(heading("Window"))
@@ -148,6 +201,30 @@ impl Conn {
                 sign_in,
             ))
             .child(self.setting("overview", "Open on", "The first page shown.", first));
+
+        let readings = card(&t)
+            .p(px(18.))
+            .child(heading("Monitoring"))
+            .child(self.setting(
+                "window",
+                "Small monitor",
+                "A little window that stays on top.",
+                monitor,
+            ))
+            .child(self.setting(
+                "alert",
+                "Warn when nearly full",
+                "A Windows notice after 30 seconds over 90% CPU or memory.",
+                alerts,
+            ))
+            .child(self.setting(
+                "bolt",
+                "Ctrl+Alt+C shows Conn",
+                "From anywhere. Press again to hide it.",
+                hotkey,
+            ))
+            .child(self.setting("disk", "Sizes", "1 GB as 1024 MB or 1000 MB.", sizes))
+            .child(self.setting("net", "Network speed", "In bytes or bits.", speeds));
 
         let plans = self.plans.iter().enumerate().map(|(i, plan)| {
             let on = self.active_plan == Some(plan.id);
@@ -355,6 +432,58 @@ impl Conn {
             .child(line("Check when Conn starts", automatic))
             .child(line("Include test versions", beta));
 
+        let taskmgr = self.taskmgr_card(cx);
+        let backup = card(&t)
+            .p(px(18.))
+            .gap(px(10.))
+            .child(heading("Your settings"))
+            .child(text(
+                "Settings and saved values, as conn-settings.txt in Documents.",
+                12.5,
+                t.t2,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(small("backup", "upload", "Export").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.export_settings();
+                            cx.notify();
+                        },
+                    )))
+                    .child(small("restore", "download", "Import").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.import_settings();
+                            cx.notify();
+                        },
+                    ))),
+            );
+        let about = card(&t)
+            .p(px(18.))
+            .gap(px(10.))
+            .child(heading("About"))
+            .child(text(
+                format!(
+                    "Conn {}, MIT licence. No usage tracking and no crash reports.",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                12.5,
+                t.t2,
+            ))
+            .child(div().flex().child(
+                small("diagnostics", "save", "Copy a diagnostic summary").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.diagnostics()));
+                        this.notice = Some(
+                            "Copied. It names no files, apps or people, so it is safe to share."
+                                .to_owned(),
+                        );
+                        cx.notify();
+                    },
+                )),
+            ));
+
         div()
             .id("settings")
             .flex()
@@ -370,6 +499,7 @@ impl Conn {
                     .min_w_0()
                     .gap(px(12.))
                     .child(window)
+                    .child(readings)
                     .child(updates),
             )
             .child(
@@ -381,9 +511,136 @@ impl Conn {
                     .gap(px(12.))
                     .child(sensor)
                     .child(power)
-                    .child(install),
+                    .child(install)
+                    .child(taskmgr)
+                    .child(backup)
+                    .child(about),
             )
             .into_any_element()
+    }
+
+    fn apply_units(&mut self) {
+        super::widgets::set_units(self.settings.decimal, self.settings.bits);
+        self.store_settings();
+    }
+
+    fn taskmgr_card(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let on = self.replaces_taskmgr;
+        let switch = self.on_off("set-taskmgr", on, |this, on| this.set_taskmgr(on), cx);
+        card(&t)
+            .p(px(18.))
+            .gap(px(10.))
+            .child(strong("Task Manager", 16., t.t1))
+            .child(text(
+                "Ctrl+Shift+Esc and Task Manager's menu entries open Conn. Needs administrator, and \
+                 puts a copy of Conn in Program Files. Some antivirus programs warn about this.",
+                12.5,
+                t.t2,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        button(&t, "windows-one", "window", "Open Windows' one", Look::Quiet)
+                            .h(px(36.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_windows_taskmgr();
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(switch),
+            )
+    }
+
+    fn set_taskmgr(&mut self, on: bool) {
+        if self.demo {
+            self.replaces_taskmgr = on;
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let done = if on {
+                crate::taskmgr::replace()
+            } else {
+                crate::taskmgr::restore()
+            };
+            match done {
+                Ok(()) => self.replaces_taskmgr = on,
+                Err(e) => self.notice = Some(e),
+            }
+        }
+    }
+
+    fn open_windows_taskmgr(&mut self) {
+        #[cfg(windows)]
+        if !self.demo {
+            if let Err(e) = crate::taskmgr::open_windows_one() {
+                self.notice = Some(format!("Task Manager: {e}"));
+            }
+            return;
+        }
+        self.notice = Some("Would open the Windows Task Manager.".to_owned());
+    }
+
+    fn export_settings(&mut self) {
+        let words = saved::backup_to_text(&self.settings, &self.saved);
+        self.save_document("conn-settings.txt", &words);
+    }
+
+    fn import_settings(&mut self) {
+        let Some(file) = super::processes::documents().map(|d| d.join("conn-settings.txt")) else {
+            self.notice = Some("No Documents folder to read from.".to_owned());
+            return;
+        };
+        if self.demo {
+            self.notice = Some(format!("Would read {}", file.display()));
+            return;
+        }
+        let found = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| saved::from_backup(&text, self.cores));
+        let Some((settings, apps)) = found else {
+            self.notice = Some(format!("No Conn settings file at {}", file.display()));
+            return;
+        };
+        if settings.light != self.theme.light {
+            self.switch_theme();
+        }
+        self.settings = settings;
+        self.saved = apps;
+        // Imported values wait for the next start, or for Use.
+        self.applied = self.saved.keys().cloned().collect();
+        self.apply_units();
+        #[cfg(windows)]
+        {
+            crate::tray::hotkey(self.settings.hotkey);
+            crate::sys::set_on_top(self.settings.on_top);
+        }
+        if saved::write(&saved::apps_file(), &saved::apps_to_text(&self.saved)).is_err() {
+            self.notice = Some("The saved values could not be written.".to_owned());
+            return;
+        }
+        self.notice = Some("Settings and saved values imported.".to_owned());
+    }
+
+    /// Facts for a bug report. No file, app, user or network names.
+    fn diagnostics(&self) -> String {
+        format!(
+            "Conn {}\nSystem: {}\nThreads: {}\nMemory: {}\nGraphics: {}\nAdministrator: {}\n\
+             Installed: {}\nProcessor temperature: {}\nSample mode: {}",
+            env!("CARGO_PKG_VERSION"),
+            conn_core::system_name(),
+            self.cores,
+            super::widgets::gigabytes(self.reading.ram_total),
+            self.gpu_name.as_deref().unwrap_or("none named"),
+            self.elevated,
+            self.installed,
+            self.sensor.words(),
+            self.demo
+        )
     }
 
     /// Open a web page in the user's browser.
