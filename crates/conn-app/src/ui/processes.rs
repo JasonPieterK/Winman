@@ -1209,17 +1209,20 @@ impl Conn {
                                 })),
                         ),
                 )
-                .child(actions)
-                .children(priority)
                 .child(
+                    // Everything under the name scrolls, so a short window
+                    // still reaches every fact.
                     div()
                         .id("facts")
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_h_0()
+                        .gap(px(10.))
                         .overflow_y_scroll()
-                        .children(lines),
+                        .child(actions.flex_none())
+                        .children(priority.map(|p| p.flex_none()))
+                        .child(div().flex().flex_col().flex_none().children(lines)),
                 )
                 .into_any_element(),
         )
