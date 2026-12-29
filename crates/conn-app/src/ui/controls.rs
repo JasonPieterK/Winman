@@ -338,7 +338,13 @@ impl Conn {
             .into_any_element()
     }
 
-    fn switches(&self, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn switches(
+        &self,
+        key: &str,
+        enabled: bool,
+        room: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = self.theme;
         let l = self.limits(key);
         let label = |glyph: &'static str, words: &'static str| {
@@ -420,7 +426,8 @@ impl Conn {
                     "priority",
                     priorities,
                     l.priority,
-                    104.,
+                    // Six choices have to fit beside the graphs.
+                    if room < px(1440.) { 90. } else { 104. },
                     enabled,
                     set(|l, i| l.priority = i),
                     cx,
@@ -822,7 +829,7 @@ impl Conn {
                     .px(px(8.))
                     .children(levers),
             )
-            .child(self.switches(&key, enabled, cx));
+            .child(self.switches(&key, enabled, width, cx));
 
         div()
             .flex()
