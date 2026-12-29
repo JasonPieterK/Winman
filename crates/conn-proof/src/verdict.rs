@@ -56,9 +56,10 @@ pub struct Left {
 /// put it away on disk.
 const SLOW_MILLIS: u128 = 200;
 
-/// Did the pressure reach this program at all?
+/// Did the pressure push this program below the 128 MB floor, or to disk?
+/// A lighter trim proves nothing: the pages are still in RAM.
 fn hurt(left: Left) -> bool {
-    left.megabytes < 192 || left.millis >= SLOW_MILLIS
+    left.megabytes < 115 || left.millis >= SLOW_MILLIS
 }
 
 /// Is `worse` clearly worse off than `better`?
@@ -132,12 +133,16 @@ mod tests {
         assert_eq!(kept_loaded(left(128, 40), left(20, 900)), Outcome::Pass);
         assert_eq!(kept_loaded(left(10, 900), left(20, 900)), Outcome::Dropped);
         assert_eq!(kept_loaded(left(256, 5), left(250, 6)), Outcome::Unclear);
-        assert_eq!(kept_loaded(left(131, 30), left(131, 30)), Outcome::Dropped);
+        assert_eq!(kept_loaded(left(131, 30), left(131, 30)), Outcome::Unclear);
         assert_eq!(gave_up_first(left(10, 900), left(200, 20)), Outcome::Pass);
         assert_eq!(gave_up_first(left(131, 900), left(131, 100)), Outcome::Pass);
         assert_eq!(
             gave_up_first(left(100, 50), left(110, 50)),
             Outcome::Dropped
+        );
+        assert_eq!(
+            gave_up_first(left(131, 50), left(131, 53)),
+            Outcome::Unclear
         );
         assert_eq!(gave_up_first(left(256, 5), left(256, 5)), Outcome::Unclear);
     }
