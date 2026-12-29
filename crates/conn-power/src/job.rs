@@ -146,7 +146,7 @@ impl Job {
         if bytes_per_second.is_none()
             && !self.is_set(
                 JobObjectNetRateControlInformation,
-                |i: &JOBOBJECT_NET_RATE_CONTROL_INFORMATION| i.ControlFlags.0,
+                |i: &JOBOBJECT_NET_RATE_CONTROL_INFORMATION| i.ControlFlags.0 as u32,
             )
         {
             return Ok(());
