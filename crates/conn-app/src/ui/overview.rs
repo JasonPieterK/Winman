@@ -454,15 +454,33 @@ impl Conn {
             })
             .collect();
 
+        let shows = |band: &str| !self.settings.overview_off.split(',').any(|b| b == band);
+        let (show_cards, show_chart, show_apps) = (shows("cards"), shows("chart"), shows("apps"));
+        // One tip a day, under everything.
+        const TIPS: [&str; 5] = [
+            "Tip: Ctrl+Alt+0 puts every control back, even if Conn stops answering.",
+            "Tip: hold Ctrl on Processes to keep the list still while you click.",
+            "Tip: Ctrl+1 to Ctrl+9 open the pages in the menu's order.",
+            "Tip: scroll over a History graph to zoom, and drag it to move.",
+            "Tip: test a limit on one app first, then keep it.",
+        ];
+        let day = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() / 86_400);
+        let tip = TIPS[day as usize % TIPS.len()];
         div()
             .flex_rtl()
             .flex_col()
             .size_full()
             .gap(px(14.))
-            .child(div().flex_rtl().flex_none().gap(px(14.)).children(cards))
+            .when(show_cards, |el| {
+                el.child(div().flex_rtl().flex_none().gap(px(14.)).children(cards))
+            })
+            .when(!show_chart, |el| el.justify_start())
             .child(
                 div()
                     .flex_rtl()
+                    .when(!show_chart, |el| el.hidden())
                     .flex_1()
                     .min_h_0()
                     .gap(px(14.))
@@ -478,7 +496,11 @@ impl Conn {
                             .when(room >= px(820.), |el| el.child(guard)),
                     ),
             )
-            .child(card(&t).flex_none().px(px(18.)).py(px(8.)).children(rows))
+            .when(show_apps, |el| {
+                el.child(card(&t).flex_none().px(px(18.)).py(px(8.)).children(rows))
+            })
+            // Only where there is height to spare.
+            .when(room >= px(940.), |el| el.child(text(tip, 12., t.t3)))
             .into_any_element()
     }
 }

@@ -739,9 +739,43 @@ impl Conn {
                 cx,
             )
         });
+        let bands = div()
+            .flex_rtl()
+            .gap(px(6.))
+            .children(
+                [
+                    ("cards", "Readings"),
+                    ("chart", "Graph and power"),
+                    ("apps", "Busiest apps"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (band, name))| {
+                    let on = !self.settings.overview_off.split(',').any(|b| b == band);
+                    div()
+                        .id(("band", i))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .flex_rtl()
+                        .items_center()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(if on { t.acc } else { t.line })
+                        .cursor_pointer()
+                        .child(text(name, 12., if on { t.t1 } else { t.t3 }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings.overview_off =
+                                super::processes::toggled(&this.settings.overview_off, band, on);
+                            this.store_settings();
+                            cx.notify();
+                        }))
+                }),
+            )
+            .into_any_element();
         let window = card(&t)
             .p(px(18.))
             .child(heading("Window"))
+            .child(self.setting("overview", "Overview shows", "Its parts.", bands))
             .child(self.setting("sun", "Colours", "Dark or light.", theme))
             .child(self.setting(
                 "down",
@@ -1503,7 +1537,20 @@ impl Conn {
     pub(super) fn show_path(&mut self, path: &std::path::Path) {
         #[cfg(windows)]
         if !self.demo {
-            crate::sys::show_in_explorer(path);
+            let manager = std::path::Path::new(&self.settings.file_manager);
+            if manager.is_file() {
+                // It gets the folder itself, or the one that holds the file.
+                let folder = if path.is_dir() {
+                    path
+                } else {
+                    path.parent().unwrap_or(path)
+                };
+                if let Err(e) = std::process::Command::new(manager).arg(folder).spawn() {
+                    self.notice = Some(format!("The file manager did not start: {e}"));
+                }
+            } else {
+                crate::sys::show_in_explorer(path);
+            }
             return;
         }
         self.notice = Some(format!("Would open {}", path.display()));

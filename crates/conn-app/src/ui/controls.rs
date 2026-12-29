@@ -426,6 +426,56 @@ impl Conn {
             })
             .collect();
 
+        // Whole groups at a press.
+        let threads = cores;
+        let slow: u64 = self
+            .machine
+            .efficient
+            .iter()
+            .take(threads)
+            .enumerate()
+            .filter(|(_, e)| **e)
+            .fold(0, |mask, (i, _)| mask | (1 << i));
+        let mut wanted: Vec<(&'static str, u64)> = vec![("All", all)];
+        if cores > 1 {
+            wanted.push(("First half", all >> (cores - cores / 2)));
+            wanted.push(("Last half", all & !(all >> (cores / 2))));
+        }
+        if self.machine.cores * 2 == threads {
+            wanted.push(("One per core", all & 0x5555_5555_5555_5555));
+        }
+        if slow != 0 && slow != all {
+            wanted.push(("Performance cores", all & !slow));
+            wanted.push(("Efficiency cores", slow));
+        }
+        let groups: Vec<_> = wanted
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, set_to))| {
+                let key = key.to_owned();
+                let on = mask == set_to;
+                div()
+                    .id(("core-group", i))
+                    .flex_rtl()
+                    .items_center()
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded(px(13.))
+                    .border_1()
+                    .border_color(if on { t.acc } else { t.line })
+                    .child(text(name, 12., if on { t.t1 } else { t.t3 }))
+                    .when(enabled, |el| {
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut next = this.limits(&key);
+                                next.cores = if set_to == all { 0 } else { set_to };
+                                this.propose(&key, next);
+                                cx.notify();
+                            }))
+                    })
+            })
+            .collect();
+
         // A protected game can be measured too: only the others are changed.
         let checkable = key != OTHERS && self.reading.gpu.is_some() && self.app(key).is_some();
         let owned_key = key.to_owned();
@@ -579,7 +629,15 @@ impl Conn {
                             .min_w_0()
                             .gap(px(5.))
                             .when(!enabled, |el| el.opacity(0.4))
-                            .children(chips),
+                            .children(chips)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex_rtl()
+                                    .flex_wrap()
+                                    .gap(px(6.))
+                                    .children(groups),
+                            ),
                     ),
             )
             .child(text(

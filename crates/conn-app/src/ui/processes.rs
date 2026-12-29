@@ -540,6 +540,18 @@ impl Conn {
         } else {
             info.description.clone()
         };
+        // Many services share one host program, so say which ones.
+        let hosted: Vec<&str> = self
+            .services
+            .iter()
+            .filter(|s| s.pid == proc.pid && app.key.to_lowercase().contains("svchost"))
+            .map(|s| s.display.as_str())
+            .collect();
+        let name = if hosted.is_empty() {
+            name
+        } else {
+            format!("{name}: {}", hosted.join(", "))
+        };
         // A browser is many processes, each with its own job.
         let name = match conn_core::marks::role(&info.command) {
             Some(role) => format!("{name} ({role})"),
@@ -1279,6 +1291,53 @@ impl Conn {
                     },
                 )),
             )
+    }
+
+    /// Ways to narrow what was typed.
+    fn suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let typed = self.filter.trim();
+        if typed.is_empty() || typed.contains([':', '|', '\\', ' ']) {
+            return None;
+        }
+        let number = typed.parse::<u32>().is_ok();
+        let fields = [
+            ("name:", true),
+            ("user:", true),
+            ("cmd:", true),
+            ("path:", true),
+            ("pid:", number),
+        ];
+        let chips = fields
+            .into_iter()
+            .filter(|(_, fits)| *fits)
+            .enumerate()
+            .map(|(i, (field, _))| {
+                let full = format!("{field}{typed}");
+                div()
+                    .id(("suggest", i))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .flex_rtl()
+                    .items_center()
+                    .rounded(px(13.))
+                    .border_1()
+                    .border_color(t.line)
+                    .cursor_pointer()
+                    .child(text(full.clone(), 12., t.t2))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter.clone_from(&full);
+                        cx.notify();
+                    }))
+            });
+        Some(
+            div()
+                .flex_rtl()
+                .flex_none()
+                .gap(px(6.))
+                .children(chips)
+                .into_any_element(),
+        )
     }
 
     fn panel_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2152,6 +2211,7 @@ impl Conn {
                 }
             }))
             .child(self.toolbar(cx))
+            .children(self.suggestions(cx))
             .children(self.panel_row(cx))
             .child(
                 div()

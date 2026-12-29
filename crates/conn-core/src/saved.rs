@@ -236,6 +236,8 @@ pub struct Settings {
     pub esc_hides: bool,
     /// Plain window colours, no see through layers.
     pub solid: bool,
+    /// The parts of Overview that are switched off.
+    pub overview_off: String,
     /// Windows' Mica material behind the window.
     pub mica: bool,
     /// The words' font. Empty is Figtree.
@@ -313,6 +315,7 @@ impl Settings {
             ("nav_top", &self.nav_top),
             ("esc_hides", &self.esc_hides),
             ("solid", &self.solid),
+            ("overview_off", &self.overview_off),
             ("mica", &self.mica),
             ("font", &self.font),
         ];
@@ -394,6 +397,7 @@ impl Settings {
                 "nav_top" => settings.nav_top = value == "true",
                 "esc_hides" => settings.esc_hides = value == "true",
                 "solid" => settings.solid = value == "true",
+                "overview_off" => value.clone_into(&mut settings.overview_off),
                 "mica" => settings.mica = value == "true",
                 "font" => value.clone_into(&mut settings.font),
                 _ => {}
@@ -539,6 +543,7 @@ mod tests {
             last_page: "History".to_owned(),
             nav_top: true,
             esc_hides: true,
+            overview_off: "chart".to_owned(),
             solid: true,
             mica: true,
             font: "Segoe UI".to_owned(),

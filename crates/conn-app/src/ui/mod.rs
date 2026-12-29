@@ -1572,6 +1572,10 @@ impl Conn {
             }
             return;
         }
+        if keys.control && key == "z" && self.dialog.is_none() {
+            self.undo_last();
+            return;
+        }
         if keys.control && key == "f" && self.dialog.is_none() {
             if !matches!(
                 self.page,
@@ -1861,6 +1865,22 @@ impl Conn {
                         }))
                         .child(icon("alert", 14., t.bad))
                         .child(strong("Hang guard off", 12., t.t1)),
+                )
+            })
+            .when(!self.demo && self.elevated, |el| {
+                el.child(
+                    div()
+                        .flex_rtl()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(30.))
+                        .px(px(12.))
+                        .rounded(px(15.))
+                        .border_1()
+                        .border_color(t.line)
+                        .child(icon("shield", 13., t.ok))
+                        .child(text("Administrator", 12., t.t2)),
                 )
             })
             .when(!self.demo && !self.elevated, |el| {
