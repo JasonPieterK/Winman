@@ -160,8 +160,8 @@ pub fn machine(tick: u64) -> Machine {
                 active: Some((14.0 * wave(1.0)).round()),
                 response: Some(0.4 * wave(2.0)),
                 health: Some(Health {
-                    used: 4,
-                    spare: 100,
+                    used: Some(4),
+                    spare: Some(100),
                     written_bytes: 21_000 * GB,
                     read_bytes: 34_000 * GB,
                     power_on_hours: 6200,

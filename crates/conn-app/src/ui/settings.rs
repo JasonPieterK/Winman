@@ -255,6 +255,33 @@ impl Conn {
                 cx.notify();
             }))
         });
+        let steps = self.card_power.map(|card_power| {
+            card_power
+                .steps()
+                .into_iter()
+                .map(|(percent, mw)| {
+                    let on = card_power.now == mw;
+                    let label = if percent == 100 {
+                        format!("Default, {} W", mw / 1000)
+                    } else {
+                        format!("{percent}%, {} W", mw / 1000)
+                    };
+                    button(
+                        &t,
+                        ("card-power", percent as usize),
+                        if on { "check" } else { "bolt" },
+                        label,
+                        if on { Look::Main } else { Look::Quiet },
+                    )
+                    .h(px(36.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(Command::GpuPower((percent < 100).then_some(mw)));
+                        this.note("Changed the graphics power limit");
+                        cx.notify();
+                    }))
+                })
+                .collect::<Vec<_>>()
+        });
         let power = card(&t)
             .p(px(18.))
             .gap(px(10.))
@@ -264,7 +291,16 @@ impl Conn {
                 "Windows' own plans. ALL OFF or quitting Conn puts your old one back.",
                 12.,
                 t.t3,
-            ));
+            ))
+            .when_some(steps, |el, steps| {
+                el.child(heading("Graphics card power"))
+                    .child(div().flex().flex_wrap().gap(px(8.)).children(steps))
+                    .child(text(
+                        "Caps the watts of an NVIDIA card, never above its default. Needs administrator.",
+                        12.,
+                        t.t3,
+                    ))
+            });
 
         let small = |id: &'static str, glyph: &str, label: &'static str| {
             button(&t, id, glyph, label, Look::Quiet).h(px(36.))

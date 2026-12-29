@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use conn_core::history::{self, Record};
-use conn_core::power::Plan;
+use conn_core::power::{CardPower, Plan};
 use conn_core::procs::{Info, WindowAction};
 use conn_core::pulse::{Pulse, Pulser};
 use conn_core::services::{Action, Service};
@@ -45,6 +45,8 @@ pub enum Command {
         name: String,
     },
     PowerPlan(u128),
+    /// Lower the graphics power limit, or put it back.
+    GpuPower(Option<u32>),
     CpuSensor(bool),
     Tool(Tool),
     CheckUpdate {
@@ -141,6 +143,8 @@ pub enum Event {
     Gpu(Option<String>),
     /// The power plans and the one that is on.
     Plans(Vec<Plan>, Option<u128>),
+    /// The graphics card's power limit, if it can be set.
+    CardPower(Option<CardPower>),
     /// Something chosen from the icon beside the clock.
     Tray(Tray),
     Sensor(Sensor),
@@ -217,6 +221,12 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
     }
     send(Event::History(crate::demo::history(now())));
     send(Event::Plans(crate::demo::plans(), Some(1)));
+    let mut card = CardPower {
+        min: 125_000,
+        default: 250_000,
+        now: 250_000,
+    };
+    send(Event::CardPower(Some(card)));
     let mut services = crate::demo::services();
     let mut startup = crate::demo::startup();
     let mut connections = crate::demo::connections();
@@ -262,6 +272,10 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             }
             Ok(Some(Command::PowerPlan(id))) => {
                 send(Event::Plans(crate::demo::plans(), Some(id)));
+            }
+            Ok(Some(Command::GpuPower(wanted))) => {
+                card.now = wanted.unwrap_or(card.default);
+                send(Event::CardPower(Some(card)));
             }
             Ok(Some(Command::AllOff)) => {
                 suspended.clear();
@@ -456,6 +470,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     // The plan that was on before Conn switched, to go back to.
     let mut plan_before = None;
     send(Event::Plans(win::power::list(), win::power::active()));
+    send(Event::CardPower(engine::Engine::gpu_power()));
     let mut engine = engine::Engine::new(journal);
     let mut wanted = BTreeMap::new();
     let mut chosen = Vec::new();
@@ -480,6 +495,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 send(Event::Refused(engine.release_all()));
                 send(Event::Blocked(BTreeMap::new()));
                 send(Event::Suspended(Vec::new()));
+                send(Event::CardPower(engine::Engine::gpu_power()));
                 if let Some(id) = plan_before.take() {
                     let _ = win::power::set(id);
                     send(Event::Plans(win::power::list(), win::power::active()));
@@ -607,6 +623,12 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     }
                 }
                 send(Event::Plans(win::power::list(), win::power::active()));
+            }
+            Ok(Some(Command::GpuPower(wanted))) => {
+                if let Err(e) = engine.set_gpu_power(wanted) {
+                    send(Event::Refused(vec![format!("Graphics power: {e}")]));
+                }
+                send(Event::CardPower(engine::Engine::gpu_power()));
             }
             Ok(Some(Command::Close(connection))) => {
                 if let Err(e) = win::net::close(&connection) {

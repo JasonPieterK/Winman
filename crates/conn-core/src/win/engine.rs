@@ -9,10 +9,11 @@ use std::path::PathBuf;
 
 use conn_power::job::Job;
 use conn_power::restore::{Entry, RestoreList};
-use conn_power::{apps, nvapi, process};
+use conn_power::{apps, nvapi, nvml, process};
 
 use crate::journal::{Journal, Original};
 use crate::limits::{GPU_CLASSES, GPU_NORMAL, Limits, NORMAL};
+use crate::power::CardPower;
 use crate::sample::App;
 
 /// The key for the limits that reach every other app.
@@ -67,6 +68,8 @@ pub struct Engine {
     frame_caps: HashMap<String, u32>,
     /// Single processes suspended or re-prioritised from their details.
     manual: Manual,
+    /// The graphics power limit to go back to, while Conn holds a lower one.
+    power_before: Option<u32>,
 }
 
 type Manual = HashMap<u32, (OwnedHandle, Original)>;
@@ -84,6 +87,7 @@ impl Engine {
             notes: BTreeMap::new(),
             frame_caps: HashMap::new(),
             manual: HashMap::new(),
+            power_before: None,
         }
     }
 
@@ -157,6 +161,7 @@ impl Engine {
             &self.jobs,
             &self.held,
             &self.manual,
+            self.power_before,
             &mut failed,
         );
         failed.sort();
@@ -288,7 +293,14 @@ impl Engine {
             }
         }
         // Saved before any change, so a crash can still be undone.
-        save_journal(&self.journal, &self.jobs, &self.held, &self.manual, failed);
+        save_journal(
+            &self.journal,
+            &self.jobs,
+            &self.held,
+            &self.manual,
+            self.power_before,
+            failed,
+        );
 
         let mut refused: BTreeMap<&str, u32> = BTreeMap::new();
         for (index, proc) in app.procs.iter().enumerate() {
@@ -443,14 +455,71 @@ impl Engine {
             put_back(handle.as_handle(), &original, &mut failed);
         }
         failed.extend(self.restore.restore_all());
+        if let Some(before) = self.power_before.take()
+            && let Err(e) = nvml::restore(before)
+        {
+            failed.push(e);
+        }
         save_journal(
             &self.journal,
             &self.jobs,
             &self.held,
             &self.manual,
+            self.power_before,
             &mut failed,
         );
         failed
+    }
+
+    /// The graphics card's power limit, if it has one that can be set.
+    pub fn gpu_power() -> Option<CardPower> {
+        nvml::range().map(|r| CardPower {
+            min: r.min,
+            default: r.default,
+            now: r.now,
+        })
+    }
+
+    /// Lower the graphics card's power limit, in mW. `None` puts back what
+    /// was on before.
+    pub fn set_gpu_power(&mut self, wanted: Option<u32>) -> Result<(), String> {
+        let range = nvml::range().ok_or("This card has no power limit to set")?;
+        let mut failed = Vec::new();
+        match wanted {
+            Some(wanted) => {
+                let first = self.power_before.is_none();
+                self.power_before.get_or_insert(range.now);
+                // Written down before the change, so a crash still undoes it.
+                save_journal(
+                    &self.journal,
+                    &self.jobs,
+                    &self.held,
+                    &self.manual,
+                    self.power_before,
+                    &mut failed,
+                );
+                if let Err(e) = nvml::set(wanted) {
+                    if first {
+                        self.power_before = None;
+                    }
+                    failed.push(e);
+                }
+            }
+            None => {
+                if let Some(before) = self.power_before.take() {
+                    failed.extend(nvml::restore(before).err());
+                }
+            }
+        }
+        save_journal(
+            &self.journal,
+            &self.jobs,
+            &self.held,
+            &self.manual,
+            self.power_before,
+            &mut failed,
+        );
+        failed.into_iter().next().map_or(Ok(()), Err)
     }
 
     /// The processes suspended from their details.
@@ -492,6 +561,7 @@ impl Engine {
             &self.jobs,
             &self.held,
             &self.manual,
+            self.power_before,
             &mut failed,
         );
         if let Some(error) = failed.pop() {
@@ -545,9 +615,11 @@ fn save_journal(
     jobs: &HashMap<String, AppJob>,
     held: &HashMap<u32, Held>,
     manual: &Manual,
+    gpu_power: Option<u32>,
     failed: &mut Vec<String>,
 ) {
     let journal = Journal {
+        gpu_power,
         jobs: jobs
             .values()
             .filter(|j| j.applied.needs_job())
@@ -792,6 +864,9 @@ pub fn restore_from(journal: &Journal, jobs: &HashMap<String, Job>) -> Vec<Strin
         }
     }
     failed.extend(RestoreList::default_location().restore_all());
+    if let Some(before) = journal.gpu_power {
+        failed.extend(nvml::restore(before).err());
+    }
     failed
 }
 

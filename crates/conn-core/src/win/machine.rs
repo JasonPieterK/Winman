@@ -298,6 +298,10 @@ struct Ask {
 /// The health of the NVMe drive behind a drive such as `C:\`. Other kinds of
 /// drive, and some PCs without administrator rights, give `None`.
 pub fn drive_health(mount: &str) -> Option<Health> {
+    nvme_health(mount).or_else(|| super::smart::read(mount))
+}
+
+fn nvme_health(mount: &str) -> Option<Health> {
     let letter = mount.chars().next().filter(char::is_ascii_alphabetic)?;
     let path = HSTRING::from(format!(r"\\.\{letter}:"));
     let open = |access: u32| {

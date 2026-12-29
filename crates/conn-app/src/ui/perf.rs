@@ -22,6 +22,10 @@ pub enum Device {
 
 const KEEP: usize = 60;
 
+fn of_hundred(value: Option<u8>) -> String {
+    value.map_or_else(|| "Not reported".to_owned(), |v| format!("{v}%"))
+}
+
 fn push(line: &mut VecDeque<f32>, value: f32) {
     line.push_back(value);
     while line.len() > KEEP {
@@ -311,8 +315,8 @@ impl Conn {
                                 "Drive's own verdict",
                                 if h.warning { "Warning" } else { "No warning" }.to_owned(),
                             ),
-                            self.fact("Life used", format!("{}%", h.used)),
-                            self.fact("Spare left", format!("{}%", h.spare)),
+                            self.fact("Life used", of_hundred(h.used)),
+                            self.fact("Spare left", of_hundred(h.spare)),
                             self.fact("Written in total", gigabytes(h.written_bytes)),
                             self.fact("Read in total", gigabytes(h.read_bytes)),
                             self.fact("Powered on", format!("{} h", h.power_on_hours)),

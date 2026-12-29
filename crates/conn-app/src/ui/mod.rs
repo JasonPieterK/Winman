@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use conn_core::history::Record;
 use conn_core::limits::REALTIME;
-use conn_core::power::Plan as PowerPlan;
+use conn_core::power::{CardPower, Plan as PowerPlan};
 use conn_core::procs::Info;
 use conn_core::saved::{self, Saved, Settings};
 use conn_core::services::{Action, Service};
@@ -320,6 +320,7 @@ pub struct Conn {
     pub applied: BTreeSet<String>,
     pub plans: Vec<PowerPlan>,
     pub active_plan: Option<u128>,
+    pub card_power: Option<CardPower>,
     pub at_sign_in: bool,
     pub sensor: Sensor,
     pub update: updater::State,
@@ -428,6 +429,7 @@ impl Conn {
             applied: BTreeSet::new(),
             plans: Vec::new(),
             active_plan: None,
+            card_power: None,
             #[cfg(windows)]
             at_sign_in: !options.demo && crate::install::starts_at_sign_in(),
             #[cfg(not(windows))]
@@ -550,6 +552,7 @@ impl Conn {
             Event::Details(info) => self.info = info,
             Event::Suspended(pids) => self.suspended = pids.into_iter().collect(),
             Event::Found { title, lines } => self.dialog = Some(Dialog::Found { title, lines }),
+            Event::CardPower(card) => self.card_power = card,
             Event::Plans(plans, active) => {
                 self.plans = plans;
                 self.active_plan = active;

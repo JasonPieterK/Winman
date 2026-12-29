@@ -11,6 +11,7 @@ pub mod power;
 pub mod procinfo;
 pub mod sensors;
 pub mod services;
+pub mod smart;
 pub mod startup;
 pub mod tasks;
 pub mod tools;

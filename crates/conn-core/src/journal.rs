@@ -28,6 +28,8 @@ pub struct Journal {
     /// Names of the job objects that hold limits.
     pub jobs: Vec<String>,
     pub programs: Vec<Original>,
+    /// The graphics power limit that was on before Conn lowered it, in mW.
+    pub gpu_power: Option<u32>,
 }
 
 fn opt<T: ToString>(value: Option<T>) -> String {
@@ -36,13 +38,16 @@ fn opt<T: ToString>(value: Option<T>) -> String {
 
 impl Journal {
     pub fn is_empty(&self) -> bool {
-        self.jobs.is_empty() && self.programs.is_empty()
+        self.jobs.is_empty() && self.programs.is_empty() && self.gpu_power.is_none()
     }
 
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         for job in &self.jobs {
             out += &format!("job\t{job}\n");
+        }
+        if let Some(limit) = self.gpu_power {
+            out += &format!("power\t{limit}\n");
         }
         for p in &self.programs {
             out += &format!(
@@ -68,6 +73,7 @@ impl Journal {
             let f: Vec<&str> = line.split('\t').collect();
             match f.as_slice() {
                 ["job", name] if !name.is_empty() => journal.jobs.push((*name).to_owned()),
+                ["power", limit] => journal.gpu_power = limit.parse().ok(),
                 [
                     "proc",
                     pid,
@@ -140,6 +146,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let journal = Journal {
+            gpu_power: Some(250_000),
             jobs: vec!["Local\\Conn-1-chrome.exe".to_owned()],
             programs: vec![Original {
                 pid: 42,
