@@ -649,7 +649,7 @@ impl Conn {
             .child(heading("Language"))
             .child(div().flex_rtl().flex_wrap().gap(px(6.)).children(chips))
             .child(text(
-                "Longer explanations stay English. Arabic keeps the left to right layout.",
+                "Longer explanations stay English. Arabic is laid out right to left.",
                 12.,
                 t.t3,
             ))

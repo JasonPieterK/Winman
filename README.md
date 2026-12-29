@@ -8,8 +8,9 @@ lost.** Conn does not overclock.
 ## Status
 
 App build: all pages, controls, hang guard, background service, taskbar and
-small monitors, 15 languages and an installer. Not run on a real PC since the
-last test runs. GPU priority is proven with two windows side by side, not with
+small monitors, 15 languages and an installer. A Windows build machine runs the
+tests and the self test; hardware readings such as fans and RAM timings have not
+been tried on a real PC. GPU priority is proven with two windows side by side, not with
 a game in front. No release is published. Run it as described in
 [docs/CONN-APP.txt](docs/CONN-APP.txt).
 

@@ -59,30 +59,38 @@ anti-cheat is measured and never changed.
 
 Pages
 -----
-- Processes: Apps, Tree, List, Users and Map views. Columns: pick, order and
-  widen them. Search with name:, pid:, user:, path:, cmd:, title:, company:
-  and "|" for either. Ctrl+click picks several to end together. The list
-  holds its order under the pointer. Pin an app to the top, or add a note.
-  "memory growing" marks steady growth. Details: end, end tree, suspend,
-  priority, window actions, libraries, threads, signature check, memory dump,
-  sign a user out. Click a fact to copy it. Tools: run (also as another
-  user), find what is using a file or folder (or drop it on the page),
-  restart Explorer, export CSV. Games with anti-cheat are never opened.
-- Performance: processor threads and caches, memory, slots and page files,
-  graphics card clocks and slot, disks (model, activity, NVMe and SATA
-  health), adapters and link speed, battery and temperatures.
+- Controls: CPU limit, RAM caps, frame and upload caps, priorities, cores
+  (one by one or by group), efficiency, keep in RAM, graphics card, pause.
+- Processes: Apps, Tree, List, Users and Map views (area by memory, CPU or
+  both). About 60 columns: pick, order, widen, fit. Marks you can switch off.
+  Search with name:, pid:, user:, path:, cmd:, title:, company: and "|".
+  Ctrl+click picks several to end, suspend or re-prioritise. Details with
+  live charts: end, end tree, suspend, priority, windows, libraries, open
+  files and handles, threads, signature, debugger, memory dump, sign a user
+  out. Tools: run (also as another user, SYSTEM or TrustedInstaller), point
+  at a window to find its program, find what uses a file, hidden programs,
+  only pinned, your own file manager, restart Explorer, export CSV. Games
+  with anti-cheat are never opened.
+- Performance: threads, caches, package power and idle states where the PC
+  reports them, memory and slots, timings (AMD with DDR4 only), board fans,
+  graphics engines, disks and their health (NVMe, SATA, SAS), adapters, NPU.
+  Rename, reorder or hide any part, and export CSV. A hardware question that
+  once crashed Conn is skipped until you ask again.
 - Services: start, stop, restart, start type, filters, delete, export. Only
   services other companies installed can be deleted.
 - Startup: registry, Startup folder, scheduled tasks and Store apps.
 - Network: connections, totals by app with sending and receiving speed (needs
   the background service or administrator), filters, export, cut.
-- History: 30 days, heat map, follow one program, clear, CSV. Recorded only
-  while Conn is open, on this PC.
-- Settings (searchable): colours, text size, language (15), graphs, tints,
-  tray icon, warnings, shortcut keys, small and taskbar monitors, power plan,
-  processor ceiling, graphics power and which card a program uses, AI access
-  (read only, off), background service, updates, install, Task Manager,
-  backup, about.
+- History: chosen ranges or dates, zoom (scroll) and move (drag), one graph
+  or one per reading, heat map, follow one program, events and why there are
+  gaps, how long to keep (7, 30 or 90 days) and where. Recorded only while
+  Conn is open, on this PC.
+- Settings (searchable): colours, font, Mica, menu along the top, text size,
+  language (15, Arabic right to left), what Overview shows, icon beside the
+  clock (six looks or hidden), warnings and a critical level, shortcut keys,
+  small monitor (opacity, click through, one row, readings), taskbar monitor,
+  power plan, processor ceiling, graphics power, AI access (read only, off),
+  background service, updates, install, Task Manager, backup, about.
 
 Saved values: on Controls press Save. "On at start" puts them on each time
 Conn sees the app. To remove an installed Conn: Windows Settings, Apps, Conn.
@@ -122,14 +130,15 @@ conn-arm64.exe is the same program for ARM PCs. It has not been run.
 Still to fill before a release: update address and signing keys, code signing
 certificate (a paid one), website, winget address and hash.
 
+Written but not tried on real hardware: fan speeds, RAM timings, SAS health,
+NPU readings, package power, SATA health, the new tray and monitor looks,
+Mica and Arabic on Windows.
+
 Not in this build, and why:
-- NPU readings: no NPU to test against.
-- SAS drive health: no SAS drive to test against.
-- Motherboard fan speeds and live RAM timings: reading them means writing to
-  chips on the board, which can harm it.
-- Choosing the card Conn draws itself on: the drawing library picks it.
-- Starting programs as SYSTEM or TrustedInstaller: it means taking another
-  program's identity, and antivirus software blocks that.
-- Keep-loaded: your tests did not show it working.
-- A list of open handles: Windows has no documented way to read it.
-- Arabic is shown left to right.
+- Live RAM timings on Intel boards, and DDR5 timings: the register layout
+  could not be checked against anything readable.
+- Drawing the window without a graphics card: the drawing library cannot.
+- A share of the graphics card or of the power supply for one app: Windows
+  has no way.
+- Release notes, resumed downloads and other download sources for updates:
+  nothing is released yet.
