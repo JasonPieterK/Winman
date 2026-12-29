@@ -7,8 +7,10 @@ use conn_core::Machine;
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
 use super::theme::Theme;
-use super::widgets::{area, card, gigabytes, icon, net_rate, rate, spaced, strong, text};
-use super::{Conn, Metric};
+use super::widgets::{
+    Look, area, button, card, gigabytes, icon, net_rate, rate, spaced, strong, text,
+};
+use super::{Conn, Dialog, Metric, Words};
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Device {
@@ -23,6 +25,20 @@ pub enum Device {
 }
 
 const KEEP: usize = 60;
+
+impl Device {
+    /// How the settings name this part.
+    pub fn key(&self) -> String {
+        match self {
+            Device::Cpu => "cpu".to_owned(),
+            Device::Memory => "memory".to_owned(),
+            Device::Gpu => "gpu".to_owned(),
+            Device::Npu => "npu".to_owned(),
+            Device::Disk(mount) => format!("disk:{mount}"),
+            Device::Net(name) => format!("net:{name}"),
+        }
+    }
+}
 
 fn of_hundred(value: Option<u8>) -> String {
     value.map_or_else(|| "Not reported".to_owned(), |v| format!("{v}%"))
@@ -54,7 +70,149 @@ impl Conn {
         if let Some(npu) = self.reading.npu {
             push(&mut self.npu_line, npu);
         }
+        for (kind, value) in &self.reading.engines {
+            push(self.engine_lines.entry(kind.clone()).or_default(), *value);
+        }
         self.machine = *machine;
+    }
+
+    fn device_name(&self, key: &str) -> Option<String> {
+        self.settings
+            .device_names
+            .split('|')
+            .filter_map(|e| e.split_once('='))
+            .find(|(k, _)| *k == key)
+            .map(|(_, name)| name.to_owned())
+    }
+
+    /// Give a part a name of the user's own, or drop it when empty.
+    pub(super) fn name_device(&mut self, key: &str, name: &str) {
+        let mut names: Vec<String> = self
+            .settings
+            .device_names
+            .split('|')
+            .filter(|e| !e.is_empty() && e.split_once('=').is_none_or(|(k, _)| k != key))
+            .map(str::to_owned)
+            .collect();
+        let name = name.replace(['|', '\n', '\r'], " ");
+        if !name.trim().is_empty() {
+            names.push(format!("{key}={}", name.trim()));
+        }
+        self.settings.device_names = names.join("|");
+    }
+
+    /// Move, name, hide or save the part that is shown.
+    fn device_tools(&self, device: &Device, keys: Vec<String>, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let key = device.key();
+        let small = |id: &'static str, glyph: &str, label: &'static str| {
+            button(&t, id, glyph, label, Look::Quiet)
+                .h(px(28.))
+                .px(px(9.))
+        };
+        let step = |id: &'static str, glyph: &'static str, label: &'static str, down: bool| {
+            let key = key.clone();
+            let keys = keys.clone();
+            small(id, glyph, label).on_click(cx.listener(move |this, _, _, cx| {
+                let mut keys = keys.clone();
+                if let Some(at) = keys.iter().position(|k| *k == key) {
+                    let to = if down {
+                        (at + 1).min(keys.len() - 1)
+                    } else {
+                        at.saturating_sub(1)
+                    };
+                    keys.swap(at, to);
+                    this.settings.device_order = keys.join("|");
+                    this.store_settings();
+                }
+                cx.notify();
+            }))
+        };
+        let rename = key.clone();
+        let hide = key.clone();
+        let mut row = div()
+            .flex_rtl()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(step("device-up", "upload", "Move up", false))
+            .child(step("device-down", "down", "Move down", true))
+            .child(small("device-name", "save", "Rename").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.input = this.device_name(&rename).unwrap_or_default();
+                    this.dialog = Some(Dialog::Words(Words::DeviceName(rename.clone())));
+                    cx.notify();
+                },
+            )))
+            .child(small("device-hide", "x_box", "Hide").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.settings.hidden_devices =
+                        super::processes::toggled(&this.settings.hidden_devices, &hide, true)
+                            .replace(',', "|");
+                    this.store_settings();
+                    cx.notify();
+                },
+            )))
+            .child(
+                small("device-csv", "download", "Export CSV").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.export_machine();
+                        cx.notify();
+                    },
+                )),
+            );
+        if let Device::Net(name) = device
+            && let Some(adapter) = self.machine.adapters.iter().find(|a| a.name == *name)
+        {
+            let words = adapter.addresses.join(", ");
+            row = row.child(
+                small("copy-address", "save", "Copy addresses").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.clone()));
+                        this.notice = Some("Copied.".to_owned());
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        row
+    }
+
+    /// The picked part's last minute, one line a second.
+    fn export_machine(&mut self) {
+        let line: Vec<f32> = match &self.device {
+            Device::Cpu => self
+                .trace(Metric::Cpu)
+                .iter()
+                .map(|p| p.1 * 100.0)
+                .collect(),
+            Device::Gpu => self
+                .trace(Metric::Gpu)
+                .iter()
+                .map(|p| p.1 * 100.0)
+                .collect(),
+            Device::Memory => self
+                .trace(Metric::Ram)
+                .iter()
+                .map(|p| p.1 * 100.0)
+                .collect(),
+            Device::Npu => self.npu_line.iter().copied().collect(),
+            Device::Disk(key) | Device::Net(key) => self
+                .device_lines
+                .get(key)
+                .map(|l| l.iter().copied().collect())
+                .unwrap_or_default(),
+        };
+        let unit = match self.device {
+            Device::Disk(_) | Device::Net(_) => "Bytes per second",
+            _ => "Percent",
+        };
+        let mut out = format!("Sample,{unit}\r\n");
+        for (i, value) in line.iter().enumerate() {
+            out += &format!("{i},{value:.1}\r\n");
+        }
+        let part = super::processes::csv(&self.device.key());
+        out += &format!("Part,{part}\r\n");
+        self.save_document("conn-performance.csv", &out);
     }
 
     /// A device's last minute, as (age in seconds, 0..1 of its top).
@@ -201,6 +359,22 @@ impl Conn {
                 net_speed(a.down + a.up),
             )
         }));
+        // The user's names, order and hidden parts.
+        for entry in &mut entries {
+            if let Some(name) = self.device_name(&entry.0.key()) {
+                entry.2 = name;
+            }
+        }
+        let order: Vec<&str> = self.settings.device_order.split('|').collect();
+        entries.sort_by_key(|e| {
+            let key = e.0.key();
+            order.iter().position(|k| *k == key).unwrap_or(order.len())
+        });
+        let all_keys: Vec<String> = entries.iter().map(|e| e.0.key()).collect();
+        let hidden: Vec<&str> = self.settings.hidden_devices.split('|').collect();
+        let before = entries.len();
+        entries.retain(|e| !hidden.contains(&e.0.key().as_str()));
+        let hidden_count = before - entries.len();
 
         let device = self.device.clone();
         let (title, sub, mut facts): (String, String, Vec<Div>) = match &device {
@@ -371,6 +545,15 @@ impl Conn {
         match &device {
             Device::Npu => {}
             Device::Cpu => {
+                if let Some(watts) = m.power_watts {
+                    facts.push(self.fact("Package power", format!("{watts:.1} W")));
+                }
+                if let Some([c1, c2, c3]) = m.idle_states {
+                    facts.push(self.fact(
+                        "Idle in C1, C2, C3",
+                        format!("{c1:.0}%, {c2:.0}%, {c3:.0}%"),
+                    ));
+                }
                 facts.extend(seldom.cpu.iter().map(|(n, v)| self.fact(n, v.clone())));
                 facts.extend(m.fans.iter().map(|(number, rpm)| {
                     self.named_fact(format!("Board fan {number}"), format!("{rpm} rpm"))
@@ -380,6 +563,15 @@ impl Conn {
                 }
             }
             Device::Memory => {
+                let packed: u64 = self
+                    .apps
+                    .iter()
+                    .filter(|a| a.name.eq_ignore_ascii_case("Memory Compression"))
+                    .map(|a| a.ram)
+                    .sum();
+                if packed > 0 {
+                    facts.push(self.fact("Compressed memory", gigabytes(packed)));
+                }
                 for slot in &seldom.slots {
                     let words = if slot.size == 0 {
                         "Empty".to_owned()
@@ -467,7 +659,19 @@ impl Conn {
                     .map(|(i, (d, glyph, name, value))| {
                         self.device_row(i, d, glyph, name, value, cx)
                     }),
-            );
+            )
+            .when(hidden_count > 0, |el| {
+                el.child(
+                    button(&t, "show-devices", "layers", "Show hidden", Look::Quiet)
+                        .h(px(32.))
+                        .flex_none()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.hidden_devices.clear();
+                            this.store_settings();
+                            cx.notify();
+                        })),
+                )
+            });
 
         let graph = card(&t)
             .flex_1()
@@ -483,6 +687,7 @@ impl Conn {
                     .child(text(sub, 13., t.t3).flex_1().min_w_0().truncate())
                     .child(text("last 60 seconds", 12., t.t3)),
             )
+            .child(self.device_tools(&device, all_keys, cx))
             .child(div().flex_1().min_h_0().child(area(
                 self.device_line(&device),
                 60.0,
@@ -498,8 +703,50 @@ impl Conn {
             .h_full()
             .gap(px(12.))
             .child(graph);
+        if device == Device::Gpu && !self.engine_lines.is_empty() {
+            let engines = self.engine_lines.iter().map(|(kind, line)| {
+                let now = line.back().copied().unwrap_or(0.0);
+                let shares: Vec<f32> = line.iter().map(|v| v / 100.0).collect();
+                div()
+                    .flex_rtl()
+                    .flex_col()
+                    .w(px(188.))
+                    .p(px(8.))
+                    .gap(px(4.))
+                    .rounded(px(12.))
+                    .bg(t.well)
+                    .child(
+                        div()
+                            .flex_rtl()
+                            .justify_between()
+                            .child(text(kind.clone(), 11.5, t.t3))
+                            .child(strong(format!("{now:.0}%"), 11.5, t.t1)),
+                    )
+                    .child(div().h(px(32.)).child(area(
+                        spaced(&shares, 1.0, self.glide()),
+                        60.0,
+                        Theme::alpha(t.acc, 0.18),
+                        t.acc,
+                    )))
+            });
+            right = right.child(
+                card(&t)
+                    .id("engines")
+                    .flex_none()
+                    .max_h(px(180.))
+                    .p(px(12.))
+                    .overflow_y_scroll()
+                    .child(div().flex_rtl().flex_wrap().gap(px(8.)).children(engines)),
+            );
+        }
         if device == Device::Cpu && !self.thread_lines.is_empty() {
-            let threads = self.thread_lines.iter().enumerate().map(|(i, line)| {
+            let mixed = !self.machine.efficient.is_empty();
+            let kind = if mixed { self.core_kind } else { 0 };
+            let threads = self.thread_lines.iter().enumerate().filter(|(i, _)| {
+                let efficient = self.machine.efficient.get(*i) == Some(&true);
+                kind == 0 || (kind == 2) == efficient
+            });
+            let threads = threads.map(|(i, line)| {
                 let now = line.back().copied().unwrap_or(0.0);
                 let tail: Vec<f32> = line
                     .iter()
@@ -543,6 +790,17 @@ impl Conn {
                     .max_h(px(210.))
                     .p(px(12.))
                     .overflow_y_scroll()
+                    .when(mixed, |el| {
+                        el.child(self.segments(
+                            "core-kind",
+                            &["All", "Performance", "Efficiency"],
+                            kind,
+                            96.,
+                            true,
+                            |this, i| this.core_kind = i,
+                            cx,
+                        ))
+                    })
                     .child(div().flex_rtl().flex_wrap().gap(px(8.)).children(threads)),
             );
         }

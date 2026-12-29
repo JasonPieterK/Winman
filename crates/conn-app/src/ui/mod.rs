@@ -201,8 +201,10 @@ pub struct Point {
 }
 
 /// Which setting a typed line goes to.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Words {
+    /// A new name for a part on the Performance page, by its key.
+    DeviceName(String),
     HideRules,
     FileManager,
 }
@@ -335,6 +337,10 @@ pub struct Conn {
     windowed: HashMap<String, u64>,
     /// The neural processor's last minute.
     pub npu_line: VecDeque<f32>,
+    /// A minute of each kind of graphics engine.
+    pub engine_lines: std::collections::BTreeMap<String, VecDeque<f32>>,
+    /// Which threads are drawn: 0 all, 1 performance, 2 efficiency.
+    pub core_kind: usize,
     pub thread_lines: Vec<VecDeque<f32>>,
     pub services: Vec<Service>,
     pub services_error: Option<String>,
@@ -486,6 +492,8 @@ impl Conn {
             growing_children: Default::default(),
             windowed: HashMap::new(),
             npu_line: VecDeque::new(),
+            engine_lines: Default::default(),
+            core_kind: 0,
             thread_lines: Vec::new(),
             services: Vec::new(),
             services_error: None,
@@ -1266,6 +1274,7 @@ impl Conn {
             Some(Dialog::Words(which)) => {
                 let typed = self.input.trim().trim_matches('"').to_owned();
                 match which {
+                    Words::DeviceName(key) => self.name_device(&key, &typed),
                     Words::HideRules => self.settings.hide_rules = typed,
                     Words::FileManager => self.settings.file_manager = typed,
                 }
@@ -2188,6 +2197,11 @@ impl Conn {
                 "Run a program",
                 "A program, folder, document or command",
                 "Run",
+            ),
+            (None, Some(Dialog::Words(Words::DeviceName(_)))) => (
+                "Name this part",
+                "The name shown in the list on Performance. Empty puts Windows' name back.",
+                "Save",
             ),
             (None, Some(Dialog::Words(Words::HideRules))) => (
                 "Hidden programs",

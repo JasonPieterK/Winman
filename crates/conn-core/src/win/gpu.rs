@@ -1,6 +1,6 @@
 //! GPU use and memory from the same Windows counters Task Manager reads.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -14,6 +14,8 @@ use windows::core::{PCWSTR, w};
 pub struct GpuSample {
     /// Busiest engine, percent.
     pub total: f32,
+    /// Each kind of engine ("3D", "Copy", "VideoDecode") and how busy.
+    pub engines: Vec<(String, f32)>,
     pub by_pid: HashMap<u32, f32>,
     /// Dedicated GPU memory in use, bytes.
     pub vram: Option<u64>,
@@ -115,6 +117,20 @@ impl GpuCounters {
             *by_pid_engine.entry((pid, engine)).or_default() += value;
         }
         let total = by_engine.values().copied().fold(0.0, f64::max).min(100.0);
+        let mut kinds: BTreeMap<&str, f64> = BTreeMap::new();
+        for (engine, value) in &by_engine {
+            let Some((_, kind)) = engine.split_once("engtype_") else {
+                continue;
+            };
+            if !kind.is_empty() {
+                let best = kinds.entry(kind).or_default();
+                *best = best.max(value.min(100.0));
+            }
+        }
+        let kinds = kinds
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v as f32))
+            .collect();
         let mut by_pid: HashMap<u32, f32> = HashMap::new();
         for ((pid, _), value) in by_pid_engine {
             let best = by_pid.entry(pid).or_default();
@@ -157,6 +173,7 @@ impl GpuCounters {
         }
         Some(GpuSample {
             vram_by_pid,
+            engines: kinds,
             npu,
             total: total as f32,
             by_pid,

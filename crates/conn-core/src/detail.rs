@@ -98,6 +98,10 @@ pub struct Machine {
     pub battery: Option<Battery>,
     /// Percent of the processor spent inside Windows.
     pub kernel: Option<f32>,
+    /// The processor package's power, where the PC has a meter for it.
+    pub power_watts: Option<f32>,
+    /// Percent of the time in the idle states C1, C2 and C3.
+    pub idle_states: Option<[f32; 3]>,
     /// One per thread when the PC mixes core types, otherwise empty.
     pub efficient: Vec<bool>,
     /// Turning fans by the monitoring chip's numbering, and the chip.

@@ -45,6 +45,8 @@ pub struct Reading {
     pub net: u64,
     /// `None` when Windows or the driver does not report it.
     pub gpu: Option<f32>,
+    /// Each kind of graphics engine and how busy, percent.
+    pub engines: Vec<(String, f32)>,
     pub vram: Option<u64>,
     pub vram_total: Option<u64>,
     /// The neural processor's busiest engine, percent, where there is one.
@@ -92,6 +94,7 @@ struct Sensors {
     health: HashMap<String, Option<crate::health::Health>>,
     activity: Option<crate::win::machine::Activity>,
     kernel: crate::win::machine::Kernel,
+    power: Option<crate::win::machine::Power>,
     efficient: Vec<bool>,
     cpu: Option<crate::win::pawn::Cpu>,
     fans: Option<crate::win::board::Fans>,
@@ -125,6 +128,7 @@ impl Sampler {
                 board: crate::win::sensors::Board::open(),
                 activity: crate::win::machine::Activity::open(),
                 efficient: crate::win::machine::efficiency_cores(),
+                power: crate::win::machine::Power::open(),
                 ..Sensors::default()
             },
         }
@@ -247,6 +251,8 @@ impl Sampler {
             machine.memory = crate::win::machine::memory();
             machine.battery = crate::win::machine::battery();
             machine.kernel = sensors.kernel.read();
+            (machine.power_watts, machine.idle_states) =
+                sensors.power.as_mut().map_or((None, None), |p| p.read());
             machine.efficient.clone_from(&sensors.efficient);
             if let Some(fans) = &sensors.fans {
                 machine.fans = fans.read();
@@ -390,6 +396,7 @@ impl Sampler {
             && let Some(sample) = counters.sample()
         {
             reading.gpu = Some(sample.total);
+            reading.engines = sample.engines;
             reading.vram = sample.vram;
             reading.vram_total = counters.vram_total;
             gpu_by_pid = sample.by_pid;

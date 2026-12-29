@@ -139,6 +139,12 @@ pub fn sample(tick: u64) -> (Reading, Vec<App>) {
         cpu_temperature: None,
         vram_total: Some(11 * GB),
         npu: None,
+        engines: vec![
+            ("3D".to_owned(), (71.0 * wave(1.0)).min(100.0)),
+            ("Copy".to_owned(), 6.0 * wave(2.0)),
+            ("VideoDecode".to_owned(), 14.0 * wave(3.0)),
+            ("VideoEncode".to_owned(), 22.0 * wave(4.0)),
+        ],
     };
     (reading, apps)
 }
@@ -256,6 +262,8 @@ pub fn machine(tick: u64) -> Machine {
         }),
         battery: None,
         kernel: Some((6.0 * wave(2.0)).round()),
+        power_watts: Some((62.0 * wave(2.0)).round()),
+        idle_states: Some([12.0, 4.0, (48.0 * wave(1.0)).round()]),
         efficient: Vec::new(),
     }
 }

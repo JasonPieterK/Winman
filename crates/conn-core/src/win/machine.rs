@@ -154,6 +154,79 @@ pub fn efficiency_cores() -> Vec<bool> {
     threads
 }
 
+/// The processor's power draw and idle states, as Windows counts them.
+pub struct Power {
+    query: PDH_HQUERY,
+    meter: Option<PDH_HCOUNTER>,
+    states: [Option<PDH_HCOUNTER>; 3],
+}
+
+// SAFETY: the handles are only used by the thread that owns this value at the time.
+unsafe impl Send for Power {}
+
+impl Power {
+    pub fn open() -> Option<Self> {
+        let mut query = PDH_HQUERY::default();
+        // SAFETY: `query` is a valid output.
+        if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        let add = |path: PCWSTR| {
+            let mut counter = PDH_HCOUNTER::default();
+            // SAFETY: the query is open and the path is a constant wide string.
+            (unsafe { PdhAddEnglishCounterW(query, path, 0, &mut counter) } == 0).then_some(counter)
+        };
+        let power = Self {
+            query,
+            // Only PCs with a power meter have this one.
+            meter: add(w!(r"\Energy Meter(*)\Power")),
+            states: [
+                add(w!(r"\Processor Information(_Total)\% C1 Time")),
+                add(w!(r"\Processor Information(_Total)\% C2 Time")),
+                add(w!(r"\Processor Information(_Total)\% C3 Time")),
+            ],
+        };
+        // Rates need a first collection to count from.
+        // SAFETY: the query is open.
+        unsafe { PdhCollectQueryData(query) };
+        Some(power)
+    }
+
+    /// Watts of the processor packages, and percent in C1, C2 and C3.
+    pub fn read(&mut self) -> (Option<f32>, Option<[f32; 3]>) {
+        // SAFETY: the query is open.
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return (None, None);
+        }
+        let watts = self.meter.and_then(super::gpu::values).and_then(|found| {
+            // The meter counts milliwatts. "_PKG" is a whole processor.
+            let packages: Vec<f64> = found
+                .iter()
+                .filter(|(name, _)| name.to_ascii_uppercase().ends_with("_PKG"))
+                .map(|(_, v)| *v)
+                .collect();
+            (!packages.is_empty()).then(|| (packages.iter().sum::<f64>() / 1000.0) as f32)
+        });
+        let state = |i: usize| {
+            self.states[i]
+                .and_then(super::gpu::values)
+                .and_then(|v| v.first().map(|(_, share)| share.clamp(0.0, 100.0) as f32))
+        };
+        let states = match (state(0), state(1), state(2)) {
+            (Some(a), Some(b), Some(c)) => Some([a, b, c]),
+            _ => None,
+        };
+        (watts, states)
+    }
+}
+
+impl Drop for Power {
+    fn drop(&mut self) {
+        // SAFETY: the query is open and closed once.
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
 /// Bytes each second to and from all disks together.
 pub struct Total {
     query: PDH_HQUERY,
