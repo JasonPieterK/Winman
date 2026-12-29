@@ -1,0 +1,25 @@
+name: Self test
+
+# The app's own test of every control, on its own so that it answers quickly.
+on:
+  push:
+    branches: [app-ui]
+
+jobs:
+  selftest:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release --locked -p conn-app
+      - name: Self test
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/conn.exe).Path
+          $test = Start-Process $exe -ArgumentList '--selftest', '--report', "$pwd\selftest.txt" -PassThru
+          if (-not $test.WaitForExit(900000)) { $test.Kill($true); Write-Output "::error::the self test did not end"; exit 1 }
+          if (-not (Test-Path selftest.txt)) { Write-Output "::error::the self test wrote nothing"; exit 1 }
+          # One annotation holds the whole report.
+          $lines = Get-Content selftest.txt | Where-Object { $_ -notlike '...*' } | ForEach-Object { $_ -replace '%', '%25' }
+          Write-Output "::notice::$($lines -join '%0A')"
+          if ($test.ExitCode -ne 0) { Write-Output "::error::the self test found a control that did not work"; exit 1 }
