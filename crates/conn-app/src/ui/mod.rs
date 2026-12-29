@@ -321,6 +321,9 @@ pub struct Conn {
     pub plans: Vec<PowerPlan>,
     pub active_plan: Option<u128>,
     pub card_power: Option<CardPower>,
+    /// Graphics cards in this PC, and the card chosen per program path.
+    pub cards: usize,
+    pub card_choices: HashMap<String, usize>,
     pub at_sign_in: bool,
     pub sensor: Sensor,
     pub update: updater::State,
@@ -430,6 +433,8 @@ impl Conn {
             plans: Vec::new(),
             active_plan: None,
             card_power: None,
+            cards: 0,
+            card_choices: HashMap::new(),
             #[cfg(windows)]
             at_sign_in: !options.demo && crate::install::starts_at_sign_in(),
             #[cfg(not(windows))]
@@ -553,6 +558,10 @@ impl Conn {
             Event::Suspended(pids) => self.suspended = pids.into_iter().collect(),
             Event::Found { title, lines } => self.dialog = Some(Dialog::Found { title, lines }),
             Event::CardPower(card) => self.card_power = card,
+            Event::GpuChoices { cards, choices } => {
+                self.cards = cards;
+                self.card_choices = choices;
+            }
             Event::Plans(plans, active) => {
                 self.plans = plans;
                 self.active_plan = active;

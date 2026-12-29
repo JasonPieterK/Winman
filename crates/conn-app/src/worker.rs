@@ -47,6 +47,11 @@ pub enum Command {
     PowerPlan(u128),
     /// Lower the graphics power limit, or put it back.
     GpuPower(Option<u32>),
+    /// Which card a program draws with: 0 lets Windows decide.
+    GpuChoice {
+        path: String,
+        choice: usize,
+    },
     CpuSensor(bool),
     Tool(Tool),
     CheckUpdate {
@@ -145,6 +150,11 @@ pub enum Event {
     Plans(Vec<Plan>, Option<u128>),
     /// The graphics card's power limit, if it can be set.
     CardPower(Option<CardPower>),
+    /// How many graphics cards there are, and the choice per program path.
+    GpuChoices {
+        cards: usize,
+        choices: HashMap<String, usize>,
+    },
     /// Something chosen from the icon beside the clock.
     Tray(Tray),
     Sensor(Sensor),
@@ -227,6 +237,11 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
         now: 250_000,
     };
     send(Event::CardPower(Some(card)));
+    let mut choices = HashMap::new();
+    send(Event::GpuChoices {
+        cards: 2,
+        choices: choices.clone(),
+    });
     let mut services = crate::demo::services();
     let mut startup = crate::demo::startup();
     let mut connections = crate::demo::connections();
@@ -276,6 +291,13 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             Ok(Some(Command::GpuPower(wanted))) => {
                 card.now = wanted.unwrap_or(card.default);
                 send(Event::CardPower(Some(card)));
+            }
+            Ok(Some(Command::GpuChoice { path, choice })) => {
+                choices.insert(path.to_lowercase(), choice);
+                send(Event::GpuChoices {
+                    cards: 2,
+                    choices: choices.clone(),
+                });
             }
             Ok(Some(Command::AllOff)) => {
                 suspended.clear();
@@ -471,6 +493,11 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let mut plan_before = None;
     send(Event::Plans(win::power::list(), win::power::active()));
     send(Event::CardPower(engine::Engine::gpu_power()));
+    let cards = win::gpupref::cards();
+    send(Event::GpuChoices {
+        cards,
+        choices: win::gpupref::read(),
+    });
     let mut engine = engine::Engine::new(journal);
     let mut wanted = BTreeMap::new();
     let mut chosen = Vec::new();
@@ -629,6 +656,15 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     send(Event::Refused(vec![format!("Graphics power: {e}")]));
                 }
                 send(Event::CardPower(engine::Engine::gpu_power()));
+            }
+            Ok(Some(Command::GpuChoice { path, choice })) => {
+                if let Err(e) = win::gpupref::set(&path, choice) {
+                    send(Event::Refused(vec![e]));
+                }
+                send(Event::GpuChoices {
+                    cards,
+                    choices: win::gpupref::read(),
+                });
             }
             Ok(Some(Command::Close(connection))) => {
                 if let Err(e) = win::net::close(&connection) {

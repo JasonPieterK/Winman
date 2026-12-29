@@ -2,6 +2,7 @@
 
 pub mod engine;
 pub mod gpu;
+pub mod gpupref;
 pub mod http;
 pub mod icon;
 pub mod machine;

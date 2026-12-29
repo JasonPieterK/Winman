@@ -14,6 +14,7 @@ use gpui::{
 use super::theme::{self, Theme};
 use super::widgets::{Look, area, button, card, gigabytes, icon, net_rate, spaced, strong, text};
 use super::{Conn, Dialog, Lever, OTHERS};
+use crate::worker::Command;
 
 const TRACK: f32 = 120.0;
 const KNOB: f32 = 30.0;
@@ -418,9 +419,41 @@ impl Conn {
         let checkable = key != OTHERS && self.reading.gpu.is_some() && self.app(key).is_some();
         let owned_key = key.to_owned();
 
+        // Sample apps have no file, so a made-up path stands in for one.
+        let file = self.app(key).and_then(|a| match &a.exe {
+            Some(exe) => Some(exe.to_string_lossy().into_owned()),
+            None => self.demo.then(|| format!("demo\\{key}")),
+        });
+        let card_row = file.filter(|_| self.cards > 1).map(|path| {
+            let now = self
+                .card_choices
+                .get(&path.to_lowercase())
+                .copied()
+                .unwrap_or(0);
+            row()
+                .child(label("gpu", "Graphics card"))
+                .child(self.segments(
+                    "gpu-card",
+                    &["Windows decides", "Power saving", "High performance"],
+                    now,
+                    130.,
+                    enabled,
+                    move |this, i| {
+                        this.send(Command::GpuChoice {
+                            path: path.clone(),
+                            choice: i,
+                        });
+                        this.note("Changed which graphics card a program uses");
+                    },
+                    cx,
+                ))
+                .child(text("Restart the app after.", 12., t.t3))
+        });
+
         card(&t)
             .p(px(14.))
             .gap(px(8.))
+            .children(card_row)
             .child(
                 row().child(label("prio", "CPU priority")).child(self.segments(
                     "priority",
