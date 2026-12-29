@@ -15,7 +15,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
-pub const EXTRAS: [&str; 3] = [
+pub const EXTRAS: [&str; 4] = [
     "IntelMSR.bin",
     "AMDFamily17.bin",
     "LpcIO.bin",
