@@ -135,6 +135,10 @@ pub struct Settings {
     pub guard_off: bool,
     /// An assistant on this PC may read what Conn reads.
     pub ai_access: bool,
+    /// The taskbar monitor's look. Empty is off.
+    pub strip: String,
+    /// The taskbar monitor sits at the left end, not by the clock.
+    pub strip_left: bool,
     /// Where the window was left: left, top, width, height.
     pub bounds: String,
 }
@@ -144,7 +148,7 @@ impl Settings {
         format!(
             "light={}\nclose_to_tray={}\non_top={}\nstart_page={}\ncpu_sensor={}\n\
              no_update_check={}\nbeta={}\nskipped={}\nview={}\ncolumns={}\nsort={}\n\
-             hide_windows={}\ndecimal={}\nbits={}\nalerts={}\nhotkey={}\nguard_off={}\nai_access={}\n\
+             hide_windows={}\ndecimal={}\nbits={}\nalerts={}\nhotkey={}\nguard_off={}\nai_access={}\nstrip={}\nstrip_left={}\n\
              bounds={}\n",
             self.light,
             self.close_to_tray,
@@ -164,6 +168,8 @@ impl Settings {
             self.hotkey,
             self.guard_off,
             self.ai_access,
+            self.strip,
+            self.strip_left,
             self.bounds
         )
     }
@@ -190,6 +196,8 @@ impl Settings {
                 "hotkey" => settings.hotkey = value == "true",
                 "guard_off" => settings.guard_off = value == "true",
                 "ai_access" => settings.ai_access = value == "true",
+                "strip" => value.clone_into(&mut settings.strip),
+                "strip_left" => settings.strip_left = value == "true",
                 "bounds" => value.clone_into(&mut settings.bounds),
                 _ => {}
             }
@@ -285,6 +293,8 @@ mod tests {
             hotkey: true,
             guard_off: true,
             ai_access: true,
+            strip: "Bars".to_owned(),
+            strip_left: true,
             bounds: "1,2,3,4".to_owned(),
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);

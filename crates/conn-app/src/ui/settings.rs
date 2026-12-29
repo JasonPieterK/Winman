@@ -5,6 +5,7 @@ use conn_core::saved;
 use conn_core::update::SOURCE;
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
+use super::strip;
 use super::widgets::{Look, button, card, icon, strong, text};
 use super::{Conn, Dialog, Page};
 use crate::updater;
@@ -255,6 +256,50 @@ impl Conn {
                         el.child(part("helper-off", "trash", "Remove", false))
                     }),
             );
+
+        let now = strip::STYLES
+            .iter()
+            .position(|s| *s == self.settings.strip)
+            .map_or(0, |i| i + 1);
+        let styles: Vec<&'static str> = std::iter::once("Off").chain(strip::STYLES).collect();
+        let strip_style = self.segments(
+            "set-strip",
+            &styles,
+            now,
+            82.,
+            true,
+            |this, i| {
+                this.settings.strip = i
+                    .checked_sub(1)
+                    .map_or_else(String::new, |i| strip::STYLES[i].to_owned());
+                this.store_settings();
+                this.strips_changed = true;
+            },
+            cx,
+        );
+        let strip_side = self.segments(
+            "set-strip-side",
+            &["By the clock", "Left end"],
+            usize::from(self.settings.strip_left),
+            104.,
+            true,
+            |this, i| {
+                this.settings.strip_left = i == 1;
+                this.store_settings();
+            },
+            cx,
+        );
+        let taskbar = card(&t)
+            .p(px(18.))
+            .gap(px(10.))
+            .child(heading("Taskbar monitor"))
+            .child(text(
+                "Live readings on the taskbar of every screen. A click opens Conn.",
+                12.5,
+                t.t2,
+            ))
+            .child(div().flex().flex_wrap().child(strip_style))
+            .child(div().flex().child(strip_side));
 
         let monitor = button(&t, "set-mini", "window", "Open", Look::Quiet)
             .h(px(36.))
@@ -634,6 +679,7 @@ impl Conn {
                     .child(sensor)
                     .child(assistant)
                     .child(service)
+                    .child(taskbar)
                     .child(power)
                     .child(install)
                     .child(taskmgr)

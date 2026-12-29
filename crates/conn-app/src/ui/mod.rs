@@ -14,6 +14,7 @@ mod safety;
 mod services;
 mod settings;
 mod startup;
+mod strip;
 mod table;
 mod theme;
 mod widgets;
@@ -338,6 +339,9 @@ pub struct Conn {
     /// Whether Task Manager's shortcuts open Conn.
     pub replaces_taskmgr: bool,
     mini: Option<gpui::WindowHandle<mini::Mini>>,
+    strips: Vec<gpui::WindowHandle<strip::Strip>>,
+    /// The taskbar monitor's look changed and its windows must be reopened.
+    pub strips_changed: bool,
     alerts: conn_core::alerts::Watcher,
     /// Where the window is now, to be remembered.
     bounds_now: Option<String>,
@@ -458,6 +462,8 @@ impl Conn {
             #[cfg(not(windows))]
             replaces_taskmgr: false,
             mini: None,
+            strips: Vec::new(),
+            strips_changed: false,
             alerts: Default::default(),
             bounds_now: None,
             sensor: Sensor::Off,
@@ -480,6 +486,10 @@ impl Conn {
             );
             this.chosen
                 .push("fortniteclient-win64-shipping.exe".to_owned());
+            // For screenshots of the taskbar monitor: `--show strip:Graphs`.
+            if let Some(style) = show.and_then(|s| s.strip_prefix("strip:")) {
+                this.settings.strip = style.to_owned();
+            }
             if show == Some("giveall") {
                 this.dialog = Some(Dialog::GiveAll {
                     key: "fortniteclient-win64-shipping.exe".to_owned(),
@@ -521,6 +531,10 @@ impl Conn {
             }
         })
         .detach();
+
+        if !this.settings.strip.is_empty() {
+            this.apply_strips(cx);
+        }
 
         // Tell the guard the window still answers, and run the undo countdown.
         cx.spawn(async move |this, cx| {
@@ -778,6 +792,11 @@ impl Conn {
     pub fn open_mini(&mut self, cx: &mut Context<Self>) {
         let entity = cx.entity();
         cx.defer(move |cx| mini::open(entity, cx));
+    }
+
+    pub fn apply_strips(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        cx.defer(move |cx| strip::apply(entity, cx));
     }
 
     pub fn app(&self, key: &str) -> Option<&PcApp> {
@@ -1981,6 +2000,9 @@ impl Conn {
 
 impl Render for Conn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.strips_changed) {
+            self.apply_strips(cx);
+        }
         self.gliding = window.is_window_active()
             && matches!(
                 self.page,

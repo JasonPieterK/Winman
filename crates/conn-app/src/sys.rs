@@ -8,16 +8,19 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
-    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
-    SRCCOPY, SelectObject,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetForegroundWindow, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDYES, IsIconic, IsWindowVisible,
-    MB_DEFBUTTON2, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNORMAL, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
+    EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST,
+    HWND_TOPMOST, IDYES, IsIconic, IsWindowVisible, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OK,
+    MB_YESNO, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, w};
 
@@ -185,6 +188,137 @@ pub fn set_on_top(on: bool) {
         let above = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
         // SAFETY: only the order of our own window changes.
         let _ = unsafe { SetWindowPos(window, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) };
+    }
+}
+
+/// Every taskbar: the main one first, then those on other screens.
+pub fn taskbars() -> Vec<HWND> {
+    // SAFETY: looks for Windows' own taskbar windows by class.
+    let mut found: Vec<HWND> = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }
+        .into_iter()
+        .collect();
+    let mut after = None;
+    // SAFETY: as above; `after` is the window found last.
+    while let Ok(next) = unsafe { FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), None) } {
+        found.push(next);
+        after = Some(next);
+        if found.len() > 16 {
+            break;
+        }
+    }
+    found
+}
+
+fn rect(window: HWND) -> Option<RECT> {
+    let mut area = RECT::default();
+    // SAFETY: `area` is a valid output.
+    unsafe { GetWindowRect(window, &mut area) }.ok()?;
+    Some(area)
+}
+
+/// True while a program fills the whole screen the taskbar is on, such as a
+/// game or a video.
+fn covered(bar: HWND) -> bool {
+    // SAFETY: plain reads about windows that may be gone, which then fail.
+    let front = unsafe { GetForegroundWindow() };
+    let mut class = [0u16; 32];
+    // SAFETY: the buffer is as long as the slice says.
+    let length = unsafe { GetClassNameW(front, &mut class) };
+    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+    if matches!(
+        class.as_str(),
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+    ) {
+        return false;
+    }
+    let mut screen = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..MONITORINFO::default()
+    };
+    // SAFETY: `screen` has its size set and is a valid output.
+    let known = unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST),
+            &mut screen,
+        )
+    };
+    let full = screen.rcMonitor;
+    known.as_bool()
+        && rect(front).is_some_and(|r| {
+            r.left <= full.left
+                && r.top <= full.top
+                && r.right >= full.right
+                && r.bottom >= full.bottom
+        })
+}
+
+fn strip_window(index: usize) -> Option<HWND> {
+    let title = HSTRING::from(format!("Conn taskbar {index}"));
+    let mut after = None;
+    // SAFETY: looks for windows by title; only our own process's is used.
+    while let Ok(window) = unsafe { FindWindowExW(None, after, None, &title) } {
+        let mut pid = 0;
+        // SAFETY: `pid` is a valid output.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        if pid == std::process::id() {
+            return Some(window);
+        }
+        after = Some(window);
+    }
+    None
+}
+
+/// Put strip `index` over its taskbar, or hide it when it has no place there.
+pub fn place_strip(index: usize, left: bool, width: f32, height: f32) {
+    let Some(window) = strip_window(index) else {
+        return;
+    };
+    let place = taskbars().get(index).and_then(|&bar| {
+        let area = rect(bar)?;
+        // SAFETY: a plain read.
+        let scale = unsafe { GetDpiForWindow(bar) }.max(96) as f32 / 96.0;
+        let size = |v: f32| (v * scale).round() as i32;
+        let thick = area.bottom - area.top;
+        // A taskbar down the side has no room, and a full screen program
+        // hides the taskbar, so the strip goes with it.
+        if thick > area.right - area.left || covered(bar) {
+            return None;
+        }
+        let (w, h) = (size(width), size(height).min(thick));
+        let x = if left {
+            area.left + size(8.0)
+        } else {
+            // SAFETY: looks for the clock and icons inside this taskbar.
+            let tray = unsafe { FindWindowExW(Some(bar), None, w!("TrayNotifyWnd"), None) }
+                .ok()
+                .and_then(rect);
+            tray.map_or(area.right - size(130.0), |t| t.left) - w - size(6.0)
+        };
+        Some((x, area.top + (thick - h) / 2, w, h))
+    });
+    // SAFETY: only our own window is moved, styled, shown or hidden.
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        let wanted = style | (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
+        if style != wanted {
+            SetWindowLongPtrW(window, GWL_EXSTYLE, wanted);
+        }
+        match place {
+            Some((x, y, w, h)) => {
+                let _ = SetWindowPos(
+                    window,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            None => {
+                let _ = ShowWindow(window, SW_HIDE);
+            }
+        }
     }
 }
 
