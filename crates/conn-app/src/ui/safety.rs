@@ -3,8 +3,8 @@
 use conn_core::limits::{CPU_FLOOR, OTHERS_CPU_FLOOR, RAM_FLOOR};
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
-use super::Conn;
 use super::widgets::{Look, button, card, gigabytes, icon, strong, text, tile};
+use super::{Conn, Dialog};
 use crate::worker::Command;
 
 impl Conn {
@@ -208,6 +208,38 @@ impl Conn {
                 div().flex().flex_col().children(events)
             });
 
+        let running = self.testing.is_some();
+        let test = panel()
+            .flex_none()
+            .child(title("gauge", "Test my controls"))
+            .child(text(
+                "Starts its own loads, turns each control on them, measures what changed and puts \
+                 everything back. Your apps are not limited.",
+                13.,
+                t.t2,
+            ))
+            .child(
+                div().flex().child(
+                    button(
+                        &t,
+                        "self-test",
+                        "gauge",
+                        if running {
+                            "Testing..."
+                        } else {
+                            "Start the test"
+                        },
+                        Look::Main,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !running {
+                            this.dialog = Some(Dialog::SelfTest);
+                            cx.notify();
+                        }
+                    })),
+                ),
+            );
+
         div()
             .id("safety")
             .flex()
@@ -224,6 +256,7 @@ impl Conn {
                     .child(guard.flex_1())
                     .child(floor.flex_1()),
             )
+            .child(test)
             .child(history)
             .into_any_element()
     }

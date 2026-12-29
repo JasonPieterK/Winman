@@ -1,0 +1,1064 @@
+//! "Test my controls": Conn starts its own loads, turns each control on them
+//! through the same worker the buttons use, measures what changed and puts
+//! everything back. Nothing of yours is limited.
+//!
+//! A line says PASS only when the number moved. READ BACK means Windows says it
+//! holds the setting but the effect was not measured.
+
+mod load;
+
+use std::collections::BTreeMap;
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::windows::io::AsHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command as Program, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use conn_core::limits::{GPU_CLASSES, GPU_HIGH, GPU_LOW, Limits};
+use conn_core::win::{engine, facts, gpupref};
+use conn_core::{App, Sampler};
+use conn_power::{apps, nvapi, nvml, process};
+use futures::channel::mpsc::UnboundedReceiver;
+
+use crate::worker::{self, Command, Event};
+
+pub use load::run as run_load;
+
+const NO_WINDOW: u32 = 0x0800_0000;
+const MB: u64 = 1024 * 1024;
+/// The graphics checks draw to these, each its own program to Windows.
+const PROFILE_OF_TEST: &str = "Conn self test";
+
+/// One program of the test.
+struct Load {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+    /// Its file name, which is how Conn knows it.
+    key: String,
+    exe: PathBuf,
+}
+
+impl Load {
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn read_lines(child: &mut Child) -> io::Result<Receiver<String>> {
+    let out = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("no pipe"))?;
+    let (send, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(lines)
+}
+
+/// The test's side of the worker, plus what it last said.
+struct Rig {
+    commands: Sender<Command>,
+    events: UnboundedReceiver<Event>,
+    folder: PathBuf,
+    apps: Vec<App>,
+    refused: Vec<String>,
+    status: BTreeMap<String, Vec<(bool, String)>>,
+    released: Option<String>,
+    report: Report,
+}
+
+struct Report {
+    file: Option<std::fs::File>,
+    passed: u32,
+    failed: u32,
+    untested: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Verdict {
+    Pass,
+    Fail,
+    Unclear,
+    /// Windows holds the setting; the effect was not measured.
+    ReadBack,
+    CannotTest,
+}
+
+impl Report {
+    fn line(&mut self, words: &str) {
+        let mut out = io::stdout();
+        let _ = writeln!(out, "{words}").and_then(|()| out.flush());
+        if let Some(file) = &mut self.file {
+            let _ = write!(file, "{words}\r\n");
+        }
+    }
+
+    fn result(&mut self, name: &str, verdict: Verdict, detail: &str) {
+        let word = match verdict {
+            Verdict::Pass => {
+                self.passed += 1;
+                "PASS"
+            }
+            Verdict::Fail => {
+                self.failed += 1;
+                "FAIL"
+            }
+            Verdict::Unclear => {
+                self.untested += 1;
+                "UNCLEAR"
+            }
+            Verdict::ReadBack => {
+                self.untested += 1;
+                "READ BACK"
+            }
+            Verdict::CannotTest => {
+                self.untested += 1;
+                "CAN'T TEST"
+            }
+        };
+        self.line(&format!("{word:<11}{name}: {detail}"));
+    }
+}
+
+fn pass_if(good: bool) -> Verdict {
+    if good { Verdict::Pass } else { Verdict::Fail }
+}
+
+impl Rig {
+    /// Let time pass, keeping the worker and its hang guard fed.
+    fn wait(&mut self, time: Duration) {
+        let end = Instant::now() + time;
+        loop {
+            let _ = self.commands.send(Command::Heartbeat);
+            while let Ok(event) = self.events.try_recv() {
+                match event {
+                    Event::Sample { apps, .. } => self.apps = apps,
+                    Event::Refused(words) => self.refused.extend(words),
+                    Event::GpuStatus(status) => self.status = status,
+                    Event::Cleared(why) => self.released = Some(why),
+                    _ => {}
+                }
+            }
+            if Instant::now() >= end {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+
+    fn seconds(&mut self, seconds: u64) {
+        self.wait(Duration::from_secs(seconds));
+    }
+
+    /// Start a copy of Conn under a name of its own and wait until it says so.
+    fn load(&mut self, name: &str, args: &[&str]) -> io::Result<(Load, String)> {
+        let exe = self.folder.join(name);
+        if !exe.exists() {
+            std::fs::copy(std::env::current_exe()?, &exe)?;
+        }
+        let mut child = Program::new(&exe)
+            .arg("--load")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .creation_flags(NO_WINDOW)
+            .spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("no pipe"))?;
+        let lines = read_lines(&mut child)?;
+        let mut load = Load {
+            child,
+            stdin,
+            lines,
+            key: name.to_lowercase(),
+            exe,
+        };
+        let ready = self.answer(&mut load, "ready", 30)?;
+        Ok((load, ready))
+    }
+
+    /// The next line of a load, without its first word, which must be `word`.
+    fn answer(&mut self, load: &mut Load, word: &str, limit: u64) -> io::Result<String> {
+        let end = Instant::now() + Duration::from_secs(limit);
+        while Instant::now() < end {
+            if let Ok(line) = load.lines.try_recv() {
+                return match line.split_once(' ') {
+                    Some((first, rest)) if first == word => Ok(rest.to_owned()),
+                    None if line == word => Ok(String::new()),
+                    _ => Err(io::Error::other(line)),
+                };
+            }
+            self.wait(Duration::from_millis(100));
+        }
+        Err(io::Error::other(format!(
+            "a test program did not answer '{word}'"
+        )))
+    }
+
+    fn send(load: &mut Load, line: &str) -> io::Result<()> {
+        writeln!(load.stdin, "{line}")?;
+        load.stdin.flush()
+    }
+
+    fn want(&mut self, limits: &[(&Load, Limits)]) {
+        let wanted = limits
+            .iter()
+            .map(|(load, l)| (load.key.clone(), l.clone()))
+            .collect();
+        self.refused.clear();
+        let _ = self.commands.send(Command::Want {
+            wanted,
+            chosen: Vec::new(),
+        });
+    }
+
+    fn all_off(&mut self) {
+        let _ = self.commands.send(Command::AllOff);
+        self.seconds(2);
+    }
+
+    /// Processor share and loaded memory of a load, averaged over a few reads.
+    fn use_of(&mut self, key: &str) -> (f32, u64) {
+        let (mut cpu, mut ram, mut reads) = (0.0, 0, 0u32);
+        for _ in 0..3 {
+            self.wait(Duration::from_millis(1100));
+            if let Some(app) = self.apps.iter().find(|a| a.key == key) {
+                cpu += app.cpu;
+                ram += app.ram;
+                reads += 1;
+            }
+        }
+        let reads = reads.max(1);
+        (cpu / reads as f32, ram / u64::from(reads))
+    }
+
+    fn refusals(&self) -> String {
+        if self.refused.is_empty() {
+            String::new()
+        } else {
+            format!(" Windows said: {}.", self.refused.join("; "))
+        }
+    }
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// Read something of a running load.
+fn look<T>(
+    load: &Load,
+    read: impl FnOnce(std::os::windows::io::BorrowedHandle<'_>) -> T,
+) -> Option<T> {
+    let handle = apps::open(load.pid()).ok()?;
+    Some(read(handle.as_handle()))
+}
+
+fn processor_checks(rig: &mut Rig) -> io::Result<()> {
+    let threads = cores().to_string();
+    let (burn, _) = rig.load("conn-load-cpu.exe", &["cpu", &threads])?;
+    rig.seconds(3);
+    let (before, _) = rig.use_of(&burn.key);
+    if before < 40.0 {
+        let why = format!("the PC is busy; the test load only got {before:.0}%");
+        rig.report.result("CPU limit", Verdict::CannotTest, &why);
+    } else {
+        rig.want(&[(
+            &burn,
+            Limits {
+                cpu: 25,
+                ..Limits::default()
+            },
+        )]);
+        rig.seconds(3);
+        let (capped, _) = rig.use_of(&burn.key);
+        let refused = rig.refusals();
+        rig.all_off();
+        rig.seconds(2);
+        let (after, _) = rig.use_of(&burn.key);
+        let good = capped < 33.0 && after > before * 0.7;
+        let detail =
+            format!("{before:.0}% used, {capped:.0}% at 25%, {after:.0}% after ALL OFF.{refused}");
+        rig.report.result("CPU limit", pass_if(good), &detail);
+
+        if cores() >= 2 {
+            rig.want(&[(
+                &burn,
+                Limits {
+                    cores: 1,
+                    ..Limits::default()
+                },
+            )]);
+            rig.seconds(3);
+            let (one, _) = rig.use_of(&burn.key);
+            let refused = rig.refusals();
+            rig.all_off();
+            let share = 100.0 / cores() as f32;
+            let detail = format!("one core is {share:.0}%, it used {one:.0}%.{refused}");
+            rig.report
+                .result("Cores", pass_if(one < share + 8.0), &detail);
+        }
+    }
+
+    // Priority only shows while two programs want the same cores.
+    let (other, _) = rig.load("conn-load-cpu2.exe", &["cpu", &threads])?;
+    rig.seconds(3);
+    let (even, _) = rig.use_of(&other.key);
+    rig.want(&[(
+        &other,
+        Limits {
+            priority: 0,
+            ..Limits::default()
+        },
+    )]);
+    rig.seconds(3);
+    let (low, _) = rig.use_of(&other.key);
+    let holds = look(&other, apps::class) == Some(Some(0));
+    rig.all_off();
+    let detail = format!("two equal loads: {even:.0}% before, {low:.0}% at Low priority.");
+    rig.report
+        .result("CPU priority", pass_if(holds && low < even * 0.6), &detail);
+
+    rig.want(&[(
+        &other,
+        Limits {
+            efficiency: true,
+            disk_low: true,
+            ..Limits::default()
+        },
+    )]);
+    rig.seconds(2);
+    let efficient = look(&other, apps::efficiency) == Some(true);
+    let disk = look(&other, apps::io_priority).flatten();
+    let refused = rig.refusals();
+    rig.all_off();
+    for (name, held) in [
+        ("Efficiency mode", efficient),
+        ("Low disk priority", disk.is_some_and(|level| level < 2)),
+    ] {
+        let verdict = if held {
+            Verdict::ReadBack
+        } else {
+            Verdict::Fail
+        };
+        let detail = format!(
+            "Windows {} it.{refused}",
+            if held { "holds" } else { "does not hold" }
+        );
+        rig.report.result(name, verdict, &detail);
+    }
+
+    rig.want(&[(
+        &other,
+        Limits {
+            paused: true,
+            ..Limits::default()
+        },
+    )]);
+    rig.seconds(3);
+    let (paused, _) = rig.use_of(&other.key);
+    rig.all_off();
+    rig.seconds(2);
+    let (resumed, _) = rig.use_of(&other.key);
+    let detail = format!("{paused:.0}% while paused, {resumed:.0}% after.");
+    rig.report
+        .result("Pause", pass_if(paused < 2.0 && resumed > 10.0), &detail);
+    Ok(())
+}
+
+fn memory_checks(rig: &mut Rig) -> io::Result<()> {
+    let (mut held, _) = rig.load("conn-load-ram.exe", &["memory", "600"])?;
+    rig.seconds(3);
+    let (_, before) = rig.use_of(&held.key);
+    rig.want(&[(
+        &held,
+        Limits {
+            ram_loaded: Some(256 * MB),
+            ..Limits::default()
+        },
+    )]);
+    rig.seconds(3);
+    let (_, capped) = rig.use_of(&held.key);
+    let refused = rig.refusals();
+    rig.all_off();
+    rig.seconds(2);
+    let (_, after) = rig.use_of(&held.key);
+    let detail = format!(
+        "{} MB in RAM, {} MB at a 256 MB cap, {} MB after.{refused}",
+        before / MB,
+        capped / MB,
+        after / MB
+    );
+    let good = before > 500 * MB && capped < 320 * MB && after > 500 * MB;
+    rig.report.result("RAM in use cap", pass_if(good), &detail);
+
+    rig.want(&[(
+        &held,
+        Limits {
+            ram_total: Some(1024 * MB),
+            ..Limits::default()
+        },
+    )]);
+    rig.seconds(2);
+    Rig::send(&mut held, "more 800")?;
+    let under = rig.answer_line(&mut held)?;
+    let refused = rig.refusals();
+    rig.all_off();
+    Rig::send(&mut held, "more 800")?;
+    let after = rig.answer_line(&mut held)?;
+    let detail = format!(
+        "asking 800 MB more under a 1 GB cap was {}; after ALL OFF it was {}.{refused}",
+        if under == "fail" {
+            "refused"
+        } else {
+            "allowed"
+        },
+        if after == "ok" { "allowed" } else { "refused" }
+    );
+    rig.report.result(
+        "RAM total cap",
+        pass_if(under == "fail" && after == "ok"),
+        &detail,
+    );
+    rig.report.result(
+        "Upload cap",
+        Verdict::CannotTest,
+        "it needs a real upload to the internet, which the proof test did",
+    );
+    Ok(())
+}
+
+impl Rig {
+    fn answer_line(&mut self, load: &mut Load) -> io::Result<String> {
+        let end = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < end {
+            if let Ok(line) = load.lines.try_recv() {
+                return Ok(line);
+            }
+            self.wait(Duration::from_millis(100));
+        }
+        Err(io::Error::other("a test program did not answer"))
+    }
+
+    fn work(&mut self, load: &mut Load, steps: u32) -> io::Result<()> {
+        Self::send(load, &format!("load {steps}"))?;
+        self.answer(load, "ok", 30).map(drop)
+    }
+
+    fn frames(&mut self, load: &mut Load, seconds: u32) -> io::Result<f64> {
+        Self::send(load, &format!("go {seconds}"))?;
+        self.rate(load)
+    }
+
+    fn rate(&mut self, load: &mut Load) -> io::Result<f64> {
+        let value = self.answer(load, "fps", 60)?;
+        value
+            .parse()
+            .map_err(|_| io::Error::other("bad frame rate"))
+    }
+
+    fn both(&mut self, first: &mut Load, second: &mut Load) -> io::Result<(f64, f64)> {
+        Self::send(first, "go 6")?;
+        Self::send(second, "go 6")?;
+        Ok((self.rate(first)?, self.rate(second)?))
+    }
+}
+
+fn share(first: f64, second: f64) -> f64 {
+    first / (first + second).max(0.1)
+}
+
+/// A move in share smaller than this is noise.
+const USEFUL: f64 = 0.10;
+
+struct Graphics {
+    software: bool,
+}
+
+impl Graphics {
+    fn renderer(&self, rig: &mut Rig, name: &str, x: u32) -> io::Result<(Load, String)> {
+        let x = x.to_string();
+        let mut args = vec!["gpu", x.as_str()];
+        if self.software {
+            args.push("software");
+        }
+        rig.load(name, &args)
+    }
+
+    /// A software adapter proves only that the checks run.
+    fn judged(&self, verdict: Verdict) -> Verdict {
+        if self.software {
+            Verdict::CannotTest
+        } else {
+            verdict
+        }
+    }
+
+    fn note(&self) -> &'static str {
+        if self.software {
+            " Drawn by Windows without a graphics card, so this shows only that the check runs."
+        } else {
+            ""
+        }
+    }
+}
+
+fn gpu_priority(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
+    let (mut first, _) = gpu.renderer(rig, "conn-load-gpu1.exe", 40)?;
+    // Work per frame that lets one load draw about 60 frames a second.
+    let mut steps = 200;
+    for _ in 0..2 {
+        rig.work(&mut first, steps)?;
+        let rate = rig.frames(&mut first, 2)?;
+        steps = (f64::from(steps) * rate / 60.0).clamp(10.0, 20_000.0) as u32;
+    }
+    rig.work(&mut first, steps)?;
+    let (mut second, _) = gpu.renderer(rig, "conn-load-gpu2.exe", 400)?;
+    rig.work(&mut second, steps)?;
+    rig.seconds(2);
+
+    let limits = |level: usize| Limits {
+        gpu: level,
+        ..Limits::default()
+    };
+    let even = rig.both(&mut first, &mut second)?;
+    rig.want(&[(&first, limits(GPU_HIGH)), (&second, limits(GPU_LOW))]);
+    rig.seconds(2);
+    let confirmed = look(&first, apps::gpu_class).flatten() == Some(GPU_CLASSES[GPU_HIGH])
+        && look(&second, apps::gpu_class).flatten() == Some(GPU_CLASSES[GPU_LOW]);
+    let refused = rig.refusals();
+    let up_first = rig.both(&mut first, &mut second)?;
+    rig.want(&[(&first, limits(GPU_LOW)), (&second, limits(GPU_HIGH))]);
+    rig.seconds(2);
+    let up_second = rig.both(&mut first, &mut second)?;
+    rig.all_off();
+
+    let gain_first = share(up_first.0, up_first.1) - share(even.0, even.1);
+    let gain_second = share(up_second.1, up_second.0) - share(even.1, even.0);
+    let verdict = match (gain_first >= USEFUL, gain_second >= USEFUL) {
+        (true, true) => Verdict::Pass,
+        (false, false) => Verdict::Fail,
+        _ => Verdict::Unclear,
+    };
+    let verdict = if confirmed { verdict } else { Verdict::Fail };
+    let detail = format!(
+        "fps equal {:.0}/{:.0}, first High {:.0}/{:.0}, second High {:.0}/{:.0}. Windows {} the \
+         setting.{refused}{}",
+        even.0,
+        even.1,
+        up_first.0,
+        up_first.1,
+        up_second.0,
+        up_second.1,
+        if confirmed {
+            "confirms"
+        } else {
+            "did not keep"
+        },
+        gpu.note()
+    );
+    rig.report
+        .result("GPU priority (High and Low)", gpu.judged(verdict), &detail);
+
+    // What boosting one app alone does, with the other left as it is.
+    let even = rig.both(&mut first, &mut second)?;
+    rig.want(&[(&first, limits(GPU_HIGH))]);
+    rig.seconds(2);
+    let high = rig.both(&mut first, &mut second)?;
+    rig.all_off();
+    let gain = share(high.0, high.1) - share(even.0, even.1);
+    let restored = look(&first, apps::gpu_class).flatten() == Some(2);
+    let detail = format!(
+        "{:.0}/{:.0} to {:.0}/{:.0} fps, {:+.0} points of the card.{}{}",
+        even.0,
+        even.1,
+        high.0,
+        high.1,
+        gain * 100.0,
+        if restored {
+            ""
+        } else {
+            " It was not put back."
+        },
+        gpu.note()
+    );
+    let verdict = if !restored {
+        Verdict::Fail
+    } else if gain >= USEFUL {
+        Verdict::Pass
+    } else {
+        Verdict::Unclear
+    };
+    rig.report
+        .result("GPU priority (High only)", gpu.judged(verdict), &detail);
+    Ok(())
+}
+
+/// Start the load afresh, since the driver reads a cap as a program starts.
+fn fresh_fps(rig: &mut Rig, gpu: &Graphics, name: &str) -> io::Result<(Load, f64)> {
+    let (mut load, _) = gpu.renderer(rig, name, 40)?;
+    rig.work(&mut load, 10)?;
+    let fps = rig.frames(&mut load, 4)?;
+    Ok((load, fps))
+}
+
+fn frame_cap(rig: &mut Rig, gpu: &Graphics, name: &str, title: &str) -> io::Result<()> {
+    let (load, before) = fresh_fps(rig, gpu, name)?;
+    if before <= 45.0 {
+        let why = format!("the load is already held to {before:.0} fps; turn V-Sync off");
+        rig.report.result(title, Verdict::CannotTest, &why);
+        return Ok(());
+    }
+    let limits = Limits {
+        fps: Some(30),
+        ..Limits::default()
+    };
+    rig.want(&[(&load, limits.clone())]);
+    rig.seconds(3);
+    if nvapi::stored_cap(name) != Some(30) {
+        let why = rig
+            .status
+            .get(&load.key)
+            .and_then(|lines| lines.iter().find(|l| !l.0))
+            .map_or_else(
+                || "NVIDIA did not keep the setting.".to_owned(),
+                |l| l.1.clone(),
+            );
+        rig.all_off();
+        rig.report.result(title, Verdict::Fail, &why);
+        return Ok(());
+    }
+    drop(load);
+    let (load, capped) = fresh_fps(rig, gpu, name)?;
+    rig.all_off();
+    drop(load);
+    let (_, after) = fresh_fps(rig, gpu, name)?;
+    let good = (24.0..=34.0).contains(&capped) && after > 45.0;
+    let detail = format!("{before:.0} fps, {capped:.0} at a 30 cap, {after:.0} after ALL OFF.");
+    rig.report.result(title, pass_if(good), &detail);
+    Ok(())
+}
+
+fn frame_caps(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
+    const NEW: &str = "Frame cap";
+    const KNOWN: &str = "Frame cap on an app NVIDIA already knows";
+    if gpu.software || nvapi::stored_cap("conn-load-fps.exe").is_none() && !has_nvidia() {
+        for title in [NEW, KNOWN] {
+            let why = "needs an NVIDIA card; AMD and Intel frame caps are not built";
+            rig.report.result(title, Verdict::CannotTest, why);
+        }
+        return Ok(());
+    }
+    frame_cap(rig, gpu, "conn-load-fps.exe", NEW)?;
+    // Games and browsers come with a profile of their own. Make one the same
+    // way, holding a limit that must come back afterwards.
+    let name = "conn-load-fps2.exe";
+    if let Err(e) = nvapi::set_frame_cap(PROFILE_OF_TEST, name, 200) {
+        let why = format!("could not make a profile to test with: {e}");
+        rig.report.result(KNOWN, Verdict::CannotTest, &why);
+        return Ok(());
+    }
+    let done = frame_cap(rig, gpu, name, KNOWN);
+    let left = nvapi::stored_cap(name);
+    let _ = nvapi::remove_profile(PROFILE_OF_TEST);
+    done?;
+    let detail = format!("the app's own limit of 200 reads {left:?} afterwards");
+    rig.report
+        .result("Frame cap restore", pass_if(left == Some(200)), &detail);
+    Ok(())
+}
+
+fn has_nvidia() -> bool {
+    facts::read()
+        .gpu
+        .iter()
+        .any(|(name, _)| *name == "Core clock")
+}
+
+fn power_limit(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
+    const NAME: &str = "GPU power limit";
+    let range = engine::Engine::gpu_power();
+    let Some(range) = range.filter(|_| !gpu.software) else {
+        let why = "no NVIDIA card with a power limit that can be set";
+        rig.report.result(NAME, Verdict::CannotTest, why);
+        return Ok(());
+    };
+    if !process::is_elevated() {
+        let why = "run Conn as administrator to include it";
+        rig.report.result(NAME, Verdict::CannotTest, why);
+        return Ok(());
+    }
+    // About 70 percent of the default, or the card's lowest.
+    let target = range
+        .steps()
+        .into_iter()
+        .rfind(|(percent, _)| *percent >= 70)
+        .map_or(range.min, |(_, mw)| mw);
+    let (mut load, _) = gpu.renderer(rig, "conn-load-gpu1.exe", 40)?;
+    rig.work(&mut load, 6000)?;
+    let peak = |rig: &mut Rig, load: &mut Load| -> io::Result<u32> {
+        Rig::send(load, "go 8")?;
+        let mut most = 0;
+        for _ in 0..12 {
+            rig.wait(Duration::from_millis(500));
+            most = most.max(nvml::draw().unwrap_or(0));
+        }
+        rig.rate(load)?;
+        Ok(most)
+    };
+    let free = peak(rig, &mut load)?;
+    let _ = rig.commands.send(Command::GpuPower(Some(target)));
+    rig.seconds(2);
+    let now = engine::Engine::gpu_power().map_or(0, |r| r.now);
+    let held = peak(rig, &mut load)?;
+    let _ = rig.commands.send(Command::GpuPower(None));
+    rig.seconds(2);
+    let back = engine::Engine::gpu_power().map_or(0, |r| r.now);
+    let w = |mw: u32| mw / 1000;
+    let kept = now == target && back == range.now;
+    let within = held <= target + target / 10;
+    let tested = free > target + target / 10;
+    let verdict = match (kept && within, tested) {
+        (false, _) => Verdict::Fail,
+        (true, true) => Verdict::Pass,
+        (true, false) => Verdict::ReadBack,
+    };
+    let detail = format!(
+        "the card confirms {} W (asked {} W); under load it drew {} W before and {} W limited; \
+         {} W again afterwards.{}",
+        w(now),
+        w(target),
+        w(free),
+        w(held),
+        w(back),
+        if tested {
+            ""
+        } else {
+            " The load never drew more than the limit, so its effect is not shown."
+        }
+    );
+    rig.report.result(NAME, verdict, &detail);
+    Ok(())
+}
+
+fn card_choice(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
+    const NAME: &str = "Which graphics card";
+    let cards = gpupref::cards();
+    let (probe, first) = rig.load("conn-load-card.exe", &["card"])?;
+    let exe = probe.exe.to_string_lossy().into_owned();
+    drop(probe);
+    let choose = |rig: &mut Rig, choice: usize| {
+        let _ = rig.commands.send(Command::GpuChoice {
+            path: exe.clone(),
+            choice,
+        });
+        rig.seconds(1);
+        gpupref::read()
+            .get(&exe.to_lowercase())
+            .copied()
+            .unwrap_or(0)
+    };
+    let saving = choose(rig, 1);
+    let (_, on_saving) = rig.load("conn-load-card.exe", &["card"])?;
+    let fast = choose(rig, 2);
+    let (_, on_fast) = rig.load("conn-load-card.exe", &["card"])?;
+    let cleared = choose(rig, 0);
+    if saving != 1 || fast != 2 || cleared != 0 {
+        let why = "Windows did not keep or clear the choice";
+        rig.report.result(NAME, Verdict::Fail, why);
+    } else if cards < 2 || gpu.software {
+        let why = format!(
+            "this PC has one graphics card ({first}); the choice was saved, read back and removed"
+        );
+        rig.report.result(NAME, Verdict::CannotTest, &why);
+    } else {
+        let detail = format!("Power saving drew on {on_saving}, High performance on {on_fast}");
+        rig.report
+            .result(NAME, pass_if(on_saving != on_fast), &detail);
+    }
+    Ok(())
+}
+
+/// Conn is killed with a limit on. Its hang guard has to take the limit off.
+fn killed(rig: &mut Rig) -> io::Result<()> {
+    const NAME: &str = "Restore when Conn is killed";
+    let threads = cores().to_string();
+    let (burn, _) = rig.load("conn-load-kill.exe", &["cpu", &threads])?;
+    rig.seconds(3);
+    let (before, _) = rig.use_of(&burn.key);
+    let mut holder = Program::new(std::env::current_exe()?)
+        .args(["--selftest-hold", &burn.key])
+        .env("CONN_DATA", rig.folder.join("hold"))
+        .stdout(Stdio::piped())
+        .creation_flags(NO_WINDOW)
+        .spawn()?;
+    let lines = read_lines(&mut holder)?;
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && lines.try_recv().is_err() {
+        rig.wait(Duration::from_millis(100));
+    }
+    rig.seconds(3);
+    let (capped, _) = rig.use_of(&burn.key);
+    holder.kill()?;
+    let _ = holder.wait();
+    rig.seconds(5);
+    let (after, _) = rig.use_of(&burn.key);
+    let detail =
+        format!("{before:.0}% used, {capped:.0}% limited, {after:.0}% after Conn was killed");
+    if before < 40.0 {
+        rig.report.result(NAME, Verdict::CannotTest, &detail);
+    } else {
+        rig.report.result(
+            NAME,
+            pass_if(capped < 33.0 && after > before * 0.7),
+            &detail,
+        );
+    }
+    Ok(())
+}
+
+/// The second Conn of [`killed`]: hold one limit until it is killed.
+pub fn hold(key: &str) {
+    let (send, events) = futures::channel::mpsc::unbounded();
+    let commands = worker::start(false, send);
+    let mut rig = Rig {
+        commands,
+        events,
+        folder: std::env::temp_dir(),
+        apps: Vec::new(),
+        refused: Vec::new(),
+        status: BTreeMap::new(),
+        released: None,
+        report: Report {
+            file: None,
+            passed: 0,
+            failed: 0,
+            untested: 0,
+        },
+    };
+    rig.seconds(3);
+    let limits = Limits {
+        cpu: 25,
+        ..Limits::default()
+    };
+    let _ = rig.commands.send(Command::Want {
+        wanted: BTreeMap::from([(key.to_owned(), limits)]),
+        chosen: Vec::new(),
+    });
+    rig.seconds(2);
+    rig.report.line("held");
+    // The test kills this long before the time is up.
+    rig.seconds(90);
+}
+
+/// A browser is many programs, some walled off. Only run when the browser is
+/// closed, so that nothing of yours is limited.
+fn browser(rig: &mut Rig) -> io::Result<()> {
+    const NAME: &str = "Limits on a whole browser";
+    let found = [
+        (
+            "ProgramFiles",
+            r"Google\Chrome\Application\chrome.exe",
+            "chrome.exe",
+        ),
+        (
+            "ProgramFiles(x86)",
+            r"Microsoft\Edge\Application\msedge.exe",
+            "msedge.exe",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(variable, tail, key)| {
+        let exe = PathBuf::from(std::env::var_os(variable)?).join(tail);
+        let running = rig.apps.iter().any(|a| a.key == key);
+        (exe.exists() && !running).then_some((exe, key))
+    });
+    let Some((exe, key)) = found else {
+        let why = "Chrome and Edge are open or missing; close one of them to include this";
+        rig.report.result(NAME, Verdict::CannotTest, why);
+        return Ok(());
+    };
+    let profile = rig.folder.join("browser");
+    std::fs::create_dir_all(&profile)?;
+    let page = profile.join("busy.html");
+    std::fs::write(
+        &page,
+        "<script>const s='for(;;){}';const u=URL.createObjectURL(new Blob([s]));\
+         for(let i=0;i<8;i++)new Worker(u);</script>",
+    )?;
+    let mut child = Program::new(exe)
+        .args([
+            "--headless=new",
+            "--no-first-run",
+            "--disable-background-mode",
+        ])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg(format!(
+            "file:///{}",
+            page.display().to_string().replace('\\', "/")
+        ))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut before = (0.0, 0);
+    for _ in 0..20 {
+        before = rig.use_of(key);
+        if before.0 > 45.0 {
+            break;
+        }
+    }
+    let limits = Limits {
+        cpu: 25,
+        ram_loaded: Some(400 * MB),
+        ..Limits::default()
+    };
+    rig.refused.clear();
+    let _ = rig.commands.send(Command::Want {
+        wanted: BTreeMap::from([(key.to_owned(), limits)]),
+        chosen: Vec::new(),
+    });
+    rig.seconds(10);
+    let after = rig.use_of(key);
+    let count = rig
+        .apps
+        .iter()
+        .find(|a| a.key == key)
+        .map_or(0, |a| a.procs.len());
+    let refused = rig.refusals();
+    rig.all_off();
+    let _ = Program::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .creation_flags(NO_WINDOW)
+        .output();
+    let _ = child.wait();
+    let detail = format!(
+        "{key}, {count} processes: {:.0}% and {} MB before, {:.0}% and {} MB under a 25% CPU and \
+         400 MB cap.{refused}",
+        before.0,
+        before.1 / MB,
+        after.0,
+        after.1 / MB
+    );
+    if before.0 < 45.0 {
+        rig.report.result(NAME, Verdict::CannotTest, &detail);
+    } else {
+        rig.report
+            .result(NAME, pass_if(after.0 < 40.0 && after.1 < before.1), &detail);
+    }
+    Ok(())
+}
+
+fn check(rig: &mut Rig, name: &str, test: impl FnOnce(&mut Rig) -> io::Result<()>) {
+    rig.report.line(&format!("... testing {name}"));
+    if let Err(e) = test(rig) {
+        rig.all_off();
+        rig.report
+            .result(name, Verdict::Fail, &format!("the check stopped: {e}"));
+    }
+}
+
+fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
+    let (send, events) = futures::channel::mpsc::unbounded();
+    let commands = worker::start(false, send);
+    let mut rig = Rig {
+        commands,
+        events,
+        folder: folder.to_path_buf(),
+        apps: Vec::new(),
+        refused: Vec::new(),
+        status: BTreeMap::new(),
+        released: None,
+        report,
+    };
+    // The loads are busy on purpose; that is not a hang.
+    let _ = rig.commands.send(Command::Guard(false));
+    rig.seconds(3);
+    let sampler = Sampler::new();
+    let card = sampler.gpu_name().unwrap_or_else(|| "none".to_owned());
+    let software = software || card.contains("Microsoft Basic");
+    rig.report.line(&format!(
+        "Conn {} self test. {}, {} logical cores, graphics: {card}, administrator: {}.",
+        env!("CARGO_PKG_VERSION"),
+        conn_core::system_name(),
+        cores(),
+        if process::is_elevated() { "yes" } else { "no" }
+    ));
+    let gpu = Graphics { software };
+    check(&mut rig, "CPU controls", processor_checks);
+    check(&mut rig, "RAM controls", memory_checks);
+    check(&mut rig, "GPU priority", |rig| gpu_priority(rig, &gpu));
+    check(&mut rig, "Frame cap", |rig| frame_caps(rig, &gpu));
+    check(&mut rig, "GPU power limit", |rig| power_limit(rig, &gpu));
+    check(&mut rig, "Which graphics card", |rig| {
+        card_choice(rig, &gpu)
+    });
+    check(&mut rig, "Browser", browser);
+    check(&mut rig, "Restore", killed);
+    rig.all_off();
+    let leftover = engine::has_saved_caps() || rig.released.is_some();
+    let detail = match &rig.released {
+        Some(why) => format!("the hang guard stepped in: {why}"),
+        None if leftover => "a frame cap is still on the list".to_owned(),
+        None => "no saved change is left".to_owned(),
+    };
+    rig.report.result("ALL OFF", pass_if(!leftover), &detail);
+    let summary = format!(
+        "{} passed, {} failed, {} not proven or not testable here.",
+        rig.report.passed, rig.report.failed, rig.report.untested
+    );
+    rig.report.line(&summary);
+    rig.report.failed
+}
+
+/// `conn --selftest [--report <file>] [--software]`. Returns the exit code.
+pub fn run(args: &[String]) -> i32 {
+    let file = args
+        .iter()
+        .position(|a| a == "--report")
+        .and_then(|i| args.get(i + 1));
+    let folder = std::env::temp_dir().join(format!("conn-selftest-{}", std::process::id()));
+    // Its own lists and journal, so the real app's are never touched.
+    if std::env::var_os("CONN_DATA").is_none() {
+        let again = std::env::current_exe().and_then(|exe| {
+            Program::new(exe)
+                .arg("--selftest")
+                .args(args)
+                .env("CONN_DATA", folder.join("data"))
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+        return again.map_or(2, |status| status.code().unwrap_or(2));
+    }
+    if std::fs::create_dir_all(&folder).is_err() {
+        return 2;
+    }
+    let report = Report {
+        file: file.and_then(|path| std::fs::File::create(path).ok()),
+        passed: 0,
+        failed: 0,
+        untested: 0,
+    };
+    let failed = run_all(report, &folder, args.iter().any(|a| a == "--software"));
+    let _ = std::fs::remove_dir_all(&folder);
+    i32::from(failed > 0)
+}

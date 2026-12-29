@@ -242,6 +242,7 @@ enum Dialog {
     FindLock,
     RunOther,
     ClearHistory,
+    SelfTest,
     Note {
         key: String,
     },
@@ -353,6 +354,8 @@ pub struct Conn {
     trend: conn_core::marks::Trend,
     /// The program whose share the history's processor graph shows.
     follow: Option<String>,
+    /// The lines of a self test that is running.
+    testing: Option<Vec<String>>,
     /// Per app, whether its graphics limits took.
     gpu_status: std::collections::BTreeMap<String, Vec<(bool, String)>>,
     /// Apps whose memory has grown steadily.
@@ -482,6 +485,7 @@ impl Conn {
             held: None,
             trend: conn_core::marks::Trend::default(),
             follow: None,
+            testing: None,
             gpu_status: std::collections::BTreeMap::new(),
             growing: std::collections::HashSet::new(),
             cards: 0,
@@ -635,6 +639,24 @@ impl Conn {
             Event::CardPower(card) => self.card_power = card,
             Event::CpuCeiling(percent) => self.cpu_ceiling = percent,
             Event::GpuStatus(status) => self.gpu_status = status,
+            Event::SelfTest(line) => {
+                self.notice = Some(line.clone());
+                self.testing.get_or_insert_default().push(line);
+            }
+            Event::SelfTestDone => {
+                let lines = self
+                    .testing
+                    .take()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|l| !l.starts_with("..."))
+                    .collect();
+                self.notice = None;
+                self.dialog = Some(Dialog::Found {
+                    title: "Self test".to_owned(),
+                    lines,
+                });
+            }
             Event::Facts(facts) => self.facts = *facts,
             Event::GpuChoices { cards, choices } => {
                 self.cards = cards;
@@ -1107,6 +1129,14 @@ impl Conn {
             Some(Dialog::Note { key, .. }) => {
                 let note = self.input.clone();
                 self.set_note(&key, &note);
+            }
+            Some(Dialog::SelfTest) => {
+                self.all_off();
+                let folder = processes::documents().unwrap_or_else(std::env::temp_dir);
+                let _ = std::fs::create_dir_all(&folder);
+                self.testing = Some(Vec::new());
+                self.note("Started the self test");
+                self.send(Command::SelfTest(folder.join("Conn self test.txt")));
             }
             Some(Dialog::ClearHistory) => {
                 self.records.clear();
@@ -1876,6 +1906,15 @@ impl Conn {
                 vec![row("power", "Their programs", "All closed")],
                 "Everything they have not saved is lost. There is no undo.",
                 "Sign them out",
+            ),
+            Dialog::SelfTest => (
+                "Test my controls?".to_owned(),
+                vec![
+                    row("gauge", "Takes", "About 3 minutes"),
+                    row("save", "Report", "Documents, Conn self test.txt"),
+                ],
+                "Puts ALL OFF, then loads the processor, memory and graphics card hard. Small windows open. Close games and browsers first and do not use the PC. Run as administrator to include the power limit.",
+                "Start",
             ),
             Dialog::ClearHistory => (
                 "Clear the history?".to_owned(),

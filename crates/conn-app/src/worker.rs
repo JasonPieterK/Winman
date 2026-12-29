@@ -58,6 +58,8 @@ pub enum Command {
     ReadFacts,
     /// Delete every record of the past.
     ClearHistory,
+    /// Run the self test and write its report here.
+    SelfTest(std::path::PathBuf),
     /// Which card a program draws with: 0 lets Windows decide.
     GpuChoice {
         path: String,
@@ -164,6 +166,9 @@ pub enum Event {
     Blocked(BTreeMap<String, Vec<String>>),
     /// Per app, whether its graphics limits took, in words.
     GpuStatus(BTreeMap<String, Vec<(bool, String)>>),
+    /// One line from the running self test.
+    SelfTest(String),
+    SelfTestDone,
     /// Limits are gone and the window should show neutral again.
     Cleared(String),
     Notice(String),
@@ -434,6 +439,12 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             Ok(Some(Command::Want { wanted, .. })) => {
                 send(Event::GpuStatus(crate::demo::gpu_status(&wanted)));
             }
+            Ok(Some(Command::SelfTest(_))) => {
+                for line in crate::demo::self_test() {
+                    send(Event::SelfTest(line));
+                }
+                send(Event::SelfTestDone);
+            }
             Ok(Some(Command::Close(gone))) => {
                 connections.retain(|c| *c != gone);
                 send(Event::Connections(connections.clone()));
@@ -552,6 +563,43 @@ fn run_tool(tool: Tool, shells: Vec<u32>) -> Event {
         // Handled by the engine on the worker's own thread.
         Tool::Suspend { .. } | Tool::Priority { .. } => Event::Refused(Vec::new()),
     }
+}
+
+/// The self test runs as a program of its own, so that a fault in it cannot
+/// take the window with it, and with its own lists and journal.
+#[cfg(windows)]
+fn self_test(report: &std::path::Path, events: &UnboundedSender<Event>) {
+    use std::io::{BufRead, BufReader};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command as Program, Stdio};
+
+    let send = |e| events.unbounded_send(e).is_ok();
+    let data = std::env::temp_dir().join("conn-selftest-data");
+    let child = std::env::current_exe().and_then(|exe| {
+        Program::new(exe)
+            .args(["--selftest", "--report"])
+            .arg(report)
+            .env("CONN_DATA", &data)
+            .stdout(Stdio::piped())
+            // No console window.
+            .creation_flags(0x0800_0000)
+            .spawn()
+    });
+    match child {
+        Ok(mut child) => {
+            if let Some(out) = child.stdout.take() {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    send(Event::SelfTest(line));
+                }
+            }
+            let _ = child.wait();
+        }
+        Err(e) => {
+            send(Event::SelfTest(format!("The self test did not start: {e}")));
+        }
+    }
+    let _ = std::fs::remove_dir_all(data);
+    send(Event::SelfTestDone);
 }
 
 #[cfg(windows)]
@@ -787,6 +835,10 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             }
             Ok(Some(Command::ReadFacts)) => {
                 send(Event::Facts(Box::new(win::facts::read())));
+            }
+            Ok(Some(Command::SelfTest(report))) => {
+                let events = events.clone();
+                std::thread::spawn(move || self_test(&report, &events));
             }
             Ok(Some(Command::ClearHistory)) => {
                 if history::rewrite(&history_file, &[]).is_err() {

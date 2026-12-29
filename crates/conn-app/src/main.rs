@@ -9,6 +9,8 @@ mod guard;
 mod install;
 mod mcp;
 #[cfg(windows)]
+mod selftest;
+#[cfg(windows)]
 mod sys;
 #[cfg(windows)]
 mod taskmgr;
@@ -60,6 +62,17 @@ fn main() {
     #[cfg(windows)]
     if let Some(code) = service(&args) {
         std::process::exit(code);
+    }
+
+    #[cfg(windows)]
+    match args.first().map(String::as_str) {
+        Some("--load") => std::process::exit(i32::from(selftest::run_load(&args[1..]).is_err())),
+        Some("--selftest") => std::process::exit(selftest::run(&args[1..])),
+        Some("--selftest-hold") => {
+            selftest::hold(args.get(1).map_or("", String::as_str));
+            return;
+        }
+        _ => {}
     }
 
     if args.first().is_some_and(|a| a == "--mcp") {

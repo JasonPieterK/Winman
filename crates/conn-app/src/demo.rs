@@ -639,3 +639,14 @@ pub fn gpu_status(
     }
     status
 }
+
+/// Sample lines in the shape of a self test report.
+pub fn self_test() -> Vec<String> {
+    [
+        "Sample data: nothing was tested.",
+        "PASS       CPU limit: 96% used, 25% at 25%, 97% after ALL OFF.",
+        "CAN'T TEST GPU power limit: run Conn as administrator to include it",
+    ]
+    .map(str::to_owned)
+    .into()
+}
