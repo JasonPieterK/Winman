@@ -15,7 +15,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
-const EXTRAS: [&str; 3] = [
+pub const EXTRAS: [&str; 3] = [
     "IntelMSR.bin",
     "AMDFamily17.bin",
     "PawnIO-modules-COPYING.txt",

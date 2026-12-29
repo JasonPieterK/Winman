@@ -129,6 +129,10 @@ pub fn replace() -> Result<(), String> {
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::copy(&own, &copy).map(drop))
             .map_err(|e| format!("Conn could not be copied to Program Files: {e}"))?;
+        // The sensor files, if they came with this copy.
+        for extra in crate::install::EXTRAS {
+            let _ = std::fs::copy(own.with_file_name(extra), copy.with_file_name(extra));
+        }
     }
     write(Some(&command))
 }
@@ -141,6 +145,9 @@ pub fn restore() -> Result<(), String> {
     write(None)?;
     // The copy stays if it is the one running now.
     if let Some(copy) = copy_path() {
+        for extra in crate::install::EXTRAS {
+            let _ = std::fs::remove_file(copy.with_file_name(extra));
+        }
         let _ = std::fs::remove_file(&copy);
         if let Some(folder) = copy.parent() {
             let _ = std::fs::remove_dir(folder);

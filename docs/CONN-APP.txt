@@ -78,7 +78,8 @@ address and the signing keys are still placeholders.
 Task Manager replacement (optional)
 -----------------------------------
 Settings, Task Manager, On (needs administrator). Turn it Off before you
-delete Conn. If Ctrl+Shift+Esc ever stops working, run this in an
+delete Conn, and Off then On again after an update, so that the copy in
+Program Files is the new one. If Ctrl+Shift+Esc ever stops working, run this in an
 administrator Command Prompt:
 
 reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f /reg:64
