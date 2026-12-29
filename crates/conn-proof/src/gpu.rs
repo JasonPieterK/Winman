@@ -193,11 +193,7 @@ fn front_and_behind(report: &mut Report, ask_click: bool) {
             let speedup = front_up.0 / even.0.max(0.1);
             report.result(
                 FRONT,
-                if speedup >= 1.1 {
-                    Outcome::Pass
-                } else {
-                    Outcome::Dropped
-                },
+                speedup_outcome(speedup),
                 &format!(
                     "front app had {:.0}% of the frames by itself: {:.0} fps, ranked higher \
                      {:.0} fps ({speedup:.2}x)",
