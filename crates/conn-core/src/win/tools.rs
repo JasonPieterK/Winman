@@ -265,9 +265,8 @@ fn thread_time(id: u32) -> Option<u64> {
     Some(ticks(kernel) + ticks(user))
 }
 
-/// Whether the signature inside a program file holds. Nothing is fetched from
-/// the network, so a withdrawn certificate is not noticed.
-pub fn signature(path: &Path) -> String {
+/// What Windows' trust check answers for a file's own signature: 0 is trusted.
+pub fn trust(path: &Path) -> u32 {
     let name = HSTRING::from(path.as_os_str());
     let mut file = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -292,7 +291,13 @@ pub fn signature(path: &Path) -> String {
         WinVerifyTrust(HWND::default(), &mut action, (&raw mut data).cast());
         result
     };
-    match result as u32 {
+    result as u32
+}
+
+/// Whether the signature inside a program file holds. Nothing is fetched from
+/// the network, so a withdrawn certificate is not noticed.
+pub fn signature(path: &Path) -> String {
+    match trust(path) {
         0 => "The signature in this file is valid.".to_owned(),
         // TRUST_E_NOSIGNATURE
         0x800b_0100 => "No signature inside this file. Windows' own files are often signed \

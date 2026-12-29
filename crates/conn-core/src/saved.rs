@@ -176,6 +176,70 @@ pub struct Settings {
     pub tray_look: String,
     /// Where the window was left: left, top, width, height.
     pub bounds: String,
+    /// Show memory as a share of the PC's, not as an amount.
+    pub percent: bool,
+    /// Marks in the process list that are switched off, separated by commas.
+    pub marks_off: String,
+    /// The details pane: empty shows it for the picked row, `always` or `hidden`.
+    pub details_mode: String,
+    /// Names of programs kept out of the process list, separated by commas.
+    pub hide_rules: String,
+    /// Show only the pinned apps.
+    pub only_pinned: bool,
+    /// End a task without asking first.
+    pub no_ask_end: bool,
+    /// A program to open folders with. Empty is Explorer.
+    pub file_manager: String,
+    /// Apps never marked as growing, separated by commas.
+    pub ignore_growth: String,
+    /// What the box view colours by: empty is CPU, `memory` or `both`.
+    pub map_by: String,
+    /// Performance devices not listed, separated by `|`.
+    pub hidden_devices: String,
+    /// Performance devices in the order chosen, separated by `|`.
+    pub device_order: String,
+    /// The user's names for devices, as `key=name` joined by `|`.
+    pub device_names: String,
+    /// Apps noted in each history record. 0 is 20.
+    pub history_top: u32,
+    /// Days of history kept. 0 is 30.
+    pub history_days: u32,
+    /// Where history is kept. Empty is Conn's folder.
+    pub history_folder: String,
+    /// The icon beside the clock: empty is a number, `trend`, `share` or `runner`.
+    pub tray_style: String,
+    /// No icon beside the clock.
+    pub tray_hidden: bool,
+    /// The small monitor's opacity in percent. 0 is 100.
+    pub monitor_opacity: u32,
+    /// Clicks pass through the small monitor.
+    pub monitor_through: bool,
+    /// Readings the small monitor leaves out, separated by commas.
+    pub monitor_off: String,
+    /// The small monitor is one line.
+    pub monitor_strip: bool,
+    /// Colour the taskbar monitor's numbers.
+    pub strip_accent: bool,
+    /// Smaller words in the taskbar monitor.
+    pub strip_small: bool,
+    /// A taskbar monitor on every screen.
+    pub strip_every: bool,
+    /// A percent that warns at once. 0 is off.
+    pub warn_critical: u32,
+    /// Open again on the page last used.
+    pub reopen_page: bool,
+    /// The page last used.
+    pub last_page: String,
+    /// The pages in a row at the top.
+    pub nav_top: bool,
+    /// Esc also hides the window.
+    pub esc_hides: bool,
+    /// Plain window colours, no see through layers.
+    pub solid: bool,
+    /// Windows' Mica material behind the window.
+    pub mica: bool,
+    /// The words' font. Empty is Figtree.
+    pub font: String,
 }
 
 impl Settings {
@@ -219,6 +283,38 @@ impl Settings {
             ("monitor_big", &self.monitor_big),
             ("monitor_locked", &self.monitor_locked),
             ("tray_look", &self.tray_look),
+            ("percent", &self.percent),
+            ("marks_off", &self.marks_off),
+            ("details_mode", &self.details_mode),
+            ("hide_rules", &self.hide_rules),
+            ("only_pinned", &self.only_pinned),
+            ("no_ask_end", &self.no_ask_end),
+            ("file_manager", &self.file_manager),
+            ("ignore_growth", &self.ignore_growth),
+            ("map_by", &self.map_by),
+            ("hidden_devices", &self.hidden_devices),
+            ("device_order", &self.device_order),
+            ("device_names", &self.device_names),
+            ("history_top", &self.history_top),
+            ("history_days", &self.history_days),
+            ("history_folder", &self.history_folder),
+            ("tray_style", &self.tray_style),
+            ("tray_hidden", &self.tray_hidden),
+            ("monitor_opacity", &self.monitor_opacity),
+            ("monitor_through", &self.monitor_through),
+            ("monitor_off", &self.monitor_off),
+            ("monitor_strip", &self.monitor_strip),
+            ("strip_accent", &self.strip_accent),
+            ("strip_small", &self.strip_small),
+            ("strip_every", &self.strip_every),
+            ("warn_critical", &self.warn_critical),
+            ("reopen_page", &self.reopen_page),
+            ("last_page", &self.last_page),
+            ("nav_top", &self.nav_top),
+            ("esc_hides", &self.esc_hides),
+            ("solid", &self.solid),
+            ("mica", &self.mica),
+            ("font", &self.font),
         ];
         lines
             .iter()
@@ -268,6 +364,38 @@ impl Settings {
                 "monitor_big" => settings.monitor_big = value == "true",
                 "monitor_locked" => settings.monitor_locked = value == "true",
                 "tray_look" => value.clone_into(&mut settings.tray_look),
+                "percent" => settings.percent = value == "true",
+                "marks_off" => value.clone_into(&mut settings.marks_off),
+                "details_mode" => value.clone_into(&mut settings.details_mode),
+                "hide_rules" => value.clone_into(&mut settings.hide_rules),
+                "only_pinned" => settings.only_pinned = value == "true",
+                "no_ask_end" => settings.no_ask_end = value == "true",
+                "file_manager" => value.clone_into(&mut settings.file_manager),
+                "ignore_growth" => value.clone_into(&mut settings.ignore_growth),
+                "map_by" => value.clone_into(&mut settings.map_by),
+                "hidden_devices" => value.clone_into(&mut settings.hidden_devices),
+                "device_order" => value.clone_into(&mut settings.device_order),
+                "device_names" => value.clone_into(&mut settings.device_names),
+                "history_top" => settings.history_top = value.parse().unwrap_or(0),
+                "history_days" => settings.history_days = value.parse().unwrap_or(0),
+                "history_folder" => value.clone_into(&mut settings.history_folder),
+                "tray_style" => value.clone_into(&mut settings.tray_style),
+                "tray_hidden" => settings.tray_hidden = value == "true",
+                "monitor_opacity" => settings.monitor_opacity = value.parse().unwrap_or(0),
+                "monitor_through" => settings.monitor_through = value == "true",
+                "monitor_off" => value.clone_into(&mut settings.monitor_off),
+                "monitor_strip" => settings.monitor_strip = value == "true",
+                "strip_accent" => settings.strip_accent = value == "true",
+                "strip_small" => settings.strip_small = value == "true",
+                "strip_every" => settings.strip_every = value == "true",
+                "warn_critical" => settings.warn_critical = value.parse().unwrap_or(0),
+                "reopen_page" => settings.reopen_page = value == "true",
+                "last_page" => value.clone_into(&mut settings.last_page),
+                "nav_top" => settings.nav_top = value == "true",
+                "esc_hides" => settings.esc_hides = value == "true",
+                "solid" => settings.solid = value == "true",
+                "mica" => settings.mica = value == "true",
+                "font" => value.clone_into(&mut settings.font),
                 _ => {}
             }
         }
@@ -382,6 +510,38 @@ mod tests {
             monitor_big: true,
             monitor_locked: true,
             tray_look: "Bar".to_owned(),
+            percent: true,
+            marks_off: "admin".to_owned(),
+            details_mode: "hidden".to_owned(),
+            hide_rules: "x.exe".to_owned(),
+            only_pinned: true,
+            no_ask_end: true,
+            file_manager: "C:\\fm.exe".to_owned(),
+            ignore_growth: "y.exe".to_owned(),
+            map_by: "both".to_owned(),
+            hidden_devices: "disk:D:\\".to_owned(),
+            device_order: "gpu|cpu".to_owned(),
+            device_names: "gpu=Card".to_owned(),
+            history_top: 40,
+            history_days: 7,
+            history_folder: "D:\\h".to_owned(),
+            tray_style: "trend".to_owned(),
+            tray_hidden: true,
+            monitor_opacity: 80,
+            monitor_through: true,
+            monitor_off: "GPU".to_owned(),
+            monitor_strip: true,
+            strip_accent: true,
+            strip_small: true,
+            strip_every: true,
+            warn_critical: 98,
+            reopen_page: true,
+            last_page: "History".to_owned(),
+            nav_top: true,
+            esc_hides: true,
+            solid: true,
+            mica: true,
+            font: "Segoe UI".to_owned(),
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

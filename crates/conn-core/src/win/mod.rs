@@ -1,6 +1,7 @@
 //! The parts that talk to Windows.
 
 pub mod board;
+pub mod counters;
 pub mod elevate;
 pub mod engine;
 pub mod facts;
@@ -19,6 +20,7 @@ pub mod power;
 pub mod procinfo;
 pub mod sensors;
 pub mod services;
+pub mod signature;
 pub mod smart;
 pub mod startup;
 pub mod tasks;

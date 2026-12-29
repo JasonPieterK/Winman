@@ -537,3 +537,51 @@ fn the_handles_of_a_process_are_listed_with_their_names() {
     drop(file);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn process_counters_are_read_for_this_program() {
+    let all = conn_core::win::counters::all();
+    let own = all
+        .get(&std::process::id())
+        .expect("this program is listed");
+    assert!(own.switches > 0, "{own:?}");
+    assert!(own.commit > 1 << 20, "{own:?}");
+    assert!(own.virtual_size > own.commit, "{own:?}");
+    assert!(own.peak_threads >= 1, "{own:?}");
+    assert!(!own.suspended);
+    let mut child = std::process::Command::new("ping")
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let journal = std::env::temp_dir().join(format!("conn-counters-{}.txt", std::process::id()));
+    let mut engine = engine::Engine::new(journal);
+    let paused = engine.set_suspended(child.id(), true);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let seen = conn_core::win::counters::all()
+        .get(&child.id())
+        .map(|c| c.suspended);
+    let _ = engine.set_suspended(child.id(), false);
+    let _ = child.kill();
+    let _ = child.wait();
+    paused.unwrap();
+    assert_eq!(seen, Some(true));
+}
+
+#[test]
+fn windows_own_files_count_as_signed() {
+    use conn_core::win::signature::{Signed, check};
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    // Signed by catalog, not inside the file.
+    for file in ["notepad.exe", "cmd.exe"] {
+        assert_eq!(
+            check(&system.join(file).display().to_string()),
+            Signed::Yes,
+            "{file}"
+        );
+    }
+    // This test program is nobody's.
+    let own = std::env::current_exe().unwrap().display().to_string();
+    assert_eq!(check(&own), Signed::No);
+}

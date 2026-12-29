@@ -508,8 +508,37 @@ pub fn details(apps: &[App]) -> std::collections::HashMap<u32, Info> {
                     page_faults: p.pid * 310,
                     read: u64::from(p.pid) * 1_700_000,
                     written: u64::from(p.pid) * 400_000,
-                    npu: None,
                     hung: false,
+                    counters: conn_core::procs::Counters {
+                        user_time: u64::from(p.pid) * 70,
+                        switches: u64::from(p.pid) * 911,
+                        virtual_size: p.ram * 6,
+                        commit: p.ram * 9 / 10,
+                        shared: p.ram / 5,
+                        paged_pool: 180 << 10,
+                        nonpaged_pool: 22 << 10,
+                        hard_faults: p.pid % 70,
+                        read_ops: u64::from(p.pid) * 31,
+                        write_ops: u64::from(p.pid) * 12,
+                        other_ops: u64::from(p.pid) * 55,
+                        other_bytes: u64::from(p.pid) * 9_000,
+                        peak_threads: 12 + (p.pid % 60),
+                        suspended: false,
+                    },
+                    switch_rate: u64::from(p.pid % 500),
+                    cores: 12,
+                    io_priority: "Normal",
+                    signed: if system || i % 4 != 0 {
+                        "Signed"
+                    } else {
+                        "Unsigned"
+                    },
+                    windows: if k == 0 && windowed {
+                        vec![app.name.clone()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Info::default()
                 },
             );
         }

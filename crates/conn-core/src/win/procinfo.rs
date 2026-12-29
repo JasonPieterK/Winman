@@ -3,6 +3,9 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::os::windows::io::BorrowedHandle;
+
+use conn_power::apps;
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM};
 use windows::Win32::Security::{
@@ -30,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PWSTR};
 
 use crate::procs::Info;
+use crate::win::signature::Signed;
 
 struct Owned(HANDLE);
 
@@ -39,6 +43,9 @@ impl Drop for Owned {
         let _ = unsafe { CloseHandle(self.0) };
     }
 }
+
+/// The first visible titled windows of each process.
+const WINDOWS: usize = 12;
 
 /// Parent and thread count of every process.
 fn snapshot() -> HashMap<u32, (u32, u32)> {
@@ -65,9 +72,9 @@ fn snapshot() -> HashMap<u32, (u32, u32)> {
     found
 }
 
-/// The title of each process's first visible window that has one, and whether
-/// that window has stopped answering.
-fn titles() -> HashMap<u32, (String, bool)> {
+/// The titles of each process's visible windows, and whether one of them has
+/// stopped answering.
+fn titles() -> HashMap<u32, (Vec<String>, bool)> {
     unsafe extern "system" fn found(window: HWND, list: LPARAM) -> BOOL {
         // SAFETY: the window was just listed; outputs are valid locals.
         unsafe {
@@ -78,17 +85,20 @@ fn titles() -> HashMap<u32, (String, bool)> {
                 GetWindowThreadProcessId(window, Some(&mut pid));
                 if length > 0 {
                     // The pointer is the map passed to `EnumWindows` below.
-                    let list = &mut *(list.0 as *mut HashMap<u32, (String, bool)>);
-                    let found = list.entry(pid).or_insert_with(|| {
-                        (String::from_utf16_lossy(&title[..length as usize]), false)
-                    });
+                    let list = &mut *(list.0 as *mut HashMap<u32, (Vec<String>, bool)>);
+                    let found = list.entry(pid).or_default();
+                    if found.0.len() < WINDOWS {
+                        found
+                            .0
+                            .push(String::from_utf16_lossy(&title[..length as usize]));
+                    }
                     found.1 |= IsHungAppWindow(window).as_bool();
                 }
             }
         }
         true.into()
     }
-    let mut list: HashMap<u32, (String, bool)> = HashMap::new();
+    let mut list: HashMap<u32, (Vec<String>, bool)> = HashMap::new();
     // SAFETY: the callback only runs during this call.
     let _ = unsafe { EnumWindows(Some(found), LPARAM((&raw mut list) as isize)) };
     list
@@ -261,9 +271,23 @@ pub struct Known {
     pub cpu_time: u64,
 }
 
+fn io_name(level: u32) -> &'static str {
+    match level {
+        0 => "Very low",
+        1 => "Low",
+        2 => "Normal",
+        3 => "High",
+        _ => "",
+    }
+}
+
 /// Keeps what does not change, so that each second costs little.
 #[derive(Default)]
 pub struct Reader {
+    /// Thread switches at the last look, and when that was.
+    switches: HashMap<(u32, u64), u64>,
+    looked: Option<std::time::Instant>,
+    signatures: crate::win::signature::Checker,
     about: HashMap<String, About>,
     /// User and elevation, by process id and start time.
     owners: HashMap<(u32, u64), (String, Option<bool>, &'static str)>,
@@ -273,18 +297,24 @@ impl Reader {
     pub fn read(&mut self, known: Vec<Known>) -> HashMap<u32, Info> {
         let tree = snapshot();
         let mut titles = titles();
+        let mut counters = crate::win::counters::all();
+        let seconds = self.looked.map_or(0.0, |at| at.elapsed().as_secs_f64());
+        self.looked = Some(std::time::Instant::now());
+        let mut switches = HashMap::with_capacity(known.len());
         let mut alive = HashMap::with_capacity(known.len());
         let mut result = HashMap::with_capacity(known.len());
         for p in known {
             let (parent, threads) = tree.get(&p.pid).copied().unwrap_or((0, 0));
-            let (title, hung) = titles.remove(&p.pid).unwrap_or_default();
+            let (windows, hung) = titles.remove(&p.pid).unwrap_or_default();
             let mut info = Info {
                 pid: p.pid,
                 parent,
                 threads,
                 started: p.started,
                 cpu_time: p.cpu_time,
-                title,
+                title: windows.first().cloned().unwrap_or_default(),
+                windows,
+                counters: counters.remove(&p.pid).unwrap_or_default(),
                 hung,
                 command: p.command,
                 ..Info::default()
@@ -296,6 +326,13 @@ impl Reader {
                 .look
                 .then(|| unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.pid) });
             let key = (p.pid, p.started);
+            if seconds > 0.0
+                && let Some(before) = self.switches.get(&key)
+            {
+                let more = info.counters.switches.saturating_sub(*before);
+                info.switch_rate = (more as f64 / seconds) as u64;
+            }
+            switches.insert(key, info.counters.switches);
             if let Some(Ok(handle)) = handle {
                 let handle = Owned(handle);
                 let (user, raised, arch) = self.owners.get(&key).cloned().unwrap_or_else(|| {
@@ -308,6 +345,11 @@ impl Reader {
                 });
                 alive.insert(key, (user.clone(), raised, arch));
                 (info.user, info.elevated, info.arch) = (user, raised, arch);
+                // SAFETY: the handle stays open while the borrow lives.
+                let borrowed = unsafe { BorrowedHandle::borrow_raw(handle.0.0) };
+                info.cores = apps::affinity(borrowed).map_or(0, |(own, _)| own.count_ones());
+                info.io_priority = apps::io_priority(borrowed).map_or("", |level| io_name(level));
+                info.efficiency = apps::efficiency(borrowed);
                 // SAFETY: the handle is open and the outputs are the sizes given.
                 unsafe {
                     info.priority = priority_name(GetPriorityClass(handle.0));
@@ -348,10 +390,19 @@ impl Reader {
                 info.company = about.company.clone();
                 info.version = about.version.clone();
             }
+            if !p.path.is_empty() && p.look {
+                info.signed = match self.signatures.look(&p.path) {
+                    Some(Signed::Yes) => "Signed",
+                    Some(Signed::No) => "Unsigned",
+                    Some(Signed::Bad) => "Bad signature",
+                    None => "",
+                };
+            }
             info.path = p.path;
             result.insert(p.pid, info);
         }
         self.owners = alive;
+        self.switches = switches;
         result
     }
 }

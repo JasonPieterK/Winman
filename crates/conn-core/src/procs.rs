@@ -4,6 +4,30 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+/// Counted by Windows for every process.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Milliseconds spent in the program's own code.
+    pub user_time: u64,
+    /// Times its threads were switched in, since each started.
+    pub switches: u64,
+    pub virtual_size: u64,
+    /// Memory it has asked Windows to back.
+    pub commit: u64,
+    /// Memory in RAM it shares with other programs.
+    pub shared: u64,
+    pub paged_pool: u64,
+    pub nonpaged_pool: u64,
+    pub hard_faults: u32,
+    pub read_ops: u64,
+    pub write_ops: u64,
+    pub other_ops: u64,
+    pub other_bytes: u64,
+    pub peak_threads: u32,
+    /// Every thread is waiting because someone suspended it.
+    pub suspended: bool,
+}
+
 /// Facts read only while the Processes page is open.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Info {
@@ -40,6 +64,20 @@ pub struct Info {
     pub hung: bool,
     /// Use of the neural processor, percent, on PCs that have one.
     pub npu: Option<f32>,
+    /// What Windows counts for every process without it being opened.
+    pub counters: Counters,
+    /// Thread switches a second since the last look.
+    pub switch_rate: u64,
+    /// Cores it may run on, 0 when not said.
+    pub cores: u32,
+    /// "Very low", "Low", "Normal" or "High"; empty when not said.
+    pub io_priority: &'static str,
+    /// Windows is saving power on it.
+    pub efficiency: bool,
+    /// "Signed", "Unsigned" or "Bad signature"; empty while unknown.
+    pub signed: &'static str,
+    /// The titles of all its windows.
+    pub windows: Vec<String>,
 }
 
 /// The words a search can be matched against.
