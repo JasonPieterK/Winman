@@ -15,7 +15,19 @@ jobs:
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      # A failure is repeated as a notice on the run, where it can be read.
+      - name: Tests
+        shell: bash
+        run: |
+          set +e
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee test.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            found=$(grep -A8 -E "panicked at|^error|FAILED" test.log | head -60 \
+              | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error::$found"
+          fi
+          exit "$status"
       - run: cargo build --release --locked
       # The runner has no graphics card. --warp draws in software, which shows
       # the GPU checks run but says nothing about a real card.
