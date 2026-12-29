@@ -752,6 +752,11 @@ fn apply(
     name: &str,
     failed: &mut Vec<String>,
 ) {
+    // A browser starts and ends processes all the time. One that has exited
+    // has nothing left to put back.
+    if apps::has_ended(process) {
+        return;
+    }
     let mut check = |what: &str, r: windows::core::Result<()>| {
         if let Err(e) = r {
             failed.push(format!("{name}: {what} refused, {}", e.message()));

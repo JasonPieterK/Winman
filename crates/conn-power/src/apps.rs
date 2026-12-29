@@ -10,10 +10,10 @@ use windows::Wdk::Graphics::Direct3D::{
     D3DKMT_SCHEDULINGPRIORITYCLASS, D3DKMTGetProcessSchedulingPriorityClass,
     D3DKMTSetProcessSchedulingPriorityClass,
 };
-use windows::Win32::Foundation::{FILETIME, HANDLE, NTSTATUS};
+use windows::Win32::Foundation::{FILETIME, HANDLE, NTSTATUS, STILL_ACTIVE};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{
-    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetPriorityClass,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetExitCodeProcess, GetPriorityClass,
     GetProcessAffinityMask, GetProcessInformation, GetProcessTimes, HIGH_PRIORITY_CLASS,
     IDLE_PRIORITY_CLASS, IsProcessCritical, NORMAL_PRIORITY_CLASS, OpenProcess,
     PROCESS_CREATION_FLAGS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
@@ -26,6 +26,14 @@ use windows::core::{BOOL, Error, Result, s, w};
 
 fn raw(process: BorrowedHandle<'_>) -> HANDLE {
     HANDLE(process.as_raw_handle())
+}
+
+/// Whether the program has exited. Windows refuses changes to one that has.
+pub fn has_ended(process: BorrowedHandle<'_>) -> bool {
+    let mut code = 0;
+    // SAFETY: the handle is alive and the output is valid.
+    let asked = unsafe { GetExitCodeProcess(raw(process), &mut code) };
+    asked.is_ok() && code != STILL_ACTIVE.0 as u32
 }
 
 /// Open a program to change its limits.
