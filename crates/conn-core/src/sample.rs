@@ -114,6 +114,7 @@ impl Sampler {
             gpu: crate::win::gpu::GpuCounters::open(),
             #[cfg(windows)]
             npu_by_pid: HashMap::new(),
+            #[cfg(windows)]
             sensors: Sensors {
                 board: crate::win::sensors::Board::open(),
                 activity: crate::win::machine::Activity::open(),
