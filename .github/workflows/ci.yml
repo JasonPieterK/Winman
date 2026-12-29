@@ -149,6 +149,40 @@ jobs:
         with:
           name: conn-app
           path: app
+      - name: Installer
+        shell: pwsh
+        env:
+          CODESIGN_PFX: ${{ secrets.CODESIGN_PFX_BASE64 }}
+          CODESIGN_PASSWORD: ${{ secrets.CODESIGN_PASSWORD }}
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
+          $programs = @(Get-ChildItem app\*.exe | ForEach-Object FullName)
+          ./packaging/sign.ps1 @programs
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory installer | Out-Null
+          & $nsis /V2 "/DVERSION=$version" "/DAPP=$pwd\app" "/DOUT=$pwd\installer\conn-setup.exe" packaging\conn.nsi
+          if ($LASTEXITCODE -ne 0) { Write-Output "::error::the installer did not build"; exit 1 }
+          ./packaging/sign.ps1 "$pwd\installer\conn-setup.exe"
+
+          $folder = "$env:LOCALAPPDATA\Programs\Conn"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Conn'
+          $setup = Start-Process installer\conn-setup.exe -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { Write-Output "::error::setup ended with $($setup.ExitCode)"; exit 1 }
+          foreach ($file in "$folder\conn.exe", "$folder\uninstall.exe", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Conn.lnk", $key) {
+            if (-not (Test-Path $file)) { Write-Output "::error::setup did not make $file"; exit 1 }
+          }
+          # _?= keeps the remover in place, so that it can be waited for.
+          $remove = Start-Process "$folder\uninstall.exe" -ArgumentList '/S', "_?=$folder" -Wait -PassThru
+          if ($remove.ExitCode -ne 0) { Write-Output "::error::removing ended with $($remove.ExitCode)"; exit 1 }
+          foreach ($file in "$folder\conn.exe", $key) {
+            if (Test-Path $file) { Write-Output "::error::$file was left behind"; exit 1 }
+          }
+          Write-Output "::notice::installer built, installed and removed"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: conn-setup
+          path: installer
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -1,0 +1,9 @@
+PackageIdentifier: JasonPieterK.Conn
+PackageVersion: 0.2.0
+PackageLocale: en-US
+Publisher: Conn
+PackageName: Conn
+License: MIT
+ShortDescription: A Windows task manager with per-app CPU, memory and GPU controls.
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

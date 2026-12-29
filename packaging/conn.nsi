@@ -1,0 +1,407 @@
+; Conn's installer. One flat, borderless window drawn to match the app.
+; Installs for the current user, with no administrator rights, to the same
+; place and the same registry entries the app's own Install button uses.
+;
+;   makensis -DVERSION=0.2.0 -DAPP=<folder with conn.exe> packaging/conn.nsi
+;
+; /S installs or removes without a window.
+
+; Only so that the window can be checked under Wine on a build machine.
+!ifdef TARGET
+  Target ${TARGET}
+!else
+  Unicode true
+!endif
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+
+!include "LogicLib.nsh"
+!include "WinMessages.nsh"
+!include "nsDialogs.nsh"
+!include "x64.nsh"
+
+!ifndef VERSION
+  !define VERSION "0.0.0"
+!endif
+!ifndef APP
+  !define APP "..\app"
+!endif
+!ifndef OUT
+  !define OUT "conn-setup.exe"
+!endif
+
+!define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Conn"
+!define RUN "Software\Microsoft\Windows\CurrentVersion\Run"
+!define BG 0x15100d
+!define TEXT 0xfbf5ef
+!define MUTED 0xb8a797
+; The window at 96 dots per inch.
+!define WIDTH 560
+!define HEIGHT 420
+
+Name "Conn"
+OutFile "${OUT}"
+InstallDir "$LOCALAPPDATA\Programs\Conn"
+RequestExecutionLevel user
+Icon "..\crates\conn-app\assets\conn.ico"
+UninstallIcon "..\crates\conn-app\assets\conn.ico"
+BrandingText " "
+ShowInstDetails nevershow
+ShowUninstDetails nevershow
+AutoCloseWindow true
+
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "Conn"
+VIAddVersionKey "FileDescription" "Conn setup"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "MIT licence"
+
+Var Dpi
+Var Dialog
+Var TitleFont
+Var BodyFont
+Var SmallFont
+Var AtSignIn
+Var WantDesktop
+Var SwitchSignIn
+Var SwitchDesktop
+Var SwitchData
+Var DeleteData
+Var Image
+
+; A length in the window, grown with the screen's scaling.
+!macro Scale VAR VALUE
+  IntOp ${VAR} ${VALUE} * $Dpi
+  IntOp ${VAR} ${VAR} / 96
+!macroend
+
+!macro Common UN
+Function ${UN}Setup
+  System::Call "user32::GetDpiForSystem() i .r0"
+  StrCpy $Dpi $0
+  ${If} $Dpi < 96
+    StrCpy $Dpi 96
+  ${EndIf}
+  InitPluginsDir
+  SetOutPath $PLUGINSDIR
+  File "art\*.bmp"
+  File "..\crates\conn-app\assets\fonts\Figtree-Regular.ttf"
+  File "..\crates\conn-app\assets\fonts\Figtree-SemiBold.ttf"
+  System::Call 'gdi32::AddFontResourceW(w "$PLUGINSDIR\Figtree-Regular.ttf")'
+  System::Call 'gdi32::AddFontResourceW(w "$PLUGINSDIR\Figtree-SemiBold.ttf")'
+  CreateFont $TitleFont "Figtree SemiBold" 22 600
+  CreateFont $BodyFont "Figtree" 11 400
+  CreateFont $SmallFont "Figtree" 9 400
+FunctionEnd
+
+; No title bar, rounded corners, centred, and the stock controls hidden.
+Function ${UN}Window
+  !insertmacro Scale $R0 ${WIDTH}
+  !insertmacro Scale $R1 ${HEIGHT}
+  System::Call "user32::SetWindowLong(p $HWNDPARENT, i -16, i 0x80000000)"
+  System::Call "user32::GetSystemMetrics(i 0) i .r0"
+  System::Call "user32::GetSystemMetrics(i 1) i .r1"
+  IntOp $0 $0 - $R0
+  IntOp $0 $0 / 2
+  IntOp $1 $1 - $R1
+  IntOp $1 $1 / 2
+  System::Call "user32::SetWindowPos(p $HWNDPARENT, p 0, i r0, i r1, i $R0, i $R1, i 0x24)"
+  System::Call "*(i 2) p .r2"
+  System::Call "dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 33, p r2, i 4)"
+  System::Free $2
+  SetCtlColors $HWNDPARENT "" ${BG}
+  ${ForEach} $2 1 3 + 1
+    GetDlgItem $3 $HWNDPARENT $2
+    ShowWindow $3 ${SW_HIDE}
+  ${Next}
+  GetDlgItem $3 $HWNDPARENT 1028
+  ShowWindow $3 ${SW_HIDE}
+  GetDlgItem $3 $HWNDPARENT 1256
+  ShowWindow $3 ${SW_HIDE}
+  GetDlgItem $3 $HWNDPARENT 1034
+  ShowWindow $3 ${SW_HIDE}
+  GetDlgItem $3 $HWNDPARENT 1035
+  ShowWindow $3 ${SW_HIDE}
+  GetDlgItem $3 $HWNDPARENT 1036
+  ShowWindow $3 ${SW_HIDE}
+  GetDlgItem $3 $HWNDPARENT 1037
+  ShowWindow $3 ${SW_HIDE}
+  GetDlgItem $3 $HWNDPARENT 1038
+  ShowWindow $3 ${SW_HIDE}
+  GetDlgItem $3 $HWNDPARENT 1039
+  ShowWindow $3 ${SW_HIDE}
+  GetDlgItem $3 $HWNDPARENT 1045
+  ShowWindow $3 ${SW_HIDE}
+  ; The page area fills the window.
+  GetDlgItem $3 $HWNDPARENT 1018
+  System::Call "user32::SetWindowPos(p r3, p 0, i 0, i 0, i $R0, i $R1, i 0x4)"
+FunctionEnd
+
+; The progress page: a flat bar in the accent colour and one line of words.
+Function ${UN}Progress
+  !insertmacro Scale $R0 ${WIDTH}
+  !insertmacro Scale $R1 ${HEIGHT}
+  FindWindow $0 "#32770" "" $HWNDPARENT
+  System::Call "user32::SetWindowPos(p r0, p 0, i 0, i 0, i $R0, i $R1, i 0x4)"
+  SetCtlColors $0 ${TEXT} ${BG}
+  !insertmacro Scale $1 80
+  !insertmacro Scale $2 190
+  !insertmacro Scale $3 400
+  !insertmacro Scale $4 24
+  GetDlgItem $5 $0 1006
+  System::Call "user32::SetWindowPos(p r5, p 0, i r1, i r2, i r3, i r4, i 0x4)"
+  SetCtlColors $5 ${MUTED} ${BG}
+  SendMessage $5 ${WM_SETFONT} $BodyFont 1
+  !insertmacro Scale $2 226
+  !insertmacro Scale $4 8
+  GetDlgItem $5 $0 1004
+  System::Call "uxtheme::SetWindowTheme(p r5, w ' ', w ' ')"
+  System::Call "user32::SetWindowLong(p r5, i -16, i 0x50000001)"
+  System::Call "user32::SetWindowLong(p r5, i -20, i 0)"
+  System::Call "user32::SetWindowPos(p r5, p 0, i r1, i r2, i r3, i r4, i 0x24)"
+  ; Colours are written blue first.
+  SendMessage $5 0x409 0 0x4aa5ff
+  SendMessage $5 0x2001 0 0x151a23
+  GetDlgItem $5 $0 1027
+  ShowWindow $5 ${SW_HIDE}
+  GetDlgItem $5 $0 1016
+  ShowWindow $5 ${SW_HIDE}
+FunctionEnd
+!macroend
+
+!insertmacro Common ""
+!insertmacro Common "un."
+
+; ---- pieces of a page. Positions are at 96 dots per inch.
+
+!macro Picture OUTVAR FILE X Y W H
+  !insertmacro Scale $R0 ${X}
+  !insertmacro Scale $R1 ${Y}
+  !insertmacro Scale $R2 ${W}
+  !insertmacro Scale $R3 ${H}
+  ; A static picture that reports clicks.
+  nsDialogs::CreateControl STATIC 0x5000010E 0 $R0 $R1 $R2 $R3 ""
+  Pop ${OUTVAR}
+  System::Call 'user32::LoadImage(p 0, w "$PLUGINSDIR\${FILE}.bmp", i 0, i $R2, i $R3, i 0x10) p .s'
+  Pop $Image
+  SendMessage ${OUTVAR} 0x172 0 $Image
+!macroend
+
+!macro Words TEXT_ FONT INK X Y W H STYLE
+  !insertmacro Scale $R0 ${X}
+  !insertmacro Scale $R1 ${Y}
+  !insertmacro Scale $R2 ${W}
+  !insertmacro Scale $R3 ${H}
+  nsDialogs::CreateControl STATIC ${STYLE} 0 $R0 $R1 $R2 $R3 "${TEXT_}"
+  Pop $R4
+  SetCtlColors $R4 ${INK} ${BG}
+  SendMessage $R4 ${WM_SETFONT} ${FONT} 1
+!macroend
+
+!define CENTRE 0x50000001
+!define LEFT 0x50000000
+
+!macro Page TITLE SUB
+  nsDialogs::Create 1018
+  Pop $Dialog
+  ${If} $Dialog == error
+    Abort
+  ${EndIf}
+  SetCtlColors $Dialog "" ${BG}
+  !insertmacro Picture $0 "logo" 232 40 96 96
+  !insertmacro Words "${TITLE}" $TitleFont ${TEXT} 20 148 520 44 ${CENTRE}
+  !insertmacro Words "${SUB}" $BodyFont ${MUTED} 20 194 520 26 ${CENTRE}
+!macroend
+
+Function Close
+  SendMessage $HWNDPARENT ${WM_COMMAND} 2 0
+FunctionEnd
+Function un.Close
+  SendMessage $HWNDPARENT ${WM_COMMAND} 2 0
+FunctionEnd
+Function Next
+  SendMessage $HWNDPARENT ${WM_COMMAND} 1 0
+FunctionEnd
+Function un.Next
+  SendMessage $HWNDPARENT ${WM_COMMAND} 1 0
+FunctionEnd
+
+!macro Toggle HWND_ STATE
+  ${If} ${STATE} == 1
+    StrCpy ${STATE} 0
+    StrCpy $R5 "off"
+  ${Else}
+    StrCpy ${STATE} 1
+    StrCpy $R5 "on"
+  ${EndIf}
+  System::Call "user32::GetClientRect(p ${HWND_}, @ r0)"
+  System::Call "*$0(i, i, i .r1, i .r2)"
+  System::Call 'user32::LoadImage(p 0, w "$PLUGINSDIR\$R5.bmp", i 0, i r1, i r2, i 0x10) p .r3'
+  SendMessage ${HWND_} 0x172 0 $3
+!macroend
+
+; ---- install
+
+Function ToggleSignIn
+  !insertmacro Toggle $SwitchSignIn $AtSignIn
+FunctionEnd
+Function ToggleDesktop
+  !insertmacro Toggle $SwitchDesktop $WantDesktop
+FunctionEnd
+
+Function Welcome
+  !insertmacro Page "Conn" "A task manager with per-app controls"
+  !insertmacro Words "Open Conn when I sign in" $BodyFont ${TEXT} 160 238 200 26 ${LEFT}
+  !insertmacro Picture $SwitchSignIn "off" 356 236 44 24
+  ${NSD_OnClick} $SwitchSignIn ToggleSignIn
+  !insertmacro Words "Shortcut on the desktop" $BodyFont ${TEXT} 160 272 200 26 ${LEFT}
+  !insertmacro Picture $SwitchDesktop "off" 356 270 44 24
+  ${NSD_OnClick} $SwitchDesktop ToggleDesktop
+  !insertmacro Picture $0 "install" 160 318 240 44
+  ${NSD_OnClick} $0 Next
+  !insertmacro Words "For you only. No administrator needed." $SmallFont ${MUTED} 20 378 520 20 ${CENTRE}
+  !insertmacro Picture $0 "close" 516 12 32 32
+  ${NSD_OnClick} $0 Close
+  nsDialogs::Show
+FunctionEnd
+
+Function Done
+  !insertmacro Page "Conn is installed" "Find it in the Start menu"
+  !insertmacro Picture $0 "open" 160 262 240 44
+  ${NSD_OnClick} $0 OpenConn
+  !insertmacro Picture $0 "done" 160 318 240 44
+  ${NSD_OnClick} $0 Next
+  nsDialogs::Show
+FunctionEnd
+
+Function OpenConn
+  Exec '"$INSTDIR\conn.exe"'
+  SendMessage $HWNDPARENT ${WM_COMMAND} 1 0
+FunctionEnd
+
+Page custom Welcome
+Page instfiles "" Progress
+Page custom Done
+
+UninstPage custom un.Confirm
+UninstPage instfiles "" un.Progress
+
+Function .onInit
+  StrCpy $AtSignIn 0
+  StrCpy $WantDesktop 0
+  ${IfNot} ${Silent}
+    Call Setup
+  ${EndIf}
+FunctionEnd
+
+Function .onGUIInit
+  Call Window
+FunctionEnd
+
+Section "Conn"
+  SetOutPath $INSTDIR
+  ; A running Conn keeps its file locked.
+  ${If} ${FileExists} "$INSTDIR\conn.exe"
+    ClearErrors
+    Delete "$INSTDIR\conn.exe"
+    ${If} ${Errors}
+      MessageBox MB_ICONEXCLAMATION "Quit Conn first, from the icon beside the clock. Then run this setup again." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${EndIf}
+  DetailPrint "Installing Conn"
+  ${If} ${IsNativeARM64}
+    !if /FileExists "${APP}\conn-arm64.exe"
+      File /oname=conn.exe "${APP}\conn-arm64.exe"
+    !else
+      File "${APP}\conn.exe"
+    !endif
+  ${Else}
+    File "${APP}\conn.exe"
+  ${EndIf}
+  File /nonfatal "${APP}\IntelMSR.bin"
+  File /nonfatal "${APP}\AMDFamily17.bin"
+  File /nonfatal "${APP}\PawnIO-modules-COPYING.txt"
+  File "${APP}\LICENSE"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  CreateShortcut "$SMPROGRAMS\Conn.lnk" "$INSTDIR\conn.exe"
+  ${If} $WantDesktop == 1
+    CreateShortcut "$DESKTOP\Conn.lnk" "$INSTDIR\conn.exe"
+  ${EndIf}
+  ${If} $AtSignIn == 1
+    WriteRegStr HKCU "${RUN}" "Conn" '"$INSTDIR\conn.exe" --tray'
+  ${EndIf}
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Conn"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTALL}" "Publisher" "Conn"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\conn.exe"
+  WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINSTALL}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+  SectionGetSize 0 $0
+  WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" $0
+SectionEnd
+
+; ---- remove
+
+Function un.ToggleData
+  !insertmacro Toggle $SwitchData $DeleteData
+FunctionEnd
+
+Function un.Confirm
+  !insertmacro Page "Remove Conn?" "Anything it limited goes back first"
+  !insertmacro Words "Also delete my settings and history" $BodyFont ${TEXT} 130 254 260 26 ${LEFT}
+  !insertmacro Picture $SwitchData "off" 392 252 44 24
+  ${NSD_OnClick} $SwitchData un.ToggleData
+  !insertmacro Picture $0 "remove" 160 318 240 44
+  ${NSD_OnClick} $0 un.Next
+  !insertmacro Picture $0 "close" 516 12 32 32
+  ${NSD_OnClick} $0 un.Close
+  nsDialogs::Show
+FunctionEnd
+
+Function un.onInit
+  StrCpy $DeleteData 0
+  ${IfNot} ${Silent}
+    Call un.Setup
+  ${EndIf}
+FunctionEnd
+
+Function un.onGUIInit
+  Call un.Window
+FunctionEnd
+
+Section "un.Conn"
+  ${If} ${FileExists} "$INSTDIR\conn.exe"
+    ClearErrors
+    Delete "$INSTDIR\conn.exe"
+    ${If} ${Errors}
+      MessageBox MB_ICONEXCLAMATION "Quit Conn first, from the icon beside the clock. Then remove it again." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${EndIf}
+  DetailPrint "Removing Conn"
+  Delete "$INSTDIR\IntelMSR.bin"
+  Delete "$INSTDIR\AMDFamily17.bin"
+  Delete "$INSTDIR\PawnIO-modules-COPYING.txt"
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  Delete "$SMPROGRAMS\Conn.lnk"
+  Delete "$DESKTOP\Conn.lnk"
+  DeleteRegValue HKCU "${RUN}" "Conn"
+  DeleteRegKey HKCU "${UNINSTALL}"
+  ${If} $DeleteData == 1
+    RMDir /r "$LOCALAPPDATA\Conn"
+  ${EndIf}
+  ; The service and the Task Manager setting need an administrator.
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\ConnService" "ImagePath"
+  ${If} $0 != ""
+    MessageBox MB_ICONINFORMATION "Conn's background service is still installed. To remove it, run this as administrator: sc delete ConnService" /SD IDOK
+  ${EndIf}
+SectionEnd
