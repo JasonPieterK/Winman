@@ -181,6 +181,8 @@ pub enum Event {
     Cleared(String),
     Notice(String),
     Gpu(Option<String>),
+    /// The neural processor's name, on PCs that have one.
+    Npu(Option<String>),
     /// The power plans and the one that is on.
     Plans(Vec<Plan>, Option<u128>),
     /// The graphics card's power limit, if it can be set.
@@ -706,6 +708,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
 
     let mut sampler = Sampler::new();
     send(Event::Gpu(sampler.gpu_name()));
+    send(Event::Npu(sampler.npu_name()));
     // The plan that was on before Conn switched, to go back to.
     let mut plan_before = None;
     send(Event::Plans(win::power::list(), win::power::active()));

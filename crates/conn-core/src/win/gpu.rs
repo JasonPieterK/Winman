@@ -17,6 +17,8 @@ pub struct GpuSample {
     pub by_pid: HashMap<u32, f32>,
     /// Dedicated GPU memory in use, bytes.
     pub vram: Option<u64>,
+    /// The neural processor's busiest engine, percent, and each program's.
+    pub npu: Option<(f32, HashMap<u32, f32>)>,
 }
 
 pub struct GpuCounters {
@@ -27,6 +29,8 @@ pub struct GpuCounters {
     pub vram_total: Option<u64>,
     /// Which card that is, for its sensors.
     pub adapter: Option<LUID>,
+    /// The neural processor's name and the counters' word for it.
+    pub npu: Option<(String, String)>,
 }
 
 // SAFETY: the handles are only used by the thread that owns this value at the time.
@@ -73,6 +77,7 @@ impl GpuCounters {
             name,
             vram_total,
             adapter,
+            npu: super::npu::find().map(|(name, luid)| (name, super::npu::tag(luid))),
         })
     }
 
@@ -105,7 +110,31 @@ impl GpuCounters {
             *best = best.max(value.min(100.0) as f32);
         }
         let vram = values(self.memory).map(|v| v.iter().map(|(_, b)| *b as u64).sum());
+        let npu = self.npu.as_ref().map(|(_, tag)| {
+            let mut engines_used: HashMap<&str, f64> = HashMap::new();
+            let mut by_pid: HashMap<u32, f32> = HashMap::new();
+            for (name, value) in engines.iter().filter(|(n, _)| n.contains(tag.as_str())) {
+                *engines_used
+                    .entry(name.split_once("_luid").map_or("", |s| s.1))
+                    .or_default() += value;
+                let pid = name
+                    .strip_prefix("pid_")
+                    .and_then(|r| r.split_once('_'))
+                    .and_then(|(p, _)| p.parse::<u32>().ok());
+                if let Some(pid) = pid {
+                    let best = by_pid.entry(pid).or_default();
+                    *best = best.max(value.min(100.0) as f32);
+                }
+            }
+            let total = engines_used
+                .values()
+                .copied()
+                .fold(0.0, f64::max)
+                .min(100.0);
+            (total as f32, by_pid)
+        });
         Some(GpuSample {
+            npu,
             total: total as f32,
             by_pid,
             vram,

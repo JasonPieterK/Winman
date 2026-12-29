@@ -14,6 +14,7 @@ pub enum Device {
     Cpu,
     Memory,
     Gpu,
+    Npu,
     /// By mount point.
     Disk(String),
     /// By adapter name.
@@ -49,6 +50,9 @@ impl Conn {
         for (line, value) in self.thread_lines.iter_mut().zip(&machine.threads) {
             push(line, *value);
         }
+        if let Some(npu) = self.reading.npu {
+            push(&mut self.npu_line, npu);
+        }
         self.machine = machine;
     }
 
@@ -57,6 +61,11 @@ impl Conn {
         match device {
             Device::Cpu => self.trace(Metric::Cpu),
             Device::Gpu => self.trace(Metric::Gpu),
+            Device::Npu => spaced(
+                &self.npu_line.iter().map(|v| v / 100.0).collect::<Vec<_>>(),
+                1.0,
+                self.glide(),
+            ),
             Device::Memory => self.trace(Metric::Ram),
             // One disk or adapter is read once a second.
             Device::Disk(key) | Device::Net(key) => {
@@ -172,6 +181,9 @@ impl Conn {
                 },
             ),
         ];
+        if self.npu_name.is_some() {
+            entries.push((Device::Npu, "layers", "NPU".into(), percent(r.npu)));
+        }
         entries.extend(m.disks.iter().map(|d| {
             (
                 Device::Disk(d.mount.clone()),
@@ -296,6 +308,11 @@ impl Conn {
                     ),
                 ],
             ),
+            Device::Npu => (
+                "NPU".into(),
+                self.npu_name.clone().unwrap_or_default(),
+                vec![self.fact("Busiest engine", percent(r.npu))],
+            ),
             Device::Disk(mount) => match m.disks.iter().find(|d| d.mount == *mount) {
                 Some(d) => (
                     format!("Disk {}", d.mount),
@@ -351,6 +368,7 @@ impl Conn {
         };
         let seldom = &self.facts;
         match &device {
+            Device::Npu => {}
             Device::Cpu => {
                 facts.extend(seldom.cpu.iter().map(|(n, v)| self.fact(n, v.clone())));
             }

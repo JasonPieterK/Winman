@@ -12,6 +12,7 @@ pub mod icon;
 pub mod machine;
 pub mod net;
 pub mod nettrace;
+pub mod npu;
 pub mod pawn;
 pub mod power;
 pub mod procinfo;

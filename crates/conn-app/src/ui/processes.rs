@@ -90,16 +90,18 @@ pub enum Col {
     ReadTotal,
     WrittenTotal,
     Status,
+    Npu,
 }
 
 /// Every column after the name, in the order they are shown.
-const COLUMNS: [(Col, &str, f32); 29] = [
+const COLUMNS: [(Col, &str, f32); 30] = [
     (Col::Count, "Processes", 84.),
     (Col::Pid, "PID", 70.),
     (Col::User, "User", 110.),
     (Col::Cpu, "CPU", 78.),
     (Col::CpuTime, "CPU time", 90.),
     (Col::Gpu, "GPU", 70.),
+    (Col::Npu, "NPU", 70.),
     (Col::Memory, "Memory", 92.),
     (Col::Private, "Private", 92.),
     (Col::Disk, "Disk", 92.),
@@ -224,6 +226,9 @@ fn value(row: &Row, column: Col) -> String {
         Col::PageFaults => number(u64::from(info.page_faults)),
         Col::ReadTotal => gigabytes(info.read),
         Col::WrittenTotal => gigabytes(info.written),
+        Col::Npu => info
+            .npu
+            .map_or_else(|| "n/a".into(), |n| format!("{n:.1}%")),
         Col::Status if info.hung => "Not responding".into(),
         Col::Status => String::new(),
     }
@@ -249,6 +254,11 @@ fn order(a: &Row, b: &Row, column: Col) -> Ordering {
         Col::ReadTotal => b.info.read.cmp(&a.info.read),
         Col::WrittenTotal => b.info.written.cmp(&a.info.written),
         Col::Status => b.info.hung.cmp(&a.info.hung),
+        Col::Npu => b
+            .info
+            .npu
+            .unwrap_or(0.0)
+            .total_cmp(&a.info.npu.unwrap_or(0.0)),
         Col::Pid => a.pid.cmp(&b.pid),
         Col::Session => a.info.session.cmp(&b.info.session),
         Col::Name | Col::Controls => words(&a.name, &b.name),
@@ -357,6 +367,10 @@ impl Conn {
         sum.read = found.iter().map(|i| i.read).sum();
         sum.written = found.iter().map(|i| i.written).sum();
         sum.hung = found.iter().any(|i| i.hung);
+        sum.npu = found
+            .iter()
+            .filter_map(|i| i.npu)
+            .reduce(|a, b| (a + b).min(100.0));
         if let Some(exe) = &app.exe {
             sum.path = exe.display().to_string();
         }

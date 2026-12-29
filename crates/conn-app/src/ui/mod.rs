@@ -269,6 +269,7 @@ pub struct Conn {
     pub elevated: bool,
     pub cores: usize,
     pub gpu_name: Option<String>,
+    pub npu_name: Option<String>,
     pub reading: Reading,
     pub apps: Vec<PcApp>,
     pub icons: HashMap<String, Arc<RenderImage>>,
@@ -315,6 +316,8 @@ pub struct Conn {
     pub device: perf::Device,
     /// Bytes per second for each disk and adapter.
     pub device_lines: HashMap<String, VecDeque<f32>>,
+    /// The neural processor's last minute.
+    pub npu_line: VecDeque<f32>,
     pub thread_lines: Vec<VecDeque<f32>>,
     pub services: Vec<Service>,
     pub services_error: Option<String>,
@@ -423,6 +426,7 @@ impl Conn {
             elevated,
             cores,
             gpu_name: None,
+            npu_name: None,
             reading: Reading::default(),
             apps: Vec::new(),
             icons: HashMap::new(),
@@ -459,6 +463,7 @@ impl Conn {
             machine: Machine::default(),
             device: perf::Device::Cpu,
             device_lines: HashMap::new(),
+            npu_line: VecDeque::new(),
             thread_lines: Vec::new(),
             services: Vec::new(),
             services_error: None,
@@ -741,6 +746,7 @@ impl Conn {
                 self.notice = Some(text);
             }
             Event::Gpu(name) => self.gpu_name = name,
+            Event::Npu(name) => self.npu_name = name,
             Event::Machine(machine) => self.take_machine(machine),
             Event::Services(Ok(list)) => {
                 self.services_error = None;

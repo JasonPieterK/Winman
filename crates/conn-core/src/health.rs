@@ -102,6 +102,59 @@ pub fn parse_ata(data: &[u8], thresholds: &[u8]) -> Option<Health> {
     })
 }
 
+/// The log pages a SAS drive is asked for.
+pub const SAS_PAGES: [u8; 6] = [0x2F, 0x02, 0x03, 0x0E, 0x11, 0x15];
+
+/// One parameter of a SCSI log page: its number and its bytes.
+fn parameters(page: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
+    let length = page
+        .get(2..4)
+        .map_or(0, |l| usize::from(u16::from_be_bytes([l[0], l[1]])));
+    let mut rest = page.get(4..(4 + length).min(page.len())).unwrap_or(&[]);
+    std::iter::from_fn(move || {
+        let [a, b, _, size, after @ ..] = rest else {
+            return None;
+        };
+        let size = usize::from(*size);
+        let value = after.get(..size)?;
+        rest = &after[size..];
+        Some((u16::from_be_bytes([*a, *b]), value))
+    })
+}
+
+fn big_endian(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0u64, |total, b| total.wrapping_shl(8) | u64::from(*b))
+}
+
+/// Health from a SAS drive's log pages, as `SAS_PAGES` asks for them. The
+/// first byte of each says which page it is.
+pub fn parse_sas(pages: &[Vec<u8>]) -> Option<Health> {
+    let page = |number: u8| {
+        pages
+            .iter()
+            .find(|p| p.first().is_some_and(|b| b & 0x3F == number))
+    };
+    let value = |number: u8, wanted: u16| {
+        page(number).and_then(|p| parameters(p).find(|(n, _)| *n == wanted).map(|(_, v)| v))
+    };
+    // Without the drive's own verdict there is nothing to trust.
+    let verdict = value(0x2F, 0)?;
+    let count = |number: u8, wanted: u16| value(number, wanted).map_or(0, big_endian);
+    Some(Health {
+        warning: verdict.first().is_some_and(|asc| *asc != 0),
+        used: value(0x11, 1).and_then(|v| v.get(3).copied()),
+        spare: None,
+        written_bytes: count(0x02, 5),
+        read_bytes: count(0x03, 5),
+        media_errors: count(0x02, 6).saturating_add(count(0x03, 6)),
+        power_on_hours: value(0x15, 0).map_or(0, |v| big_endian(&v[..v.len().min(4)]) / 60),
+        power_cycles: count(0x0E, 4),
+        unsafe_shutdowns: 0,
+    })
+}
+
 /// The one line form used between Conn and its background service.
 pub fn to_line(h: &Health) -> String {
     let maybe = |v: Option<u8>| v.map_or_else(|| "-".to_owned(), |v| v.to_string());
@@ -183,6 +236,36 @@ mod tests {
         assert_eq!((health.power_on_hours, health.unsafe_shutdowns), (40, 3));
         assert!(parse(&[0; 512]).is_none());
         assert!(parse(&[1; 10]).is_none());
+    }
+
+    #[test]
+    fn reads_sas_log_pages() {
+        let page = |number: u8, params: &[(u16, &[u8])]| {
+            let mut body = Vec::new();
+            for (code, value) in params {
+                body.extend_from_slice(&code.to_be_bytes());
+                body.push(0);
+                body.push(value.len() as u8);
+                body.extend_from_slice(value);
+            }
+            let mut page = vec![number, 0];
+            page.extend_from_slice(&(body.len() as u16).to_be_bytes());
+            page.extend(body);
+            page
+        };
+        let pages = [
+            page(0x2F, &[(0, &[0, 0, 31])]),
+            page(0x02, &[(5, &[0, 0, 4, 0]), (6, &[2])]),
+            page(0x03, &[(6, &[1])]),
+            page(0x11, &[(1, &[0, 0, 0, 12])]),
+            page(0x15, &[(0, &[0, 0, 0x1C, 0x20, 0, 0, 0, 0])]),
+        ];
+        let health = parse_sas(&pages).unwrap();
+        assert_eq!((health.used, health.warning), (Some(12), false));
+        assert_eq!((health.written_bytes, health.media_errors), (1024, 3));
+        assert_eq!(health.power_on_hours, 120);
+        assert!(parse_sas(&pages[1..]).is_none());
+        assert!(parse_sas(&[vec![0x2F, 0, 0xFF, 0xFF, 0]]).is_none());
     }
 
     #[test]

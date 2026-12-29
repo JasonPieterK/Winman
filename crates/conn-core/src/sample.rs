@@ -47,6 +47,8 @@ pub struct Reading {
     pub gpu: Option<f32>,
     pub vram: Option<u64>,
     pub vram_total: Option<u64>,
+    /// The neural processor's busiest engine, percent, where there is one.
+    pub npu: Option<f32>,
     /// Celsius.
     pub gpu_temperature: Option<f32>,
     /// Celsius. Only with the PawnIO driver, and only when switched on.
@@ -71,6 +73,9 @@ pub struct Sampler {
     gpu: Option<crate::win::gpu::GpuCounters>,
     #[cfg(windows)]
     sensors: Sensors,
+    /// Each program's use of the neural processor, from the last reading.
+    #[cfg(windows)]
+    npu_by_pid: HashMap<u32, f32>,
 }
 
 /// The readings behind the Performance page's temperatures.
@@ -108,6 +113,7 @@ impl Sampler {
             #[cfg(windows)]
             gpu: crate::win::gpu::GpuCounters::open(),
             #[cfg(windows)]
+            npu_by_pid: HashMap::new(),
             sensors: Sensors {
                 board: crate::win::sensors::Board::open(),
                 activity: crate::win::machine::Activity::open(),
@@ -125,6 +131,18 @@ impl Sampler {
         #[cfg(windows)]
         {
             self.gpu.as_ref().and_then(|g| g.name.clone())
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    pub fn npu_name(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            let gpu = self.gpu.as_ref()?;
+            gpu.npu.as_ref().map(|(name, _)| name.clone())
         }
         #[cfg(not(windows))]
         {
@@ -253,7 +271,13 @@ impl Sampler {
                 })
             })
             .collect();
-        self.reader.read(known)
+        let mut found = self.reader.read(known);
+        if self.gpu.as_ref().is_some_and(|g| g.npu.is_some()) {
+            for (pid, info) in &mut found {
+                info.npu = Some(self.npu_by_pid.get(pid).copied().unwrap_or(0.0));
+            }
+        }
+        found
     }
 
     /// Which processes are helpers of another app.
@@ -338,6 +362,10 @@ impl Sampler {
             reading.vram = sample.vram;
             reading.vram_total = counters.vram_total;
             gpu_by_pid = sample.by_pid;
+            (reading.npu, self.npu_by_pid) = match sample.npu {
+                Some((total, by_pid)) => (Some(total), by_pid),
+                None => (None, HashMap::new()),
+            };
             self.sensors.card = counters
                 .adapter
                 .map(crate::win::sensors::card)

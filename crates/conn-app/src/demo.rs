@@ -138,6 +138,7 @@ pub fn sample(tick: u64) -> (Reading, Vec<App>) {
         gpu_temperature: Some(66.0),
         cpu_temperature: None,
         vram_total: Some(11 * GB),
+        npu: None,
     };
     (reading, apps)
 }
@@ -481,6 +482,7 @@ pub fn details(apps: &[App]) -> std::collections::HashMap<u32, Info> {
                     page_faults: p.pid * 310,
                     read: u64::from(p.pid) * 1_700_000,
                     written: u64::from(p.pid) * 400_000,
+                    npu: None,
                     hung: false,
                 },
             );

@@ -38,6 +38,8 @@ pub struct Info {
     pub written: u64,
     /// Its window has stopped answering.
     pub hung: bool,
+    /// Use of the neural processor, percent, on PCs that have one.
+    pub npu: Option<f32>,
 }
 
 /// The words a search can be matched against.
