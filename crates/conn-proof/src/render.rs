@@ -28,8 +28,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, MSG, PM_REMOVE,
-    PeekMessageW, RegisterClassW, SetForegroundWindow, TranslateMessage, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    PeekMessageW, RegisterClassW, SC_KEYMENU, SetForegroundWindow, TranslateMessage, WM_SYSCOMMAND,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{PCSTR, s, w};
 
@@ -39,6 +39,11 @@ const HEIGHT: u32 = 720;
 const MICROSOFT: u32 = 0x1414;
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // The Alt tap in `come_to_front` must not open the window menu, which
+    // would hold this program until a key is pressed.
+    if message == WM_SYSCOMMAND && w.0 & 0xFFF0 == SC_KEYMENU as usize {
+        return LRESULT(0);
+    }
     // SAFETY: passes the message on unchanged.
     unsafe { DefWindowProcW(window, message, w, l) }
 }
