@@ -122,7 +122,7 @@ jobs:
           echo "::notice::release files: $(ls pawn | tr '\n' ' ')"
           for z in pawn/*; do 7z x -y -opawn/unzipped "$z" >/dev/null || true; done
           echo "::notice::inside: $(find pawn/unzipped -type f -printf '%f ' | head -c 600)"
-          for m in IntelMSR.bin AMDFamily17.bin; do
+          for m in IntelMSR.bin AMDFamily17.bin LpcIO.bin; do
             f=$(find pawn -name "$m" | head -1)
             test -n "$f" || { echo "::error::$m is not in the release"; exit 1; }
             cp "$f" sensor/
@@ -131,6 +131,7 @@ jobs:
           sha256sum -c <<'SUMS' || { echo "::error::a sensor module changed"; exit 1; }
           d6ed85d65ab17a22f813ef98207d6d537155ee2ded5976a21cb48413c9b92e5f  sensor/IntelMSR.bin
           dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91  sensor/AMDFamily17.bin
+          b3896a1cab0d808fca31fe2ebcae045d59dac690da87b17c858bb8da357eb45e  sensor/LpcIO.bin
           SUMS
           gh api repos/namazso/PawnIO.Modules/contents/COPYING -q .content | base64 -d > sensor/PawnIO-modules-COPYING.txt
       - name: Collect the app

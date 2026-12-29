@@ -18,6 +18,7 @@ use windows::core::{HSTRING, Interface, PCWSTR, w};
 pub const EXTRAS: [&str; 3] = [
     "IntelMSR.bin",
     "AMDFamily17.bin",
+    "LpcIO.bin",
     "PawnIO-modules-COPYING.txt",
 ];
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

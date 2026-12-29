@@ -11,14 +11,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - name: Sensor module hash
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download 0.2.11 -R namazso/PawnIO.Modules -D pawn -p '*.zip'
-          7z x -y -opawn/all pawn/*.zip >/dev/null
-          echo "::notice::$(find pawn/all -name LpcIO.bin -exec sha256sum {} \; | cut -d' ' -f1)"
       # A failure is repeated as a notice on the run, where it can be read.
       - name: Tests
         shell: bash
