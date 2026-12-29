@@ -40,8 +40,9 @@ const WARNING: &str = "
 ============================================================
   CONN PROOF TEST - READ THIS FIRST
 
-  This test slows programs down, FILLS YOUR RAM and can HANG
-  THE PC. Windows can freeze or crash. UNSAVED WORK CAN BE LOST.
+  This test loads the graphics card hard. With --all it also
+  FILLS YOUR RAM and HANGS THE PC ON PURPOSE.
+  Windows can freeze or crash. UNSAVED WORK CAN BE LOST.
   Save your work and close other programs now.
 
   It only limits its own test programs. It does not overclock.
@@ -124,13 +125,13 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         report.result("GPU checks", Outcome::Skipped, "--no-gpu");
     }
-    println!("{PRESSURE_WARNING}");
-    if confirmed(&options, "Type YES to run it, or press Enter to skip: ") {
-        pressure::run(&mut report);
-    } else {
-        report.result("RAM under pressure", Outcome::Skipped, "you skipped it");
-    }
     if options.all {
+        println!("{PRESSURE_WARNING}");
+        if confirmed(&options, "Type YES to run it, or press Enter to skip: ") {
+            pressure::run(&mut report);
+        } else {
+            report.result("RAM under pressure", Outcome::Skipped, "you skipped it");
+        }
         check(&mut report, "Restore: Conn killed", || conn_dies(false));
         check(&mut report, "Restore: Conn frozen", || conn_dies(true));
         println!("{HANG_WARNING}");
@@ -225,23 +226,13 @@ fn system_info(report: &mut Report) {
             String::from_utf16_lossy(&wide)
         },
     );
-    let hags = registry_value(
-        r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
-        "HwSchMode",
-    )
-    .and_then(|b| b.first().copied());
     report.note(format!(
         "conn-proof {}. Windows build {build}, {} logical cores, {:.1} GB RAM, \
-         administrator: {}, hardware GPU scheduling: {}",
+         administrator: {}",
         env!("CARGO_PKG_VERSION"),
         cores(),
         process::total_ram() as f64 / 1e9,
         if process::is_elevated() { "yes" } else { "no" },
-        match hags {
-            Some(2) => "on",
-            Some(1) => "off",
-            _ => "not set",
-        },
     ));
 }
 

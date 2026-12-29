@@ -31,18 +31,27 @@ pub fn share(first: f64, second: f64) -> f64 {
 /// A move in share below this is noise.
 pub const USEFUL_SHARE: f64 = 0.10;
 
-/// GPU priority between two programs, neither in front: each must gain when it
-/// is the one ranked higher, or it is not the ranking that moved the numbers.
-pub fn both_ways(first_gain: f64, second_gain: f64) -> Outcome {
-    match (first_gain >= USEFUL_SHARE, second_gain >= USEFUL_SHARE) {
-        (true, true) => Outcome::Pass,
-        (false, false) => Outcome::Dropped,
-        _ => Outcome::Unclear,
-    }
+/// Two programs, ranked one way and then the other: how far the first one's
+/// share moved. Which of them Windows favored to begin with cancels out.
+pub fn swing(first_ranked: (f64, f64), second_ranked: (f64, f64)) -> f64 {
+    share(first_ranked.0, first_ranked.1) - share(second_ranked.0, second_ranked.1)
 }
 
-/// A method that hands the GPU to the chosen program must speed it up by this.
-pub const USEFUL_SPEEDUP: f64 = 1.2;
+/// A swing below this is noise.
+pub const USEFUL_SWING: f64 = 0.15;
+
+/// A method that hands the GPU to one program: its frames alone, while another
+/// competes, and with the method on. Without real competition there is nothing
+/// to win back, so nothing is shown either way.
+pub fn hand_over(alone: f64, competing: f64, helped: f64) -> Outcome {
+    if competing > alone * 0.8 {
+        Outcome::Unclear
+    } else if helped >= competing * 1.2 {
+        Outcome::Pass
+    } else {
+        Outcome::Dropped
+    }
+}
 
 /// What one test program had after the RAM was filled: MB still loaded, and
 /// how long it took to read all of its 256 MB again.
@@ -122,9 +131,12 @@ mod tests {
     #[test]
     fn gpu() {
         assert!((share(30.0, 10.0) - 0.75).abs() < 1e-9);
-        assert_eq!(both_ways(0.3, 0.3), Outcome::Pass);
-        assert_eq!(both_ways(0.01, 0.4), Outcome::Unclear);
-        assert_eq!(both_ways(0.01, -0.1), Outcome::Dropped);
+        // The numbers from the second run on the user's card.
+        assert!(swing((63.0, 16.0), (36.0, 45.0)) > USEFUL_SWING);
+        assert!(swing((34.0, 34.0), (34.0, 34.0)) < USEFUL_SWING);
+        assert_eq!(hand_over(80.0, 40.0, 75.0), Outcome::Pass);
+        assert_eq!(hand_over(80.0, 72.0, 81.0), Outcome::Unclear);
+        assert_eq!(hand_over(80.0, 40.0, 42.0), Outcome::Dropped);
     }
 
     #[test]

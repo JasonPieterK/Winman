@@ -23,6 +23,9 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIFactory1, IDXGISwapChain,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_MENU, keybd_event,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, MSG, PM_REMOVE,
     PeekMessageW, RegisterClassW, SetForegroundWindow, TranslateMessage, WNDCLASSW,
@@ -202,18 +205,51 @@ impl Renderer {
         Ok(())
     }
 
+    /// Keep trying to be the front window, while the user may also click it.
+    fn come_to_front(&self, within: Duration) -> bool {
+        let start = Instant::now();
+        // SAFETY: the window belongs to this thread; the key is pressed and
+        // released at once.
+        unsafe {
+            // Windows lets the program that got the last key press take the
+            // front, so give ourselves one.
+            keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            let _ = SetForegroundWindow(self.window);
+        }
+        loop {
+            self.answer_windows();
+            // SAFETY: reads which window is in front.
+            if unsafe { GetForegroundWindow() } == self.window {
+                return true;
+            }
+            if start.elapsed() >= within {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Handle waiting window messages, so Windows does not call us hung.
+    fn answer_windows(&self) {
+        let mut message = MSG::default();
+        // SAFETY: the window belongs to this thread.
+        unsafe {
+            while PeekMessageW(&mut message, Some(self.window), 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+
     /// Draw as fast as allowed and return frames per second.
     fn run(&self, time: Duration) -> windows::core::Result<f64> {
         let start = Instant::now();
         let mut frames = 0u32;
         while start.elapsed() < time {
-            let mut message = MSG::default();
-            // SAFETY: the window belongs to this thread.
+            self.answer_windows();
+            // SAFETY: the context, target and swap chain are alive.
             unsafe {
-                while PeekMessageW(&mut message, Some(self.window), 0, 0, PM_REMOVE).as_bool() {
-                    let _ = TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
                 self.context
                     .OMSetRenderTargets(Some(&[Some(self.target.clone())]), None);
                 self.context.Draw(3, 0);
@@ -314,11 +350,7 @@ pub fn worker(args: &[&str]) -> io::Result<()> {
             }
             // Bring the window to the front, or say that Windows would not.
             "front" => {
-                // SAFETY: the window belongs to this process.
-                let front = unsafe {
-                    let _ = SetForegroundWindow(renderer.window);
-                    GetForegroundWindow() == renderer.window
-                };
+                let front = renderer.come_to_front(Duration::from_secs(value.min(30).into()));
                 writeln!(out, "front {}", if front { "yes" } else { "no" })?;
             }
             "go" => {

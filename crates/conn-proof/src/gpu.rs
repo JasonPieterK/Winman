@@ -5,7 +5,6 @@ use std::io;
 use std::os::windows::io::AsHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 use std::time::Duration;
 
 use conn_power::nvapi::{self, NvError};
@@ -150,22 +149,25 @@ fn side_by_side() -> Checked {
     let up_second = both(&mut first, &mut second)?;
     normal([&first, &second])?;
 
-    let gain_first = share(up_first.0, up_first.1) - share(even.0, even.1);
-    let gain_second = share(up_second.1, up_second.0) - share(even.1, even.0);
+    let swing = verdict::swing(up_first, up_second);
+    let outcome = if swing >= verdict::USEFUL_SWING {
+        Outcome::Pass
+    } else {
+        Outcome::Dropped
+    };
     let detail = format!(
         "fps equal {:.0}/{:.0}, first ranked {:.0}/{:.0}, second ranked {:.0}/{:.0}; \
-         share of frames {} and {} points{}",
+         ranking moved {:.0} points of the frames{}",
         even.0,
         even.1,
         up_first.0,
         up_first.1,
         up_second.0,
         up_second.1,
-        points(gain_first),
-        points(gain_second),
+        swing * 100.0,
         if allowed { "" } else { " (High refused)" }
     );
-    Ok((verdict::both_ways(gain_first, gain_second), detail))
+    Ok((outcome, detail))
 }
 
 /// The case that matters for a game: one app in front, one behind.
@@ -174,7 +176,12 @@ fn front_and_behind(report: &mut Report, ask_click: bool) {
     const FRONT: &str = "GPU priority, app in front";
     println!("... testing: GPU priority with one app in front");
     match measure_front(ask_click) {
-        Ok(Some([even, behind_up, front_up])) => {
+        Ok(Some(Front {
+            alone,
+            even,
+            behind_up,
+            front_up,
+        })) => {
             let gain = share(behind_up.1, behind_up.0) - share(even.1, even.0);
             report.result(
                 BEHIND,
@@ -190,16 +197,13 @@ fn front_and_behind(report: &mut Report, ask_click: bool) {
                     points(gain)
                 ),
             );
-            let speedup = front_up.0 / even.0.max(0.1);
             report.result(
                 FRONT,
-                speedup_outcome(speedup),
+                verdict::hand_over(alone, even.0, front_up.0),
                 &format!(
-                    "front app had {:.0}% of the frames by itself: {:.0} fps, ranked higher \
-                     {:.0} fps ({speedup:.2}x)",
-                    share(even.0, even.1) * 100.0,
-                    even.0,
-                    front_up.0
+                    "front app: alone {alone:.0} fps, with another behind {:.0} fps, ranked \
+                     higher {:.0} fps",
+                    even.0, front_up.0
                 ),
             );
         }
@@ -215,77 +219,97 @@ fn front_and_behind(report: &mut Report, ask_click: bool) {
     }
 }
 
-fn in_front(program: &mut Worker) -> io::Result<bool> {
+/// Ask the renderer to take the front for up to `seconds`.
+fn in_front(program: &mut Worker, seconds: u32) -> io::Result<bool> {
     // SAFETY: only lets our own child take the foreground. It fails harmlessly
     // when this program does not have it.
     let _ = unsafe { AllowSetForegroundWindow(program.child.id()) };
-    program.send("front")?;
-    Ok(program.expect("front", ANSWER)? == "yes")
+    program.send(&format!("front {seconds}"))?;
+    Ok(program.expect("front", ANSWER + Duration::from_secs(seconds.into()))? == "yes")
 }
 
 type Pair = (f64, f64);
 
-/// (front, behind) frame rates: as they are, behind ranked up, front ranked up.
-fn measure_front(ask_click: bool) -> Result<Option<[Pair; 3]>, Box<dyn std::error::Error>> {
+/// Frame rates as (front, behind).
+struct Front {
+    /// The front app with nothing else drawing.
+    alone: f64,
+    even: Pair,
+    behind_up: Pair,
+    front_up: Pair,
+}
+
+fn measure_front(ask_click: bool) -> Result<Option<Front>, Box<dyn std::error::Error>> {
     let exe = std::env::current_exe()?;
     let (mut behind, _) = renderer(&target_copy()?, 400, false)?;
     let (mut front, _) = renderer(&exe, 40, true)?;
     let steps = calibrate(&mut front)?;
     load(&mut front, steps)?;
     load(&mut behind, steps)?;
-    if !in_front(&mut front)? {
+    if !in_front(&mut front, 2)? {
         if !ask_click {
             return Ok(None);
         }
-        println!(">>> CLICK the LEFT test window now, then wait.");
-        thread::sleep(Duration::from_secs(8));
-        if !in_front(&mut front)? {
+        println!("\x07>>> CLICK the LEFT small test window now (you have 30 seconds).");
+        if !in_front(&mut front, 30)? {
             return Ok(None);
         }
     }
+    let alone = alone(&mut front, 4)?;
     let even = both(&mut front, &mut behind)?;
     rank(&behind, &front)?;
     let behind_up = both(&mut front, &mut behind)?;
     rank(&front, &behind)?;
     let front_up = both(&mut front, &mut behind)?;
     normal([&front, &behind])?;
-    Ok(Some([even, behind_up, front_up]))
+    Ok(Some(Front {
+        alone,
+        even,
+        behind_up,
+        front_up,
+    }))
 }
 
-fn speedup_outcome(speedup: f64) -> Outcome {
-    if speedup >= verdict::USEFUL_SPEEDUP {
-        Outcome::Pass
-    } else {
-        Outcome::Dropped
-    }
+/// The app to hold back and the app chosen over it. Windows tends to favor the
+/// one that started first, so the one held back goes first: that way there is
+/// competition to win. `steps` is found on the first run and then kept.
+fn contenders(steps: Option<u32>) -> io::Result<(Worker, Worker, u32)> {
+    let (mut other, _) = renderer(&target_copy()?, 40, false)?;
+    let steps = match steps {
+        Some(s) => s,
+        None => calibrate(&mut other)?,
+    };
+    load(&mut other, steps)?;
+    let (mut chosen, _) = renderer(&std::env::current_exe()?, 400, false)?;
+    load(&mut chosen, steps)?;
+    Ok((other, chosen, steps))
 }
 
 fn pause_other() -> Checked {
-    let (mut first, mut second, _) = pair()?;
-    let even = both(&mut first, &mut second)?;
-    first.send("go 5")?;
-    second.send("go 5")?;
-    process::set_paused(second.child.as_handle(), true)?;
-    let paused = fps(&first);
-    process::set_paused(second.child.as_handle(), false)?;
-    fps(&second)?;
+    let (mut other, mut chosen, _) = contenders(None)?;
+    let alone = alone(&mut chosen, 4)?;
+    let (held, competing) = both(&mut other, &mut chosen)?;
+    other.send("go 5")?;
+    chosen.send("go 5")?;
+    process::set_paused(other.child.as_handle(), true)?;
+    let paused = fps(&chosen);
+    process::set_paused(other.child.as_handle(), false)?;
+    fps(&other)?;
     let paused = paused?;
-    let after = both(&mut first, &mut second)?;
-    let speedup = paused / even.0.max(0.1);
     Ok((
-        speedup_outcome(speedup),
+        verdict::hand_over(alone, competing, paused),
         format!(
-            "chosen app {:.0} fps, other paused {paused:.0} fps ({speedup:.2}x), resumed {:.0} fps",
-            even.0, after.0
+            "chosen app: alone {alone:.0} fps, competing {competing:.0} fps (other {held:.0}), \
+             other paused {paused:.0} fps"
         ),
     ))
 }
 
 /// Save the change, set the cap. `Err` holds the report line if it cannot.
-fn set_cap(list: &RestoreList) -> Result<Result<(), (Outcome, String)>, io::Error> {
+fn set_cap(list: &RestoreList, cap: u32) -> Result<Result<(), (Outcome, String)>, io::Error> {
     let entry = Entry::FrameCapProfile(PROFILE.to_owned());
     list.add(entry.clone())?;
-    Ok(match nvapi::set_frame_cap(PROFILE, TARGET, 30) {
+    Ok(match nvapi::set_frame_cap(PROFILE, TARGET, cap) {
         Ok(()) => Ok(()),
         Err(NvError::NotAvailable) => {
             list.remove(&entry)?;
@@ -305,28 +329,29 @@ fn set_cap(list: &RestoreList) -> Result<Result<(), (Outcome, String)>, io::Erro
 }
 
 fn cap_other(list: &RestoreList) -> Checked {
-    let (mut first, mut second, steps) = pair()?;
-    let even = both(&mut first, &mut second)?;
-    if let Err(line) = set_cap(list)? {
+    let (mut other, mut chosen, steps) = contenders(None)?;
+    let alone = alone(&mut chosen, 4)?;
+    let (held, competing) = both(&mut other, &mut chosen)?;
+    drop((other, chosen));
+    // Well under what the other app manages now, or the cap holds nothing back.
+    let cap = (held / 3.0).clamp(5.0, 30.0) as u32;
+    if let Err(line) = set_cap(list, cap)? {
         return Ok(line);
     }
-    // The driver reads the cap when a program starts.
-    drop(second);
-    let capped = renderer(&target_copy()?, 400, false).and_then(|(mut second, _)| {
-        load(&mut second, steps)?;
-        both(&mut first, &mut second)
-    });
+    // The driver reads the cap when a program starts, so both start again, in
+    // the same order.
+    let capped = contenders(Some(steps))
+        .and_then(|(mut other, mut chosen, _)| both(&mut other, &mut chosen));
     let problems = list.restore_all();
     if !problems.is_empty() {
         return Ok((Outcome::Fail, problems.join("; ")));
     }
-    let capped = capped?;
-    let speedup = capped.0 / even.0.max(0.1);
+    let (held_capped, helped) = capped?;
     Ok((
-        speedup_outcome(speedup),
+        verdict::hand_over(alone, competing, helped),
         format!(
-            "chosen app {:.0} fps, other capped to {:.0} fps gave {:.0} fps ({speedup:.2}x)",
-            even.0, capped.1, capped.0
+            "chosen app: alone {alone:.0} fps, competing {competing:.0} fps (other {held:.0}), \
+             other capped at {cap} (ran {held_capped:.0}) gave {helped:.0} fps"
         ),
     ))
 }
@@ -344,7 +369,7 @@ fn frame_cap(list: &RestoreList) -> Checked {
         let why = format!("already limited to {before:.0} fps, turn V-Sync off");
         return Ok((Outcome::Skipped, why));
     }
-    if let Err(line) = set_cap(list)? {
+    if let Err(line) = set_cap(list, 30)? {
         return Ok(line);
     }
     let capped = uncapped_fps(&target);
