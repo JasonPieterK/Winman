@@ -297,6 +297,8 @@ pub struct Conn {
     pub service: String,
     pub startup: Vec<Item>,
     pub connections: Vec<Connection>,
+    group_network: bool,
+    service_filter: usize,
     /// History, oldest first.
     pub records: Vec<Record>,
     pub range: usize,
@@ -405,6 +407,8 @@ impl Conn {
             service: String::new(),
             startup: Vec::new(),
             connections: Vec::new(),
+            group_network: false,
+            service_filter: 0,
             records: Vec::new(),
             range: 0,
             back: 0,

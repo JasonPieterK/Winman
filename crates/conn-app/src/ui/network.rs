@@ -1,5 +1,8 @@
 //! Who is talking to whom.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+
 use conn_core::Connection;
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
@@ -8,6 +11,13 @@ use gpui::{
 use super::table::{Column, cell, empty, frame, row};
 use super::widgets::{icon, strong, text};
 use super::{Conn, Dialog};
+
+const BY_APP: [Column; 4] = [
+    ("App", 0.),
+    ("Connections", 150.),
+    ("Waiting", 120.),
+    ("Other computers", 170.),
+];
 
 const COLUMNS: [Column; 6] = [
     ("App", 0.),
@@ -74,6 +84,69 @@ impl Conn {
             .into_any_element()
     }
 
+    /// One row for each app: how many connections it has and to how many
+    /// other computers.
+    fn by_app(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let mut apps: BTreeMap<(String, String), (usize, usize, BTreeSet<IpAddr>)> =
+            BTreeMap::new();
+        for c in &self.connections {
+            let (key, name) = self.owner(c.pid);
+            let found = apps.entry((name, key)).or_default();
+            match c.remote {
+                Some(remote) => {
+                    found.0 += 1;
+                    found.2.insert(remote.ip());
+                }
+                None => found.1 += 1,
+            }
+        }
+        let needle = self.filter.to_lowercase();
+        let mut apps: Vec<_> = apps
+            .into_iter()
+            .filter(|((name, _), _)| name.to_lowercase().contains(&needle))
+            .collect();
+        apps.sort_by_key(|(_, (live, waiting, _))| std::cmp::Reverse((*live, *waiting)));
+        let rows = apps
+            .into_iter()
+            .enumerate()
+            .map(|(i, ((name, key), found))| {
+                let wanted = name.clone();
+                row(&t)
+                    .id(("by-app", i))
+                    .flex_none()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.well))
+                    .child(
+                        cell(BY_APP[0])
+                            .child(self.app_tile(&key, 28.))
+                            .child(strong(name, 13.5, t.t1).truncate()),
+                    )
+                    .child(cell(BY_APP[1]).child(text(found.0.to_string(), 13., t.t2)))
+                    .child(cell(BY_APP[2]).child(text(found.1.to_string(), 13., t.t2)))
+                    .child(cell(BY_APP[3]).child(text(found.2.len().to_string(), 13., t.t2)))
+                    // Its own connections.
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter.clone_from(&wanted);
+                        this.group_network = false;
+                        cx.notify();
+                    }))
+            });
+        frame(
+            &t,
+            &BY_APP,
+            div()
+                .id("by-app-list")
+                .flex()
+                .flex_col()
+                .size_full()
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element(),
+        )
+        .into_any_element()
+    }
+
     pub(super) fn network_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let needle = self.filter.to_lowercase();
@@ -127,9 +200,22 @@ impl Conn {
                     .gap(px(14.))
                     .child(self.search_box("Type an app, address or port"))
                     .child(div().flex_1())
-                    .child(text(format!("{shown} shown"), 13., t.t3)),
+                    .child(text(format!("{shown} shown"), 13., t.t3))
+                    .child(self.segments(
+                        "network-group",
+                        &["Each", "By app"],
+                        usize::from(self.group_network),
+                        76.,
+                        true,
+                        |this, i| this.group_network = i == 1,
+                        cx,
+                    )),
             )
-            .child(frame(&t, &COLUMNS, list))
+            .child(if self.group_network {
+                self.by_app(cx)
+            } else {
+                frame(&t, &COLUMNS, list).into_any_element()
+            })
             .into_any_element()
     }
 }

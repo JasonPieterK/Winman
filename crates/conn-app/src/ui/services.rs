@@ -83,6 +83,15 @@ impl Conn {
             .gap(px(10.))
             .h(px(42.))
             .child(self.search_box("Type to search services").w(px(260.)))
+            .child(self.segments(
+                "service-filter",
+                &["All", "Running", "Stopped", "Not Windows"],
+                self.service_filter,
+                96.,
+                true,
+                |this, i| this.service_filter = i,
+                cx,
+            ))
             .child(div().flex_1());
         let Some(s) = self.services.iter().find(|s| s.name == self.service) else {
             return bar
@@ -140,9 +149,16 @@ impl Conn {
     pub(super) fn services_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let needle = self.filter.to_lowercase();
+        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
         let rows: Vec<Service> = self
             .services
             .iter()
+            .filter(|s| match self.service_filter {
+                1 => s.state == State::Running,
+                2 => s.state == State::Stopped,
+                3 => deletable(&s.name, &s.path, &windows),
+                _ => true,
+            })
             .filter(|s| {
                 needle.is_empty()
                     || s.display.to_lowercase().contains(&needle)
