@@ -25,13 +25,23 @@ const WINDOW: u64 = 10 * 60;
 /// One reading is kept for each of these many seconds.
 const STEP: u64 = 30;
 
-/// Watches each app's memory for steady growth.
+/// Watches one amount of each app, such as its memory, for steady growth.
 #[derive(Debug, Default)]
 pub struct Trend {
     seen: HashMap<String, VecDeque<(u64, u64)>>,
+    /// The least growth that counts. 0 means 200 MB, for memory.
+    least: u64,
 }
 
 impl Trend {
+    /// For counts rather than bytes: growth of less than `least` is left alone.
+    pub fn counting(least: u64) -> Self {
+        Self {
+            least,
+            ..Self::default()
+        }
+    }
+
     /// Take this moment's memory of every app. Returns those that grew by a
     /// quarter and by 200 MB or more over ten minutes, seldom falling back.
     pub fn growing<'a>(
@@ -60,7 +70,13 @@ impl Trend {
                 .count();
             if now >= since + WINDOW
                 && last > first + first / 4
-                && last >= first + 200 * 1024 * 1024
+                && last
+                    >= first
+                        + if self.least == 0 {
+                            200 << 20
+                        } else {
+                            self.least
+                        }
                 && falls * 5 <= past.len()
             {
                 growing.insert(key.to_owned());

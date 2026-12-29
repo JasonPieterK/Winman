@@ -76,6 +76,8 @@ pub struct Sampler {
     /// Each program's use of the neural processor, from the last reading.
     #[cfg(windows)]
     npu_by_pid: HashMap<u32, f32>,
+    #[cfg(windows)]
+    vram_by_pid: HashMap<u32, u64>,
 }
 
 /// The readings behind the Performance page's temperatures.
@@ -116,6 +118,8 @@ impl Sampler {
             gpu: crate::win::gpu::GpuCounters::open(),
             #[cfg(windows)]
             npu_by_pid: HashMap::new(),
+            #[cfg(windows)]
+            vram_by_pid: HashMap::new(),
             #[cfg(windows)]
             sensors: Sensors {
                 board: crate::win::sensors::Board::open(),
@@ -294,6 +298,11 @@ impl Sampler {
             })
             .collect();
         let mut found = self.reader.read(known);
+        if self.gpu.is_some() {
+            for (pid, info) in &mut found {
+                info.gpu_memory = Some(self.vram_by_pid.get(pid).copied().unwrap_or(0));
+            }
+        }
         if self.gpu.as_ref().is_some_and(|g| g.npu.is_some()) {
             for (pid, info) in &mut found {
                 info.npu = Some(self.npu_by_pid.get(pid).copied().unwrap_or(0.0));
@@ -384,6 +393,7 @@ impl Sampler {
             reading.vram = sample.vram;
             reading.vram_total = counters.vram_total;
             gpu_by_pid = sample.by_pid;
+            self.vram_by_pid = sample.vram_by_pid;
             (reading.npu, self.npu_by_pid) = match sample.npu {
                 Some((total, by_pid)) => (Some(total), by_pid),
                 None => (None, HashMap::new()),

@@ -78,6 +78,10 @@ pub struct Info {
     pub signed: &'static str,
     /// The titles of all its windows.
     pub windows: Vec<String>,
+    /// "Very low" to "Normal"; empty when not said.
+    pub memory_priority: &'static str,
+    /// Graphics memory of its own, bytes.
+    pub gpu_memory: Option<u64>,
 }
 
 /// The words a search can be matched against.

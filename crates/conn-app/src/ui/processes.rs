@@ -92,10 +92,39 @@ pub enum Col {
     WrittenTotal,
     Status,
     Npu,
+    Parent,
+    Signature,
+    RunTime,
+    Children,
+    Windows,
+    Suspended,
+    Efficiency,
+    Cores,
+    IoPriority,
+    MemoryPriority,
+    UserTime,
+    Switches,
+    Virtual,
+    Commit,
+    Shared,
+    PagedPool,
+    NonPagedPool,
+    HardFaults,
+    Reads,
+    Writes,
+    OtherIo,
+    OtherBytes,
+    PeakThreads,
+    GpuMemory,
+    Receiving,
+    Sending,
+    Loopback,
+    Power,
+    PowerTrend,
 }
 
 /// Every column after the name, in the order they are shown.
-const COLUMNS: [(Col, &str, f32); 30] = [
+const COLUMNS: [(Col, &str, f32); 59] = [
     (Col::Count, "Processes", 84.),
     (Col::Pid, "PID", 70.),
     (Col::User, "User", 110.),
@@ -125,6 +154,35 @@ const COLUMNS: [(Col, &str, f32); 30] = [
     (Col::ReadTotal, "Read total", 96.),
     (Col::WrittenTotal, "Written total", 108.),
     (Col::Status, "Status", 120.),
+    (Col::Parent, "Parent", 150.0),
+    (Col::Signature, "Signature", 120.0),
+    (Col::RunTime, "Run time", 96.0),
+    (Col::Children, "Children", 84.0),
+    (Col::Windows, "Windows", 84.0),
+    (Col::Suspended, "Suspended", 96.0),
+    (Col::Efficiency, "Efficiency", 96.0),
+    (Col::Cores, "Cores", 70.0),
+    (Col::IoPriority, "I/O priority", 108.0),
+    (Col::MemoryPriority, "Memory priority", 132.0),
+    (Col::UserTime, "User time", 96.0),
+    (Col::Switches, "Switches per s", 116.0),
+    (Col::Virtual, "Virtual", 92.0),
+    (Col::Commit, "Commit", 92.0),
+    (Col::Shared, "Shared", 92.0),
+    (Col::PagedPool, "Paged pool", 100.0),
+    (Col::NonPagedPool, "Non-paged pool", 128.0),
+    (Col::HardFaults, "Hard faults", 100.0),
+    (Col::Reads, "Reads", 92.0),
+    (Col::Writes, "Writes", 92.0),
+    (Col::OtherIo, "Other I/O", 96.0),
+    (Col::OtherBytes, "Other bytes", 108.0),
+    (Col::PeakThreads, "Peak threads", 108.0),
+    (Col::GpuMemory, "GPU memory", 108.0),
+    (Col::Receiving, "Receiving", 100.0),
+    (Col::Sending, "Sending", 100.0),
+    (Col::Loopback, "Loopback", 100.0),
+    (Col::Power, "Power", 90.0),
+    (Col::PowerTrend, "Power trend", 110.0),
     (Col::Controls, "Controls", 170.),
 ];
 
@@ -158,6 +216,28 @@ struct Row {
     /// Whether it can be opened, and is.
     open: Option<bool>,
     info: Info,
+    /// The parent's name and how many processes it started.
+    parent: String,
+    children: usize,
+    /// Bytes a second: received, sent, and within this PC.
+    net: Option<(u64, u64, u64)>,
+    /// Its use over the last half minute, percent of the PC.
+    trend: f32,
+    /// When memory is shown as a share: the PC's memory, else 0.
+    of: u64,
+    /// A window's title, for the row of one window.
+    window: Option<String>,
+}
+
+/// How hard something works the PC, in words.
+fn power(load: f32) -> &'static str {
+    match load {
+        l if l < 1.0 => "Very low",
+        l if l < 10.0 => "Low",
+        l if l < 30.0 => "Moderate",
+        l if l < 60.0 => "High",
+        _ => "Very high",
+    }
 }
 
 fn ago(started: u64) -> String {
@@ -177,6 +257,17 @@ fn ago(started: u64) -> String {
 fn duration(milliseconds: u64) -> String {
     let s = milliseconds / 1000;
     format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Small amounts, such as a process's share of Windows' own memory.
+fn kilobytes(bytes: u64) -> String {
+    if bytes == 0 {
+        String::new()
+    } else if bytes < 1 << 20 {
+        format!("{} KB", bytes >> 10)
+    } else {
+        gigabytes(bytes)
+    }
 }
 
 fn number(value: u64) -> String {
@@ -201,6 +292,10 @@ fn value(row: &Row, column: Col) -> String {
         Col::Cpu => format!("{:.1}%", row.cpu),
         Col::CpuTime => duration(info.cpu_time),
         Col::Gpu => row.gpu.map_or_else(|| "n/a".into(), |g| format!("{g:.1}%")),
+        Col::Memory if row.of > 0 => format!("{:.1}%", row.ram as f64 * 100.0 / row.of as f64),
+        Col::Private if row.of > 0 => {
+            format!("{:.1}%", info.private as f64 * 100.0 / row.of as f64)
+        }
         Col::Memory => gigabytes(row.ram),
         Col::Private => gigabytes(info.private),
         Col::Disk => speed(row.disk),
@@ -232,12 +327,84 @@ fn value(row: &Row, column: Col) -> String {
             .map_or_else(|| "n/a".into(), |n| format!("{n:.1}%")),
         Col::Status if info.hung => "Not responding".into(),
         Col::Status => String::new(),
+        Col::Parent => row.parent.clone(),
+        Col::Signature => info.signed.to_owned(),
+        Col::RunTime if info.started > 0 => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            duration(now.saturating_sub(info.started) * 1000)
+        }
+        Col::RunTime => String::new(),
+        Col::Children => number(row.children as u64),
+        Col::Windows => number(info.windows.len() as u64),
+        Col::Suspended if info.counters.suspended => "Yes".into(),
+        Col::Suspended => String::new(),
+        Col::Efficiency if info.efficiency => "On".into(),
+        Col::Efficiency => String::new(),
+        Col::Cores => number(u64::from(info.cores)),
+        Col::IoPriority => info.io_priority.to_owned(),
+        Col::MemoryPriority => info.memory_priority.to_owned(),
+        Col::UserTime => duration(info.counters.user_time),
+        Col::Switches => number(info.switch_rate),
+        Col::Virtual => gigabytes(info.counters.virtual_size),
+        Col::Commit => gigabytes(info.counters.commit),
+        Col::Shared => gigabytes(info.counters.shared),
+        Col::PagedPool => kilobytes(info.counters.paged_pool),
+        Col::NonPagedPool => kilobytes(info.counters.nonpaged_pool),
+        Col::HardFaults => number(u64::from(info.counters.hard_faults)),
+        Col::Reads => number(info.counters.read_ops),
+        Col::Writes => number(info.counters.write_ops),
+        Col::OtherIo => number(info.counters.other_ops),
+        Col::OtherBytes => gigabytes(info.counters.other_bytes),
+        Col::PeakThreads => number(u64::from(info.counters.peak_threads)),
+        Col::GpuMemory => info.gpu_memory.map_or_else(|| "n/a".into(), gigabytes),
+        Col::Receiving => row.net.map_or_else(String::new, |n| speed(n.0)),
+        Col::Sending => row.net.map_or_else(String::new, |n| speed(n.1)),
+        Col::Loopback => row.net.map_or_else(String::new, |n| speed(n.2)),
+        Col::Power => power(row.cpu + row.gpu.unwrap_or(0.0)).to_owned(),
+        Col::PowerTrend => power(row.trend).to_owned(),
+    }
+}
+
+/// The number a column sorts by, where it holds one.
+fn amount(row: &Row, column: Col) -> Option<f64> {
+    let c = &row.info.counters;
+    let exact = |v: u64| Some(v as f64);
+    match column {
+        Col::RunTime => Some(-(row.info.started as f64)),
+        Col::Children => exact(row.children as u64),
+        Col::Windows => exact(row.info.windows.len() as u64),
+        Col::Cores => exact(u64::from(row.info.cores)),
+        Col::UserTime => exact(c.user_time),
+        Col::Switches => exact(row.info.switch_rate),
+        Col::Virtual => exact(c.virtual_size),
+        Col::Commit => exact(c.commit),
+        Col::Shared => exact(c.shared),
+        Col::PagedPool => exact(c.paged_pool),
+        Col::NonPagedPool => exact(c.nonpaged_pool),
+        Col::HardFaults => exact(u64::from(c.hard_faults)),
+        Col::Reads => exact(c.read_ops),
+        Col::Writes => exact(c.write_ops),
+        Col::OtherIo => exact(c.other_ops),
+        Col::OtherBytes => exact(c.other_bytes),
+        Col::PeakThreads => exact(u64::from(c.peak_threads)),
+        Col::GpuMemory => exact(row.info.gpu_memory.unwrap_or(0)),
+        Col::Receiving => exact(row.net.map_or(0, |n| n.0)),
+        Col::Sending => exact(row.net.map_or(0, |n| n.1)),
+        Col::Loopback => exact(row.net.map_or(0, |n| n.2)),
+        Col::Power => Some(f64::from(row.cpu + row.gpu.unwrap_or(0.0))),
+        Col::PowerTrend => Some(f64::from(row.trend)),
+        _ => None,
     }
 }
 
 /// Largest first for amounts, A to Z for words.
 fn order(a: &Row, b: &Row, column: Col) -> Ordering {
     let words = |x: &str, y: &str| x.to_lowercase().cmp(&y.to_lowercase());
+    if let (Some(x), Some(y)) = (amount(a, column), amount(b, column)) {
+        return y.total_cmp(&x);
+    }
     match column {
         Col::Cpu => b.cpu.total_cmp(&a.cpu),
         Col::Gpu => b.gpu.unwrap_or(0.0).total_cmp(&a.gpu.unwrap_or(0.0)),
@@ -346,6 +513,12 @@ impl Conn {
             depth: 0,
             open: None,
             info,
+            parent: String::new(),
+            children: 0,
+            net: None,
+            trend: 0.0,
+            of: 0,
+            window: None,
         }
     }
 
@@ -389,6 +562,17 @@ impl Conn {
             depth: 0,
             open: Some(self.expanded.contains(&app.key)),
             info: sum,
+            parent: String::new(),
+            children: 0,
+            net: self
+                .net_use
+                .get(&app.key)
+                .map(|t| (t.received, t.sent, t.loopback)),
+            trend: self.app_history.get(&app.key).map_or(0.0, |h| {
+                h.iter().map(|p| p.0 + p.1).sum::<f32>() / h.len().max(1) as f32
+            }),
+            of: 0,
+            window: None,
         }
     }
 
@@ -403,7 +587,66 @@ impl Conn {
         )
     }
 
+    /// Whether this app is kept out of the list.
+    fn left_out(&self, app: &PcApp) -> bool {
+        (self.settings.hide_windows && app.kind == Kind::Windows)
+            || (self.settings.only_pinned && !self.pinned(&app.key))
+            || self.settings.hide_rules.split(',').any(|rule| {
+                let rule = rule.trim();
+                !rule.is_empty()
+                    && (app.key.eq_ignore_ascii_case(rule) || app.name.eq_ignore_ascii_case(rule))
+            })
+    }
+
+    /// Fill in what a row learns from the other rows.
+    fn finish(&self, mut rows: Vec<Row>, info: &HashMap<u32, Info>) -> Vec<Row> {
+        let mut children: HashMap<u32, usize> = HashMap::new();
+        for i in info.values() {
+            *children.entry(i.parent).or_default() += 1;
+        }
+        let of = if self.settings.percent {
+            self.reading.ram_total
+        } else {
+            0
+        };
+        for row in &mut rows {
+            row.of = of;
+            if let Some(pid) = row.pid {
+                row.children = children.get(&pid).copied().unwrap_or(0);
+                row.parent = info
+                    .get(&row.info.parent)
+                    .map(|parent| parent.description.clone())
+                    .unwrap_or_default();
+            }
+        }
+        rows
+    }
+
+    /// A line for each window of a process that has more than one.
+    fn window_rows(line: &Row) -> Vec<Row> {
+        if line.info.windows.len() < 2 {
+            return Vec::new();
+        }
+        line.info
+            .windows
+            .iter()
+            .map(|title| {
+                let mut row = line.clone();
+                row.depth = line.depth + 1;
+                row.open = None;
+                row.window = Some(title.clone());
+                row
+            })
+            .collect()
+    }
+
     fn rows(&self) -> Vec<Row> {
+        let (_, info) = self.source();
+        let rows = self.listed();
+        self.finish(rows, info)
+    }
+
+    fn listed(&self) -> Vec<Row> {
         let (apps, info) = self.source();
         let (column, turned) = self.sorting();
         let compare = |a: &Row, b: &Row| {
@@ -424,9 +667,7 @@ impl Conn {
                 .then_with(|| a.pid.cmp(&b.pid));
             if turned { found.reverse() } else { found }
         };
-        let apps = apps
-            .iter()
-            .filter(|a| !(self.settings.hide_windows && a.kind == Kind::Windows));
+        let apps = apps.iter().filter(|a| !self.left_out(a));
         match self.view() {
             View::Apps => {
                 let mut groups: [Vec<(Row, &PcApp)>; 4] = Default::default();
@@ -475,6 +716,12 @@ impl Conn {
                         depth: 0,
                         open: None,
                         info: Info::default(),
+                        parent: String::new(),
+                        children: 0,
+                        net: None,
+                        trend: 0.0,
+                        of: 0,
+                        window: None,
                     });
                     for (row, app) in group {
                         let open = row.open == Some(true);
@@ -490,7 +737,11 @@ impl Conn {
                                 })
                                 .collect();
                             lines.sort_by(&compare);
-                            rows.extend(lines);
+                            for line in lines {
+                                let windows = Self::window_rows(&line);
+                                rows.push(line);
+                                rows.extend(windows);
+                            }
                         }
                     }
                 }
@@ -554,6 +805,12 @@ impl Conn {
                             depth: 0,
                             open: None,
                             info: Info::default(),
+                            parent: String::new(),
+                            children: 0,
+                            net: None,
+                            trend: 0.0,
+                            of: 0,
+                            window: None,
                         });
                         grouped.extend(rows);
                     }
@@ -597,6 +854,38 @@ impl Conn {
                     12.,
                     t.t3,
                 ))
+                .into_any_element();
+        }
+        if let Some(title) = &row.window {
+            let pid = row.pid;
+            return div()
+                .id(("window-row", i))
+                .flex_rtl()
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .h(px(ROW))
+                .px(px(10.))
+                .border_b_1()
+                .border_color(t.line)
+                .cursor_pointer()
+                .hover(|s| s.bg(Theme::alpha(t.t1, 0.06)))
+                .child(
+                    div()
+                        .w(px(f32::from(row.depth.min(12)) * 18.0 + 24.0))
+                        .flex_none(),
+                )
+                .child(icon("window", 13., t.t3))
+                .child(text(title.clone(), 12.5, t.t2).min_w_0().truncate())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(pid) = pid {
+                        this.send(Command::Tool(Tool::Window {
+                            pid,
+                            action: WindowAction::Front,
+                        }));
+                    }
+                    cx.notify();
+                }))
                 .into_any_element();
         }
         let picked = Picked {
@@ -741,8 +1030,11 @@ impl Conn {
                     .child(div().w(px(24.)).flex_none().children(arrow))
                     .child(tile)
                     .child(strong(row.name.clone(), 13., t.t1).min_w_0().truncate())
-                    .when(row.pid.is_none() && self.growing.contains(&row.key), |el| {
-                        el.child(text("memory growing", 11., t.acct))
+                    .when(row.pid.is_none() && self.marks_on("Growing"), |el| {
+                        el.children(
+                            self.growth_of(&row.key)
+                                .map(|words| text(words, 11., t.acct)),
+                        )
                     })
                     .when(
                         row.pid.is_none() && !self.note_of(&row.key).is_empty(),
@@ -750,12 +1042,35 @@ impl Conn {
                             el.child(text(self.note_of(&row.key).to_owned(), 11.5, t.t3).truncate())
                         },
                     )
-                    .when(row.info.hung, |el| el.child(icon("hourglass", 13., t.bad)))
-                    .when(row.pid.is_some_and(|p| self.suspended.contains(&p)), |el| {
-                        el.child(icon("pause", 13., t.acct))
+                    .when(row.info.hung && self.marks_on("Not responding"), |el| {
+                        el.child(icon("hourglass", 13., t.bad))
                     })
-                    .when(row.info.elevated == Some(true), |el| {
-                        el.child(icon("shield", 12., t.t3))
+                    .when(
+                        self.marks_on("Suspended")
+                            && (row.info.counters.suspended
+                                || row.pid.is_some_and(|p| self.suspended.contains(&p))),
+                        |el| el.child(icon("pause", 13., t.acct)),
+                    )
+                    .when(
+                        row.info.elevated == Some(true) && self.marks_on("Admin"),
+                        |el| el.child(icon("shield", 12., t.t3)),
+                    )
+                    .when(row.info.efficiency && self.marks_on("Efficiency"), |el| {
+                        el.child(icon("leaf", 12., t.t3))
+                    })
+                    .when(row.info.arch == "x86" && self.marks_on("32-bit"), |el| {
+                        el.child(text("32-bit", 11., t.t3))
+                    })
+                    .when(
+                        row.info.signed == "Unsigned" && self.marks_on("Unsigned"),
+                        |el| el.child(text("unsigned", 11., t.t3)),
+                    )
+                    .when(
+                        row.info.signed == "Bad signature" && self.marks_on("Bad signature"),
+                        |el| el.child(text("bad signature", 11., t.bad)),
+                    )
+                    .when(row.pid.is_none() && self.leftover(&row.key), |el| {
+                        el.child(text("left running", 11., t.acct))
                     }),
             )
             .children(cells)
@@ -1156,11 +1471,8 @@ impl Conn {
             .collect();
         fact("Services", services.join(", "));
         fact("Your note", self.note_of(&app.key).to_owned());
-        if self.growing.contains(&app.key) {
-            fact(
-                "Growth",
-                "Memory has grown steadily for ten minutes".to_owned(),
-            );
+        if let Some(words) = self.growth_of(&app.key) {
+            fact("Growth", format!("{words} for ten minutes"));
         }
         for column in [
             Col::Status,

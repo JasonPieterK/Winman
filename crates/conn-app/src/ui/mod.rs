@@ -317,6 +317,13 @@ pub struct Conn {
     pub device: perf::Device,
     /// Bytes per second for each disk and adapter.
     pub device_lines: HashMap<String, VecDeque<f32>>,
+    /// Apps whose handles or processes keep growing.
+    handle_trend: conn_core::marks::Trend,
+    child_trend: conn_core::marks::Trend,
+    growing_handles: std::collections::HashSet<String>,
+    growing_children: std::collections::HashSet<String>,
+    /// When each app last had a window, in seconds.
+    windowed: HashMap<String, u64>,
     /// The neural processor's last minute.
     pub npu_line: VecDeque<f32>,
     pub thread_lines: Vec<VecDeque<f32>>,
@@ -464,6 +471,11 @@ impl Conn {
             machine: Machine::default(),
             device: perf::Device::Cpu,
             device_lines: HashMap::new(),
+            handle_trend: conn_core::marks::Trend::counting(1000),
+            child_trend: conn_core::marks::Trend::counting(10),
+            growing_handles: Default::default(),
+            growing_children: Default::default(),
+            windowed: HashMap::new(),
             npu_line: VecDeque::new(),
             thread_lines: Vec::new(),
             services: Vec::new(),
@@ -642,7 +654,10 @@ impl Conn {
 
     fn take(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Details(info) => self.info = info,
+            Event::Details(info) => {
+                self.info = info;
+                self.watch_leaks();
+            }
             Event::Suspended(pids) => self.suspended = pids.into_iter().collect(),
             Event::Found { title, lines } => self.dialog = Some(Dialog::Found { title, lines }),
             Event::CardPower(card) => self.card_power = card,
@@ -1054,6 +1069,80 @@ impl Conn {
         self.dialog = Some(Dialog::GiveAll {
             key: key.to_owned(),
         });
+    }
+
+    /// Follow each app's handles, processes and windows, from the facts of
+    /// the Processes page.
+    fn watch_leaks(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let info = &self.info;
+        let handles: Vec<(&str, u64)> = self
+            .apps
+            .iter()
+            .map(|a| {
+                let total = a
+                    .procs
+                    .iter()
+                    .filter_map(|p| info.get(&p.pid))
+                    .map(|i| u64::from(i.handles))
+                    .sum();
+                (a.key.as_str(), total)
+            })
+            .collect();
+        self.growing_handles = self.handle_trend.growing(now, handles.into_iter());
+        self.growing_children = self.child_trend.growing(
+            now,
+            self.apps
+                .iter()
+                .map(|a| (a.key.as_str(), a.procs.len() as u64)),
+        );
+        for app in &self.apps {
+            if app
+                .procs
+                .iter()
+                .any(|p| info.get(&p.pid).is_some_and(|i| !i.windows.is_empty()))
+            {
+                self.windowed.insert(app.key.clone(), now);
+            }
+        }
+        self.windowed
+            .retain(|key, _| self.apps.iter().any(|a| a.key == *key));
+    }
+
+    /// What keeps growing in this app, unless the user said to ignore it.
+    pub fn growth_of(&self, key: &str) -> Option<&'static str> {
+        if self
+            .settings
+            .ignore_growth
+            .split(',')
+            .any(|ignored| ignored == key)
+        {
+            return None;
+        }
+        if self.growing.contains(key) {
+            Some("memory growing")
+        } else if self.growing_handles.contains(key) {
+            Some("handles growing")
+        } else if self.growing_children.contains(key) {
+            Some("processes growing")
+        } else {
+            None
+        }
+    }
+
+    /// An app that had windows, has had none for five minutes and still runs.
+    pub fn leftover(&self, key: &str) -> bool {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.windowed.get(key).is_some_and(|seen| seen + 300 < now)
+    }
+
+    /// Whether this mark is shown in the process list.
+    pub fn marks_on(&self, mark: &str) -> bool {
+        !self.settings.marks_off.split(',').any(|off| off == mark)
     }
 
     pub fn ask_close(&mut self, key: &str) {

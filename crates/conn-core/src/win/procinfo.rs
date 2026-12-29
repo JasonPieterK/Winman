@@ -24,8 +24,9 @@ use windows::Win32::System::ProcessStatus::{
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemInformation::IMAGE_FILE_MACHINE;
 use windows::Win32::System::Threading::{
-    GetPriorityClass, GetProcessHandleCount, GetProcessIoCounters, GetProcessTimes, IO_COUNTERS,
-    IsWow64Process2, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetPriorityClass, GetProcessHandleCount, GetProcessInformation, GetProcessIoCounters,
+    GetProcessTimes, IO_COUNTERS, IsWow64Process2, MEMORY_PRIORITY_INFORMATION, OpenProcess,
+    OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, ProcessMemoryPriority,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible,
@@ -281,6 +282,30 @@ fn io_name(level: u32) -> &'static str {
     }
 }
 
+fn memory_priority(process: HANDLE) -> &'static str {
+    let mut level = MEMORY_PRIORITY_INFORMATION::default();
+    // SAFETY: the output is the size given.
+    let read = unsafe {
+        GetProcessInformation(
+            process,
+            ProcessMemoryPriority,
+            (&raw mut level).cast(),
+            size_of::<MEMORY_PRIORITY_INFORMATION>() as u32,
+        )
+    };
+    if read.is_err() {
+        return "";
+    }
+    match level.MemoryPriority.0 {
+        1 => "Very low",
+        2 => "Low",
+        3 => "Medium",
+        4 => "Below normal",
+        5 => "Normal",
+        _ => "",
+    }
+}
+
 /// Keeps what does not change, so that each second costs little.
 #[derive(Default)]
 pub struct Reader {
@@ -350,6 +375,7 @@ impl Reader {
                 info.cores = apps::affinity(borrowed).map_or(0, |(own, _)| own.count_ones());
                 info.io_priority = apps::io_priority(borrowed).map_or("", |level| io_name(level));
                 info.efficiency = apps::efficiency(borrowed);
+                info.memory_priority = memory_priority(handle.0);
                 // SAFETY: the handle is open and the outputs are the sizes given.
                 unsafe {
                     info.priority = priority_name(GetPriorityClass(handle.0));

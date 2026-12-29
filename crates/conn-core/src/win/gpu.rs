@@ -17,6 +17,8 @@ pub struct GpuSample {
     pub by_pid: HashMap<u32, f32>,
     /// Dedicated GPU memory in use, bytes.
     pub vram: Option<u64>,
+    /// Each program's own graphics memory, bytes.
+    pub vram_by_pid: HashMap<u32, u64>,
     /// The neural processor's busiest engine, percent, and each program's.
     pub npu: Option<(f32, HashMap<u32, f32>)>,
 }
@@ -25,6 +27,7 @@ pub struct GpuCounters {
     query: PDH_HQUERY,
     engines: PDH_HCOUNTER,
     memory: PDH_HCOUNTER,
+    process_memory: PDH_HCOUNTER,
     pub name: Option<String>,
     pub vram_total: Option<u64>,
     /// Which card that is, for its sensors.
@@ -45,6 +48,7 @@ impl GpuCounters {
         }
         let mut engines = PDH_HCOUNTER::default();
         let mut memory = PDH_HCOUNTER::default();
+        let mut process_memory = PDH_HCOUNTER::default();
         // SAFETY: the query is open and the paths are constant wide strings.
         let added = unsafe {
             PdhAddEnglishCounterW(
@@ -67,6 +71,12 @@ impl GpuCounters {
                 0,
                 &mut memory,
             );
+            PdhAddEnglishCounterW(
+                query,
+                w!(r"\GPU Process Memory(*)\Dedicated Usage"),
+                0,
+                &mut process_memory,
+            );
             PdhCollectQueryData(query);
         }
         let (name, vram_total, adapter) = adapter();
@@ -74,6 +84,7 @@ impl GpuCounters {
             query,
             engines,
             memory,
+            process_memory,
             name,
             vram_total,
             adapter,
@@ -133,7 +144,19 @@ impl GpuCounters {
                 .min(100.0);
             (total as f32, by_pid)
         });
+        // An instance is named "pid_12_luid_..".
+        let mut vram_by_pid: HashMap<u32, u64> = HashMap::new();
+        for (name, value) in values(self.process_memory).unwrap_or_default() {
+            if let Some(pid) = name
+                .strip_prefix("pid_")
+                .and_then(|r| r.split_once('_'))
+                .and_then(|(p, _)| p.parse().ok())
+            {
+                *vram_by_pid.entry(pid).or_default() += value as u64;
+            }
+        }
         Some(GpuSample {
+            vram_by_pid,
             npu,
             total: total as f32,
             by_pid,
