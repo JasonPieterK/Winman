@@ -13,9 +13,9 @@ use gpui::{
 
 use super::theme::{self, Theme};
 use super::widgets::{Look, button, card, gigabytes, icon, rate, spark, strong, text};
-use super::{Conn, Lever, OTHERS};
+use super::{Conn, Dialog, Lever, OTHERS};
 
-const TRACK: f32 = 132.0;
+const TRACK: f32 = 120.0;
 const KNOB: f32 = 30.0;
 const UPLOAD_TOP: f64 = 100_000_000.0;
 
@@ -419,6 +419,10 @@ impl Conn {
             })
             .collect();
 
+        // A protected game can be measured too: only the others are changed.
+        let checkable = key != OTHERS && self.reading.gpu.is_some() && self.app(key).is_some();
+        let owned_key = key.to_owned();
+
         card(&t)
             .p(px(14.))
             .gap(px(8.))
@@ -446,8 +450,20 @@ impl Conn {
                         set(|l, i| l.gpu = i),
                         cx,
                     ))
+                    .when(checkable, |el| {
+                        let key = owned_key.clone();
+                        el.child(
+                            button(&t, "game-check", "gauge", "Check in your game", Look::Quiet)
+                                .h(px(32.))
+                                .px(px(12.))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dialog = Some(Dialog::GameCheck { key: key.clone() });
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
-                        text("Order on a busy card. A game in front is not proven yet.", 12.5, t.t3)
+                        text("Order on a busy card.", 12.5, t.t3)
                             .flex_1()
                             .min_w_0(),
                     ),
@@ -806,9 +822,15 @@ impl Conn {
             .flex_1()
             .min_w_0()
             .h_full()
-            .gap(px(12.))
+            .gap(px(9.))
             .overflow_y_scroll()
             .child(header);
+        let strip = if enabled {
+            self.saved_strip(&key, cx)
+        } else {
+            None
+        };
+        center = center.children(strip);
         if let Some((glyph, words)) = warning {
             center = center.child(
                 div()

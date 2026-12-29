@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
@@ -24,6 +25,8 @@ pub struct GpuCounters {
     memory: PDH_HCOUNTER,
     pub name: Option<String>,
     pub vram_total: Option<u64>,
+    /// Which card that is, for its sensors.
+    pub adapter: Option<LUID>,
 }
 
 // SAFETY: the handles are only used by the thread that owns this value at the time.
@@ -62,13 +65,14 @@ impl GpuCounters {
             );
             PdhCollectQueryData(query);
         }
-        let (name, vram_total) = adapter();
+        let (name, vram_total, adapter) = adapter();
         Some(Self {
             query,
             engines,
             memory,
             name,
             vram_total,
+            adapter,
         })
     }
 
@@ -116,7 +120,7 @@ impl Drop for GpuCounters {
     }
 }
 
-fn values(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
+pub(super) fn values(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
     let (mut size, mut count) = (0u32, 0u32);
     // SAFETY: a null buffer asks for the size.
     let status = unsafe {
@@ -152,12 +156,12 @@ fn values(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
 }
 
 /// The card with the most memory of its own.
-fn adapter() -> (Option<String>, Option<u64>) {
+fn adapter() -> (Option<String>, Option<u64>, Option<LUID>) {
     // SAFETY: plain factory creation.
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
-        return (None, None);
+        return (None, None, None);
     };
-    let mut best: (Option<String>, Option<u64>) = (None, None);
+    let mut best: (Option<String>, Option<u64>, Option<LUID>) = (None, None, None);
     let mut index = 0;
     // SAFETY: the factory is alive; a bad index returns an error.
     while let Ok(card) = unsafe { factory.EnumAdapters1(index) } {
@@ -169,7 +173,8 @@ fn adapter() -> (Option<String>, Option<u64>) {
         let memory = desc.DedicatedVideoMemory as u64;
         if memory > best.1.unwrap_or(0) {
             let name = String::from_utf16_lossy(&desc.Description);
-            best = (Some(name.trim_end_matches('\0').to_owned()), Some(memory));
+            let name = name.trim_end_matches('\0').to_owned();
+            best = (Some(name), Some(memory), Some(desc.AdapterLuid));
         }
     }
     best

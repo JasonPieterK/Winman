@@ -38,6 +38,7 @@ jobs:
             @('real-startup', '--page startup'),
             @('real-network', '--page network'),
             @('real-history', '--page history'),
+            @('real-settings', '--page settings'),
             @('demo-overview', '--demo --page overview'),
             @('demo-controls', '--demo --page controls'),
             @('demo-giveall', '--demo --page controls --show giveall'),
@@ -65,6 +66,20 @@ jobs:
             $picture.Dispose()
           }
           if ($bad -gt 0) { exit 1 }
+      - name: Start the app as a person would
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/conn.exe).Path
+          $first = Start-Process $exe -ArgumentList '--demo' -PassThru
+          Start-Sleep -Seconds 8
+          if ($first.HasExited) { Write-Output "::error::Conn closed by itself"; exit 1 }
+          # A second start must hand over to the first and end.
+          $second = Start-Process $exe -ArgumentList '--demo' -PassThru
+          if (-not $second.WaitForExit(15000)) { Write-Output "::error::a second Conn stayed open"; $second.Kill(); exit 1 }
+          if ($first.HasExited) { Write-Output "::error::the first Conn closed"; exit 1 }
+          $first.CloseMainWindow() | Out-Null
+          if (-not $first.WaitForExit(15000)) { Write-Output "::error::Conn did not close"; $first.Kill(); exit 1 }
+          Write-Output "::notice::started, single window, closed"
       - name: Collect the app
         if: always()
         shell: bash

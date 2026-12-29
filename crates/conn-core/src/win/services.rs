@@ -1,20 +1,24 @@
 //! Reading and controlling Windows services.
 
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::Services::{
-    ChangeServiceConfigW, CloseServiceHandle, ControlService, ENUM_SERVICE_STATUS_PROCESSW,
-    EnumServicesStatusExW, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW,
-    QueryServiceConfigW, QueryServiceStatusEx, SC_ENUM_PROCESS_INFO, SC_HANDLE, SC_MANAGER_CONNECT,
-    SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_AUTO_START,
-    SERVICE_CHANGE_CONFIG, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START, SERVICE_DISABLED,
-    SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_PAUSED, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS,
-    SERVICE_RUNNING, SERVICE_START, SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_PROCESS,
-    SERVICE_STOP, SERVICE_STOPPED, SERVICE_WIN32, StartServiceW,
+    ChangeServiceConfigW, CloseServiceHandle, ControlService, DeleteService,
+    ENUM_SERVICE_STATUS_PROCESSW, EnumServicesStatusExW, OpenSCManagerW, OpenServiceW,
+    QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatusEx, SC_ENUM_PROCESS_INFO,
+    SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO,
+    SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START,
+    SERVICE_DISABLED, SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_PAUSED, SERVICE_QUERY_CONFIG,
+    SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_STATE_ALL, SERVICE_STATUS,
+    SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_WIN32, StartServiceW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use crate::services::{Action, Service, Start, State, locked};
+use crate::services::{Action, Service, Start, State, deletable, locked};
+
+/// The right to delete, the same number for every kind of Windows object.
+const DELETE: u32 = 0x0001_0000;
 
 struct Handle(SC_HANDLE);
 
@@ -51,9 +55,10 @@ fn state_of(code: u32) -> State {
     }
 }
 
-fn start_type(manager: &Handle, name: &str) -> Start {
+/// The start type and the command of one service.
+fn config(manager: &Handle, name: &str) -> (Start, String) {
     let Ok(service) = open(manager, name, SERVICE_QUERY_CONFIG) else {
-        return Start::Other;
+        return (Start::Other, String::new());
     };
     // The largest answer Windows gives is 8 KB. u64 keeps it aligned.
     let mut buffer = vec![0u64; 1024];
@@ -61,11 +66,17 @@ fn start_type(manager: &Handle, name: &str) -> Start {
     let config = buffer.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
     // SAFETY: the buffer holds 8192 bytes.
     if unsafe { QueryServiceConfigW(service.0, Some(config), 8192, &mut needed) }.is_err() {
-        return Start::Other;
+        return (Start::Other, String::new());
     }
-    // SAFETY: Windows filled the struct at the start of the buffer.
-    let start = unsafe { (*config).dwStartType };
-    if start == SERVICE_AUTO_START {
+    // SAFETY: Windows filled the struct at the start of the buffer, and its
+    // strings point into the same buffer.
+    let (start, path) = unsafe {
+        (
+            (*config).dwStartType,
+            (*config).lpBinaryPathName.to_string().unwrap_or_default(),
+        )
+    };
+    let start = if start == SERVICE_AUTO_START {
         Start::Automatic
     } else if start == SERVICE_DEMAND_START {
         Start::Manual
@@ -73,7 +84,24 @@ fn start_type(manager: &Handle, name: &str) -> Start {
         Start::Disabled
     } else {
         Start::Other
-    }
+    };
+    (start, path)
+}
+
+fn windows_folder() -> String {
+    std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned())
+}
+
+/// Note what a service was before it goes, so that it can be made again.
+fn remember(name: &str, start: Start, path: &str) -> Result<(), String> {
+    let folder = crate::journal::data_dir().join("removed");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join("services.txt"))
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{name}\t{}\t{path}", start.name()).map_err(|e| e.to_string())
 }
 
 /// Every Windows service, by display name.
@@ -123,10 +151,12 @@ pub fn list() -> Result<Vec<Service>, String> {
                     entry.lpDisplayName.to_string().unwrap_or_default(),
                 )
             };
+            let (start, path) = config(&manager, &name);
             services.push(Service {
                 state: state_of(entry.ServiceStatusProcess.dwCurrentState.0),
                 pid: entry.ServiceStatusProcess.dwProcessId,
-                start: start_type(&manager, &name),
+                start,
+                path,
                 locked: locked(&name),
                 name,
                 display,
@@ -188,6 +218,18 @@ pub fn act(name: &str, action: Action) -> Result<(), String> {
         Action::Stop => SERVICE_STOP | SERVICE_QUERY_STATUS,
         Action::Restart => SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS,
         Action::SetStart(_) => SERVICE_CHANGE_CONFIG,
+        Action::Delete => DELETE | SERVICE_STOP | SERVICE_QUERY_STATUS,
+    };
+    // Checked before anything is opened for deleting.
+    let found = match action {
+        Action::Delete => {
+            let found = config(&manager, name);
+            if !deletable(name, &found.1, &windows_folder()) {
+                return Err("This one belongs to Windows. Conn does not delete it.".to_owned());
+            }
+            Some(found)
+        }
+        _ => None,
     };
     let service = open(&manager, name, access)?;
     match action {
@@ -203,6 +245,15 @@ pub fn act(name: &str, action: Action) -> Result<(), String> {
                 std::thread::sleep(Duration::from_millis(100));
             }
             start(&service)
+        }
+        Action::Delete => {
+            if let Some((start, path)) = &found {
+                remember(name, *start, path)?;
+            }
+            // A service that will not stop is removed at the next restart.
+            let _ = stop(&service);
+            // SAFETY: the handle was opened with the right to delete.
+            unsafe { DeleteService(service.0) }.map_err(|e| e.message())
         }
         Action::SetStart(kind) => {
             let value = match kind {

@@ -1,13 +1,16 @@
 //! The window: what it remembers, what you can ask, and the frame around pages.
 
+mod check;
 mod controls;
 mod history;
+mod keep;
 mod network;
 mod overview;
 mod perf;
 mod processes;
 mod safety;
 mod services;
+mod settings;
 mod startup;
 mod table;
 mod theme;
@@ -21,6 +24,8 @@ use std::time::{Duration, Instant};
 
 use conn_core::history::Record;
 use conn_core::limits::REALTIME;
+use conn_core::power::Plan as PowerPlan;
+use conn_core::saved::{self, Saved, Settings};
 use conn_core::services::{Action, Service};
 use conn_core::startup::{Item, Place};
 use conn_core::{App as PcApp, Connection, Kind, Limits, Machine, Reading};
@@ -35,7 +40,7 @@ use self::theme::Theme;
 use self::widgets::{Look, button, card, icon, strong, text, tile};
 use crate::Options;
 use crate::assets::{Assets, FONTS};
-use crate::worker::{self, Command, Event, Watch};
+use crate::worker::{self, Command, Event, Tray, Watch};
 
 /// The key under which all other apps share limits. Matches the engine.
 pub const OTHERS: &str = "*others";
@@ -54,10 +59,11 @@ pub enum Page {
     Startup,
     Network,
     History,
+    Settings,
 }
 
 impl Page {
-    const ALL: [Page; 9] = [
+    const ALL: [Page; 10] = [
         Page::Overview,
         Page::Controls,
         Page::Processes,
@@ -67,6 +73,7 @@ impl Page {
         Page::Startup,
         Page::Network,
         Page::History,
+        Page::Settings,
     ];
 
     fn watch(self) -> Watch {
@@ -98,6 +105,7 @@ impl Page {
             Page::Startup => "Startup",
             Page::Network => "Network",
             Page::History => "History",
+            Page::Settings => "Settings",
         }
     }
 
@@ -112,6 +120,7 @@ impl Page {
             Page::Startup => "startup",
             Page::Network => "net",
             Page::History => "history",
+            Page::Settings => "gear",
         }
     }
 }
@@ -187,10 +196,28 @@ pub struct Point {
 }
 
 enum Dialog {
-    Change { key: String, limits: Limits },
-    GiveAll { key: String },
-    Close { key: String },
-    Service { name: String, action: Action },
+    Change {
+        key: String,
+        limits: Limits,
+    },
+    GiveAll {
+        key: String,
+    },
+    Close {
+        key: String,
+    },
+    Service {
+        name: String,
+        action: Action,
+    },
+    DeleteStartup {
+        place: Place,
+        name: String,
+        title: String,
+    },
+    GameCheck {
+        key: String,
+    },
     Cut(Connection),
 }
 
@@ -246,6 +273,16 @@ pub struct Conn {
     pub range: usize,
     /// The column of the history that was clicked.
     pub moment: Option<usize>,
+    pub settings: Settings,
+    /// Values saved per app, and the ones already put on since Conn started.
+    pub saved: BTreeMap<String, Saved>,
+    pub applied: BTreeSet<String>,
+    pub plans: Vec<PowerPlan>,
+    pub active_plan: Option<u128>,
+    pub at_sign_in: bool,
+    pub installed: bool,
+    check: Option<check::Check>,
+    check_report: Option<check::Report>,
     tween_from: Instant,
     focus: FocusHandle,
 }
@@ -256,19 +293,23 @@ fn accepted_file() -> std::path::PathBuf {
 
 impl Conn {
     fn new(options: &Options, commands: Sender<Command>, cx: &mut Context<Self>) -> Self {
-        let theme = if options.light {
+        // Sample mode starts from nothing and writes nothing.
+        let read = |path| {
+            if options.demo {
+                String::new()
+            } else {
+                std::fs::read_to_string(path).unwrap_or_default()
+            }
+        };
+        let settings = Settings::from_text(&read(saved::settings_file()));
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let stored = saved::apps_from_text(&read(saved::apps_file()), cores);
+        let theme = if options.light || settings.light {
             theme::light()
         } else {
             theme::dark()
         };
-        let page = Page::ALL
-            .into_iter()
-            .find(|p| {
-                options
-                    .page
-                    .as_deref()
-                    .is_some_and(|n| p.name().eq_ignore_ascii_case(n))
-            })
+        let page = Self::first_page(options.page.as_deref().unwrap_or(&settings.start_page))
             .unwrap_or(Page::Overview);
         let show = options.show.as_deref();
         let accepted = show != Some("firstrun")
@@ -283,7 +324,7 @@ impl Conn {
             commands,
             demo: options.demo,
             elevated,
-            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            cores,
             gpu_name: None,
             reading: Reading::default(),
             apps: Vec::new(),
@@ -320,6 +361,21 @@ impl Conn {
             records: Vec::new(),
             range: 0,
             moment: None,
+            settings,
+            saved: stored,
+            applied: BTreeSet::new(),
+            plans: Vec::new(),
+            active_plan: None,
+            #[cfg(windows)]
+            at_sign_in: !options.demo && crate::install::starts_at_sign_in(),
+            #[cfg(not(windows))]
+            at_sign_in: false,
+            #[cfg(windows)]
+            installed: !options.demo && crate::install::installed().is_some(),
+            #[cfg(not(windows))]
+            installed: false,
+            check: None,
+            check_report: None,
             tween_from: Instant::now(),
             focus: cx.focus_handle(),
         };
@@ -362,6 +418,10 @@ impl Conn {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.send(Command::Heartbeat);
+        if self.check.is_some() {
+            self.run_check();
+            cx.notify();
+        }
         if let Some((until, _)) = &self.keep {
             if Instant::now() >= *until {
                 self.revert();
@@ -376,8 +436,18 @@ impl Conn {
         let _ = self.commands.send(command);
     }
 
-    fn take(&mut self, event: Event) {
+    fn take(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::Plans(plans, active) => {
+                self.plans = plans;
+                self.active_plan = active;
+            }
+            Event::Tray(Tray::Open) => {
+                #[cfg(windows)]
+                crate::sys::show_window();
+            }
+            Event::Tray(Tray::AllOff) => self.all_off(),
+            Event::Tray(Tray::Quit) => cx.quit(),
             Event::Sample { reading, apps } => self.sample(reading, apps),
             Event::Icons(icons) => self.icons.extend(icons),
             Event::Refused(list) => {
@@ -483,6 +553,10 @@ impl Conn {
             .retain(|(at, _)| self.samples - at < HISTORY as u64);
         self.reading = reading;
         self.apps = apps;
+        self.measure_check();
+        if self.accepted {
+            self.apply_saved();
+        }
         if !self.apps.iter().any(|a| a.key == self.selected)
             && self.selected != OTHERS
             && let Some(app) = self.busiest()
@@ -637,6 +711,11 @@ impl Conn {
                 self.keep = Some((Instant::now() + KEEP_FOR, before));
             }
             Some(Dialog::Service { name, action }) => self.do_service(&name, action),
+            Some(Dialog::DeleteStartup { place, name, title }) => {
+                self.note(&format!("Deleted the startup entry {title}"));
+                self.send(Command::DeleteStartup { place, name });
+            }
+            Some(Dialog::GameCheck { key }) => self.start_check(&key),
             Some(Dialog::Cut(connection)) => {
                 if let Some(remote) = connection.remote {
                     self.note(&format!("Cut the connection to {remote}"));
@@ -663,6 +742,7 @@ impl Conn {
             Action::Stop => format!("Stop service {name}"),
             Action::Restart => format!("Restart service {name}"),
             Action::SetStart(kind) => format!("Service {name} starts: {}", kind.name()),
+            Action::Delete => format!("Delete service {name}"),
         };
         self.note(&what);
         self.send(Command::Service {
@@ -709,6 +789,7 @@ impl Conn {
     }
 
     pub fn all_off(&mut self) {
+        self.drop_check();
         self.wanted.clear();
         self.chosen.clear();
         self.undo.clear();
@@ -725,6 +806,8 @@ impl Conn {
             theme::light()
         };
         self.background = theme::background(&self.theme);
+        self.settings.light = self.theme.light;
+        self.store_settings();
     }
 
     fn accept(&mut self) {
@@ -807,7 +890,7 @@ impl Conn {
     /// `room` is the window height; a short window gets a tighter rail.
     fn rail(&self, room: gpui::Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
-        let (high, gap) = if room < px(760.) {
+        let (high, gap) = if room < px(800.) {
             (44., 3.)
         } else {
             (58., 6.)
@@ -909,6 +992,7 @@ impl Conn {
             ),
             Page::Network => format!("{} connections and listeners", self.connections.len()),
             Page::History => "The last day of readings.".to_owned(),
+            Page::Settings => "How Conn behaves on this PC.".to_owned(),
         };
         let can_undo = self.can_undo();
         div()
@@ -1003,6 +1087,9 @@ impl Conn {
                 .border_color(edge)
                 .bg(t.badbg)
         };
+        if let Some(check) = self.check_bar(cx) {
+            return Some(check);
+        }
         let (id, body): (&str, AnyElement) = if let Some((until, _)) = &self.keep {
             let left = until.saturating_duration_since(Instant::now()).as_secs() + 1;
             (
@@ -1122,6 +1209,9 @@ impl Conn {
         if !self.accepted {
             return Some(self.first_run(cx));
         }
+        if self.dialog.is_none() {
+            return self.check_sheet(cx);
+        }
         let dialog = self.dialog.as_ref()?;
         let row = |name: &'static str, label: &str, value: &str| {
             div()
@@ -1181,12 +1271,15 @@ impl Conn {
                 let (verb, yes) = match action {
                     Action::Stop => ("Stop", "Stop it"),
                     Action::Restart => ("Restart", "Restart it"),
+                    Action::Delete => ("Delete", "Delete it"),
                     _ => ("Disable", "Disable it"),
                 };
                 (
                     format!("{verb} {shown}?"),
                     vec![row("services", "Service", name)],
-                    if matches!(action, Action::SetStart(_)) {
+                    if *action == Action::Delete {
+                        "The program that installed it can stop working, and Conn cannot put it back. A note of what it was is saved in Conn's folder."
+                    } else if matches!(action, Action::SetStart(_)) {
                         "Programs that need it stop working, also after a restart. Set it back here to undo."
                     } else {
                         "Programs that depend on it can stop working or lose unsaved work."
@@ -1194,6 +1287,22 @@ impl Conn {
                     yes,
                 )
             }
+            Dialog::DeleteStartup { title, place, .. } => (
+                format!("Delete {title}?"),
+                vec![row("startup", "Kind", place.name())],
+                "The app no longer starts by itself, and some stop updating. A copy is saved in Conn's folder.",
+                "Delete it",
+            ),
+            Dialog::GameCheck { key } => (
+                format!("Check GPU priority in {}?", self.name_of(key)),
+                vec![
+                    row("hourglass", "Time to switch to the game", "10 s"),
+                    row("gpu", "Measured as things are", "20 s"),
+                    row("gpu", "Measured with other apps on Low", "20 s"),
+                ],
+                "Other apps can stutter for 20 seconds. The game is not changed if it has anti-cheat.",
+                "Start",
+            ),
             Dialog::Cut(connection) => (
                 "Cut this connection?".to_owned(),
                 vec![row(
@@ -1217,7 +1326,9 @@ impl Conn {
             }
         };
         // Only control changes come back by themselves.
-        let footer = if !matches!(dialog, Dialog::Change { .. } | Dialog::GiveAll { .. }) {
+        let footer = if matches!(dialog, Dialog::GameCheck { .. }) {
+            "Everything goes back when the check ends. ALL OFF stops it."
+        } else if !matches!(dialog, Dialog::Change { .. } | Dialog::GiveAll { .. }) {
             "Danger confirms cannot be switched off."
         } else {
             "It goes back by itself in 15 seconds unless you press Keep. Danger confirms cannot be switched off."
@@ -1375,6 +1486,7 @@ impl Render for Conn {
             Page::Startup => self.startup_page(cx),
             Page::Network => self.network_page(cx),
             Page::History => self.history_page(cx),
+            Page::Settings => self.settings_page(cx),
         };
         let page = self.page.name();
         div()
@@ -1443,6 +1555,15 @@ pub fn run(options: Options) {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
 
         let (events, mut inbox) = futures::channel::mpsc::unbounded();
+        #[cfg(windows)]
+        if options.shot.is_none() {
+            crate::tray::start(events.clone());
+            cx.on_app_quit(|_| {
+                crate::tray::remove();
+                std::future::ready(())
+            })
+            .detach();
+        }
         let commands = worker::start(options.demo, events);
         // Smaller screens, or large Windows text scaling, get a smaller window.
         let room = cx
@@ -1481,9 +1602,33 @@ pub fn run(options: Options) {
                     return;
                 }
             };
+            #[cfg(windows)]
+            {
+                let ready = window.update(cx, |this, window, cx| {
+                    let view = cx.weak_entity();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        let stay = view
+                            .read_with(cx, |this, _| this.settings.close_to_tray)
+                            .unwrap_or(false);
+                        if stay {
+                            crate::sys::hide_window();
+                        }
+                        !stay
+                    });
+                    if this.settings.on_top {
+                        crate::sys::set_on_top(true);
+                    }
+                    if options.hidden {
+                        crate::sys::hide_window();
+                    }
+                });
+                if ready.is_err() {
+                    return;
+                }
+            }
             while let Some(event) = inbox.next().await {
                 let taken = window.update(cx, |this, _, cx| {
-                    this.take(event);
+                    this.take(event, cx);
                     cx.notify();
                 });
                 if taken.is_err() {

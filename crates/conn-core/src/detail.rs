@@ -13,6 +13,8 @@ pub struct Disk {
     /// Bytes per second.
     pub read: u64,
     pub write: u64,
+    /// Celsius. `None` when the disk does not say.
+    pub temperature: Option<i16>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -43,6 +45,12 @@ pub struct Machine {
     pub swap_total: u64,
     pub disks: Vec<Disk>,
     pub adapters: Vec<Adapter>,
+    /// The graphics card's own sensors.
+    pub gpu_temperature: Option<f32>,
+    pub gpu_power: Option<f32>,
+    pub gpu_fan: Option<u32>,
+    /// The warmest board sensor. Not the processor's core sensors.
+    pub board_temperature: Option<f32>,
 }
 
 pub struct Extra {
@@ -105,6 +113,7 @@ impl Extra {
                         free: d.available_space(),
                         read: per_second(usage.read_bytes),
                         write: per_second(usage.written_bytes),
+                        temperature: None,
                     }
                 })
                 .collect();

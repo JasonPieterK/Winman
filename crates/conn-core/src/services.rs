@@ -37,6 +37,8 @@ pub struct Service {
     pub state: State,
     pub pid: u32,
     pub start: Start,
+    /// The command Windows runs for it.
+    pub path: String,
     pub locked: bool,
 }
 
@@ -96,6 +98,25 @@ pub enum Action {
     Stop,
     Restart,
     SetStart(Start),
+    Delete,
+}
+
+/// Only a service that another company installed may be deleted. Windows' own
+/// live in the Windows folder, and deleting one can stop the PC from starting.
+pub fn deletable(name: &str, path: &str, windows: &str) -> bool {
+    if locked(name) {
+        return false;
+    }
+    let path = path.trim().trim_start_matches('"').to_ascii_lowercase();
+    let windows = windows.trim_end_matches('\\').to_ascii_lowercase();
+    !(path.is_empty()
+        || windows.is_empty()
+        || path.starts_with(&windows)
+        || path.starts_with(r"\??\")
+        || path.starts_with(r"\systemroot")
+        || path.starts_with("%systemroot%")
+        || path.starts_with("%windir%")
+        || path.starts_with("system32"))
 }
 
 #[cfg(test)]
@@ -108,5 +129,17 @@ mod tests {
         assert!(locked("WinDefend"));
         assert!(locked("EasyAntiCheat"));
         assert!(!locked("Spooler"));
+    }
+
+    #[test]
+    fn only_other_companies_services_can_be_deleted() {
+        let windows = r"C:\Windows";
+        let can = |path| deletable("thing", path, windows);
+        assert!(can(r#""C:\Program Files\Thing\thing.exe" --run"#));
+        assert!(!can(r"C:\WINDOWS\system32\svchost.exe -k netsvcs"));
+        assert!(!can(r"%SystemRoot%\System32\spoolsv.exe"));
+        assert!(!can(r"\SystemRoot\System32\drivers\x.sys"));
+        assert!(!can(""));
+        assert!(!deletable("WinDefend", r"C:\Program Files\x.exe", windows));
     }
 }

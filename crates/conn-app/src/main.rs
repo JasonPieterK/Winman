@@ -6,7 +6,11 @@ mod demo;
 #[cfg(windows)]
 mod guard;
 #[cfg(windows)]
+mod install;
+#[cfg(windows)]
 mod sys;
+#[cfg(windows)]
+mod tray;
 mod ui;
 mod worker;
 
@@ -23,6 +27,8 @@ pub struct Options {
     pub show: Option<String>,
     /// Save a picture of the window here, then close.
     pub shot: Option<PathBuf>,
+    /// Start hidden beside the clock, as at sign in.
+    pub hidden: bool,
 }
 
 fn main() {
@@ -41,6 +47,21 @@ fn main() {
         return;
     }
 
+    if args.first().is_some_and(|a| a == "--uninstall") {
+        #[cfg(windows)]
+        uninstall();
+        return;
+    }
+
+    if args.first().is_some_and(|a| a == "--remove") {
+        #[cfg(windows)]
+        install::remove_program();
+        return;
+    }
+
+    #[cfg(windows)]
+    let again = args.iter().any(|a| a == "--again");
+
     let mut options = Options {
         // Only Windows has the controls, so other systems show made-up apps.
         demo: !cfg!(windows),
@@ -54,8 +75,29 @@ fn main() {
             "--page" => options.page = rest.next(),
             "--show" => options.show = rest.next(),
             "--shot" => options.shot = rest.next().map(PathBuf::from),
+            "--tray" => options.hidden = true,
             _ => {}
         }
     }
+    // A second start only brings the first window up.
+    #[cfg(windows)]
+    if options.shot.is_none() && !sys::only_one(options.demo, again) {
+        return;
+    }
     ui::run(options);
+}
+
+#[cfg(windows)]
+fn uninstall() {
+    if !sys::ask("Remove Conn from this PC?") {
+        return;
+    }
+    if !sys::only_one(false, false) {
+        sys::tell("Quit Conn first, from the icon beside the clock. Then remove it again.");
+        return;
+    }
+    let data = sys::ask("Also delete Conn's saved values, history and copies of removed entries?");
+    if let Err(e) = install::uninstall(data) {
+        sys::tell(&format!("Conn could not be removed: {e}"));
+    }
 }

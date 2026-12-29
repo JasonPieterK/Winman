@@ -166,6 +166,20 @@ const ICONS: &[(&str, &[u8])] = &[
         "icons/x_box.svg",
         include_bytes!("../assets/icons/x_box.svg"),
     ),
+    (
+        "icons/trash.svg",
+        include_bytes!("../assets/icons/trash.svg"),
+    ),
+    ("icons/gear.svg", include_bytes!("../assets/icons/gear.svg")),
+    ("icons/save.svg", include_bytes!("../assets/icons/save.svg")),
+    (
+        "icons/thermo.svg",
+        include_bytes!("../assets/icons/thermo.svg"),
+    ),
+    (
+        "icons/folder.svg",
+        include_bytes!("../assets/icons/folder.svg"),
+    ),
 ];
 
 pub const FONTS: [&[u8]; 4] = [

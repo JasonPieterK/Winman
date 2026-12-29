@@ -3,17 +3,23 @@
 use std::io::Write;
 use std::path::Path;
 
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT,
+};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
     SRCCOPY, SelectObject,
 };
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowRect, SW_SHOWNORMAL, SetForegroundWindow,
+    EnumWindows, FindWindowW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDYES, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OK, MB_YESNO,
+    MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetWindowPos, ShowWindow,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{BOOL, HSTRING, w};
 
 /// Ask Windows to start Conn again as administrator. False if you said no.
 pub fn restart_as_admin() -> bool {
@@ -22,7 +28,8 @@ pub fn restart_as_admin() -> bool {
     };
     let exe = HSTRING::from(exe.as_os_str());
     // SAFETY: both strings live for the whole call.
-    let result = unsafe { ShellExecuteW(None, w!("runas"), &exe, None, None, SW_SHOWNORMAL) };
+    let result =
+        unsafe { ShellExecuteW(None, w!("runas"), &exe, w!("--again"), None, SW_SHOWNORMAL) };
     result.0 as usize > 32
 }
 
@@ -100,4 +107,140 @@ pub fn capture_window(path: &Path) -> std::io::Result<()> {
     file.write_all(&32u16.to_le_bytes())?;
     file.write_all(&[0; 24])?;
     file.write_all(&pixels)
+}
+
+/// The windows titled "Conn", with the process that owns each.
+fn conn_windows() -> Vec<(HWND, u32)> {
+    unsafe extern "system" fn found(window: HWND, list: LPARAM) -> BOOL {
+        let mut title = [0u16; 8];
+        // SAFETY: the buffer is as long as the slice says.
+        let length = unsafe { GetWindowTextW(window, &mut title) };
+        if String::from_utf16_lossy(&title[..length.max(0) as usize]) == "Conn" {
+            let mut pid = 0;
+            // SAFETY: `pid` is a valid output.
+            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+            // SAFETY: the pointer is the list passed to `EnumWindows` below,
+            // which outlives the call.
+            unsafe { &mut *(list.0 as *mut Vec<(HWND, u32)>) }.push((window, pid));
+        }
+        true.into()
+    }
+    let mut list: Vec<(HWND, u32)> = Vec::new();
+    // SAFETY: the callback only runs during this call.
+    let _ = unsafe { EnumWindows(Some(found), LPARAM((&raw mut list) as isize)) };
+    list
+}
+
+fn own_window() -> Option<HWND> {
+    let own = std::process::id();
+    conn_windows()
+        .into_iter()
+        .find(|(_, pid)| *pid == own)
+        .map(|(window, _)| window)
+}
+
+fn bring_up(window: HWND) {
+    // SAFETY: showing a window that may be gone only fails.
+    unsafe {
+        let shown = if IsIconic(window).as_bool() {
+            SW_RESTORE
+        } else {
+            SW_SHOW
+        };
+        let _ = ShowWindow(window, shown);
+        let _ = SetForegroundWindow(window);
+    }
+}
+
+/// Show the window again after it was hidden.
+pub fn show_window() {
+    if let Some(window) = own_window() {
+        bring_up(window);
+    }
+}
+
+pub fn hide_window() {
+    if let Some(window) = own_window() {
+        // SAFETY: as above.
+        let _ = unsafe { ShowWindow(window, SW_HIDE) };
+    }
+}
+
+pub fn set_on_top(on: bool) {
+    if let Some(window) = own_window() {
+        let above = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        // SAFETY: only the order of our own window changes.
+        let _ = unsafe { SetWindowPos(window, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) };
+    }
+}
+
+/// True if this is the first Conn. If another is open, show it instead.
+/// `wait` is for the restart as administrator, where the old one is closing.
+pub fn only_one(demo: bool, wait: bool) -> bool {
+    let name = if demo {
+        w!(r"Local\ConnSampleWindow")
+    } else {
+        w!(r"Local\ConnWindow")
+    };
+    for _ in 0..if wait { 50 } else { 1 } {
+        // SAFETY: a named mutex; the handle is kept until the process ends.
+        let Ok(mutex) = (unsafe { CreateMutexW(None, false, name) }) else {
+            return true;
+        };
+        // SAFETY: reads the error of the call just made.
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            return true;
+        }
+        // SAFETY: opened above, closed once.
+        let _ = unsafe { CloseHandle(mutex) };
+        if wait {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    let own = std::process::id();
+    for (window, pid) in conn_windows() {
+        if pid != own {
+            bring_up(window);
+        }
+    }
+    false
+}
+
+/// Ask a yes or no question before there is a window of our own.
+pub fn ask(question: &str) -> bool {
+    // SAFETY: both strings live for the whole call.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(question),
+            w!("Conn"),
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES
+}
+
+pub fn tell(words: &str) {
+    // SAFETY: both strings live for the whole call.
+    unsafe { MessageBoxW(None, &HSTRING::from(words), w!("Conn"), MB_OK) };
+}
+
+/// Open a folder in File Explorer, or show one file in its folder.
+pub fn show_in_explorer(path: &Path) {
+    let argument = if path.is_dir() {
+        format!("\"{}\"", path.display())
+    } else {
+        format!("/select,\"{}\"", path.display())
+    };
+    // SAFETY: both strings live for the whole call.
+    unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("explorer.exe"),
+            &HSTRING::from(argument),
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
 }

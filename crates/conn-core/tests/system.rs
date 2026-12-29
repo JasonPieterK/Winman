@@ -59,3 +59,91 @@ fn own_connections_show_with_the_right_ports() {
             .any(|c| c.remote.is_some_and(|r| r.port() == port) && c.can_close())
     );
 }
+
+/// Run a Windows tool that sets something up for a test.
+fn run(program: &str, arguments: &[&str]) {
+    let status = std::process::Command::new(program)
+        .args(arguments)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{program} {arguments:?}");
+}
+
+#[test]
+fn a_service_of_another_company_is_deleted_and_noted() {
+    let name = format!("ConnTest{}", std::process::id());
+    let exe = r#""C:\ConnTest\nothing.exe""#;
+    run(
+        "sc.exe",
+        &["create", &name, "binPath=", exe, "start=", "demand"],
+    );
+    let found = services::list()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == name);
+    assert!(found.expect("listed").path.contains("nothing.exe"));
+    services::act(&name, Action::Delete).unwrap();
+    assert!(services::list().unwrap().iter().all(|s| s.name != name));
+    let note = conn_core::journal::data_dir().join(r"removed\services.txt");
+    assert!(std::fs::read_to_string(note).unwrap().contains(&name));
+    // Windows' own are refused even though they are not on the locked list.
+    let error = services::act("Spooler", Action::Delete).unwrap_err();
+    assert!(error.contains("Windows"), "{error}");
+}
+
+#[test]
+fn a_scheduled_task_switches_off_and_is_deleted() {
+    let name = format!("ConnTest{}", std::process::id());
+    let path = format!(r"\{name}");
+    let command = r"C:\Windows\System32\cmd.exe";
+    run(
+        "schtasks.exe",
+        &[
+            "/Create", "/TN", &name, "/SC", "ONLOGON", "/TR", command, "/F",
+        ],
+    );
+    let find = || startup::list().into_iter().find(|i| i.name == path);
+    let item = find().expect("listed");
+    assert_eq!(item.place, Place::Task);
+    assert!(item.enabled && !item.locked && !item.broken);
+    startup::set_enabled(Place::Task, &path, false).unwrap();
+    assert!(!find().unwrap().enabled);
+    startup::delete(Place::Task, &path).unwrap();
+    assert!(find().is_none());
+    assert!(startup::delete(Place::Task, r"\Microsoft\Windows\Defrag\ScheduledDefrag").is_err());
+}
+
+#[test]
+fn a_run_entry_is_deleted_and_a_copy_kept() {
+    let name = format!("ConnTest{}", std::process::id());
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    run(
+        "reg.exe",
+        &["add", key, "/v", &name, "/d", r"C:\ConnTest\gone.exe", "/f"],
+    );
+    let find = || startup::list().into_iter().find(|i| i.name == name);
+    assert!(find().expect("listed").broken);
+    startup::delete(Place::UserRun, &name).unwrap();
+    assert!(find().is_none());
+    let note = conn_core::journal::data_dir().join(r"removed\startup.txt");
+    assert!(std::fs::read_to_string(note).unwrap().contains("gone.exe"));
+}
+
+#[test]
+fn power_plans_are_listed() {
+    let plans = conn_core::win::power::list();
+    let active = conn_core::win::power::active().unwrap();
+    assert!(plans.iter().any(|p| p.id == active && !p.name.is_empty()));
+    conn_core::win::power::set(active).unwrap();
+}
+
+#[test]
+fn sensors_read_without_failing() {
+    let mut sampler = conn_core::Sampler::new();
+    sampler.sample();
+    // A build machine has no sensors; the call must still answer.
+    let machine = sampler.machine();
+    for disk in &machine.disks {
+        assert!(disk.temperature.is_none_or(|c| c > 0 && c < 150));
+    }
+}

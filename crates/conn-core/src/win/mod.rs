@@ -4,5 +4,8 @@ pub mod engine;
 pub mod gpu;
 pub mod icon;
 pub mod net;
+pub mod power;
+pub mod sensors;
 pub mod services;
 pub mod startup;
+pub mod tasks;

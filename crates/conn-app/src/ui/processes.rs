@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use super::theme::Theme;
-use super::widgets::{card, gigabytes, icon, rate, strong, text};
+use super::widgets::{Look, button, card, gigabytes, icon, rate, strong, text};
 use super::{Conn, Page, Sort};
 
 #[derive(Clone)]
@@ -36,6 +36,9 @@ impl Conn {
                     || a.name.to_lowercase().contains(&needle)
                     || a.key.contains(&needle)
                     || a.procs.iter().any(|p| p.pid.to_string() == needle)
+                    || a.exe
+                        .as_ref()
+                        .is_some_and(|e| e.to_string_lossy().to_lowercase().contains(&needle))
             })
             .collect();
         apps.sort_by(|a, b| {
@@ -112,6 +115,9 @@ impl Conn {
             ("controls", t.acct, summary)
         };
         let changeable = row.kind == Kind::App && !child;
+        let file = (!child)
+            .then(|| self.app(&row.key).and_then(|a| a.exe.clone()))
+            .flatten();
         div()
             .id(("process", i))
             .flex()
@@ -190,6 +196,24 @@ impl Conn {
                             .child(text(status.2, 12.5, status.1).min_w_0().truncate())
                     }),
             )
+            .child(div().w(px(34.)).when_some(file, |el, file| {
+                el.child(
+                    div()
+                        .id(("open-file", i))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(30.))
+                        .rounded(px(9.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::alpha(t.t1, 0.12)))
+                        .child(icon("folder", 14., t.t3))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.show_path(&file);
+                            cx.notify();
+                        })),
+                )
+            }))
             .child(div().w(px(34.)).when(changeable, |el| {
                 el.child(
                     div()
@@ -231,7 +255,7 @@ impl Conn {
             })
             .child(icon("search", 16., t.t3))
             .child(if self.filter.is_empty() {
-                text("Type to search by name or PID", 13.5, t.t3)
+                text("Type to search by name, PID or path", 13.5, t.t3)
             } else {
                 strong(self.filter.clone(), 13.5, t.t1)
             });
@@ -280,7 +304,7 @@ impl Conn {
                     .pl(px(22.))
                     .child(strong("Controls", 12., t.t3)),
             )
-            .child(div().w(px(34.)));
+            .child(div().w(px(68.)));
 
         let count = rows.len();
         let list = uniform_list(
@@ -299,7 +323,22 @@ impl Conn {
             .flex_col()
             .size_full()
             .gap(px(12.))
-            .child(div().flex().flex_none().child(search))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .child(search)
+                    .child(div().flex_1())
+                    .child(
+                        button(&t, "export", "download", "Export CSV", Look::Quiet)
+                            .h(px(40.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.export();
+                                cx.notify();
+                            })),
+                    ),
+            )
             .child(
                 card(&t)
                     .flex_1()
@@ -310,5 +349,52 @@ impl Conn {
                     .child(div().flex_1().min_h_0().child(list)),
             )
             .into_any_element()
+    }
+
+    /// Save the list as it stands to the user's Documents folder.
+    fn export(&mut self) {
+        let mut out = String::from(
+            "Name,Process count,CPU %,GPU %,Memory bytes,Disk bytes per second,Path\r\n",
+        );
+        // A spreadsheet must not read a program's name as a formula.
+        let field = |value: &str| {
+            let safe = if value.starts_with(['=', '+', '-', '@']) {
+                format!("'{value}")
+            } else {
+                value.to_owned()
+            };
+            format!("\"{}\"", safe.replace('"', "\"\""))
+        };
+        for a in &self.apps {
+            let path = a
+                .exe
+                .as_ref()
+                .map_or_else(String::new, |e| e.display().to_string());
+            out += &format!(
+                "{},{},{:.1},{},{},{},{}\r\n",
+                field(&a.name),
+                a.procs.len(),
+                a.cpu,
+                a.gpu.map_or_else(String::new, |g| format!("{g:.1}")),
+                a.ram,
+                a.disk,
+                field(&path),
+            );
+        }
+        let base = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+        let Some(folder) = base.map(|b| std::path::PathBuf::from(b).join("Documents")) else {
+            self.notice = Some("No Documents folder to save to.".to_owned());
+            return;
+        };
+        let file = folder.join("conn-processes.csv");
+        if self.demo {
+            self.notice = Some(format!("Would save the list to {}", file.display()));
+            return;
+        }
+        let saved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, out));
+        self.notice = Some(match saved {
+            Ok(()) => format!("Saved to {}", file.display()),
+            Err(e) => format!("The list could not be saved: {e}"),
+        });
     }
 }

@@ -29,23 +29,36 @@ priority, pausing other apps, GPU priority with two windows side by side,
 restore and the hang guard. The upload cap only reaches connections opened
 after you set it.
 
-Not proven: GPU priority for a game in front. Try it inside the game.
+Not proven: GPU priority for a game in front. To check: pick the game on
+Controls, press "Check in your game", switch to the game and play for a
+minute. Conn then shows the game's share of the card both ways. A game with
+anti-cheat is measured and never changed.
 
 Other pages
 -----------
-- Performance: each processor thread, memory, graphics card, disk and adapter.
-- Services: start, stop, restart, and how each one starts. Windows core,
-  security and anti-cheat services are locked.
-- Startup: registry and Startup folder entries. "Off" keeps the entry.
+- Performance: each processor thread, memory, graphics card, disk and adapter,
+  with the graphics card's and disks' temperatures.
+- Services: start, stop, restart, how each one starts, and delete. Only
+  services other companies installed can be deleted. Windows core, security
+  and anti-cheat services are locked.
+- Startup: registry, Startup folder, scheduled tasks and Store apps. "Off"
+  keeps the entry. Delete saves a copy first. Store apps can only be off.
 - Network: each app's connections. You can cut a connected IPv4 TCP one.
 - History: one day of readings, recorded only while Conn is open. Kept in
   %LOCALAPPDATA%\Conn\history.tsv on this PC.
+- Settings: colours, stay in the tray on close, stay on top, start at sign in,
+  first page, power plan, and install for your user.
+
+Saved values: on Controls press Save. "On at start" puts them on each time
+Conn sees the app. To remove an installed Conn: Windows Settings, Apps, Conn.
 
 Not tested on your PC: CPU priority, efficiency mode, cores, disk priority,
-"Give all" as a whole, and every action on Services, Startup and Network.
+"Give all" as a whole, temperatures, every action on Services, Startup and
+Network, install, and the tray icon.
 
 Sample mode (changes nothing): run conn.exe --demo
 
-Not in this build: deleting services, scheduled tasks and Store apps in
-Startup, temperatures and power, saved settings per app, tray icon, installer
-and updates.
+Not in this build: processor core temperatures (they need a kernel driver),
+automatic updates (nothing is released to update from), and the later parts of
+the Conn plan: more Processes views and columns, disk health, the privileged
+service, Task Manager replacement, taskbar and desktop monitors, languages.

@@ -47,6 +47,8 @@ pub struct Reading {
     pub gpu: Option<f32>,
     pub vram: Option<u64>,
     pub vram_total: Option<u64>,
+    /// Celsius.
+    pub gpu_temperature: Option<f32>,
 }
 
 pub struct Sampler {
@@ -58,6 +60,19 @@ pub struct Sampler {
     extra: crate::detail::Extra,
     #[cfg(windows)]
     gpu: Option<crate::win::gpu::GpuCounters>,
+    #[cfg(windows)]
+    sensors: Sensors,
+}
+
+/// The readings behind the Performance page's temperatures.
+#[cfg(windows)]
+#[derive(Default)]
+struct Sensors {
+    card: crate::win::sensors::Card,
+    board: Option<crate::win::sensors::Board>,
+    /// Disks are asked seldom, so that a sleeping one is not kept awake.
+    disks: HashMap<String, Option<i16>>,
+    disks_read: Option<Instant>,
 }
 
 impl Default for Sampler {
@@ -76,6 +91,11 @@ impl Sampler {
             extra: crate::detail::Extra::new(),
             #[cfg(windows)]
             gpu: crate::win::gpu::GpuCounters::open(),
+            #[cfg(windows)]
+            sensors: Sensors {
+                board: crate::win::sensors::Board::open(),
+                ..Sensors::default()
+            },
         }
     }
 
@@ -96,8 +116,33 @@ impl Sampler {
 
     /// The Performance page's readings. Call it right after [`Self::sample`].
     pub fn machine(&mut self) -> crate::detail::Machine {
-        self.extra
-            .read(&mut self.system, self.networks.as_ref(), self.seconds)
+        #[allow(unused_mut)]
+        let mut machine = self
+            .extra
+            .read(&mut self.system, self.networks.as_ref(), self.seconds);
+        #[cfg(windows)]
+        {
+            let sensors = &mut self.sensors;
+            machine.gpu_temperature = sensors.card.temperature;
+            machine.gpu_power = sensors.card.power;
+            machine.gpu_fan = sensors.card.fan_rpm;
+            machine.board_temperature = sensors.board.as_mut().and_then(|b| b.read());
+            if sensors
+                .disks_read
+                .is_none_or(|at| at.elapsed().as_secs() >= 30)
+            {
+                sensors.disks_read = Some(Instant::now());
+                sensors.disks = machine
+                    .disks
+                    .iter()
+                    .map(|d| (d.mount.clone(), crate::win::sensors::disk(&d.mount)))
+                    .collect();
+            }
+            for disk in &mut machine.disks {
+                disk.temperature = sensors.disks.get(&disk.mount).copied().flatten();
+            }
+        }
+        machine
     }
 
     pub fn sample(&mut self) -> (Reading, Vec<App>) {
@@ -147,6 +192,11 @@ impl Sampler {
             reading.vram = sample.vram;
             reading.vram_total = counters.vram_total;
             gpu_by_pid = sample.by_pid;
+            self.sensors.card = counters
+                .adapter
+                .map(crate::win::sensors::card)
+                .unwrap_or_default();
+            reading.gpu_temperature = self.sensors.card.temperature;
         }
 
         let cores = self.logical_cores() as f32;

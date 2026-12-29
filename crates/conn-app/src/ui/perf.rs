@@ -141,6 +141,7 @@ impl Conn {
         let m = &self.machine;
         let r = &self.reading;
         let percent = |v: Option<f32>| v.map_or_else(|| "n/a".to_owned(), |v| format!("{v:.0}%"));
+        let degrees = |c: Option<f32>| c.map_or_else(|| "n/a".to_owned(), |c| format!("{c:.0} °C"));
         let speed = |bytes: u64| {
             let (v, u) = rate(bytes);
             format!("{v} {u}")
@@ -154,7 +155,15 @@ impl Conn {
                 "Memory".into(),
                 format!("{} of {}", gigabytes(r.ram), gigabytes(r.ram_total)),
             ),
-            (Device::Gpu, "gpu", "GPU".into(), percent(r.gpu)),
+            (
+                Device::Gpu,
+                "gpu",
+                "GPU".into(),
+                match r.gpu_temperature {
+                    Some(c) => format!("{}, {c:.0} °C", percent(r.gpu)),
+                    None => percent(r.gpu),
+                },
+            ),
         ];
         entries.extend(m.disks.iter().map(|d| {
             (
@@ -195,6 +204,8 @@ impl Conn {
                         "Up time",
                         format!("{} h {} min", m.uptime / 3600, m.uptime / 60 % 60),
                     ),
+                    self.fact("Core temperature", "Needs a driver".to_owned()),
+                    self.fact("Board sensor", degrees(m.board_temperature)),
                 ],
             ),
             Device::Memory => (
@@ -215,6 +226,16 @@ impl Conn {
                 vec![
                     self.fact("Busiest engine", percent(r.gpu)),
                     self.fact(
+                        "Temperature",
+                        degrees(r.gpu_temperature.or(m.gpu_temperature)),
+                    ),
+                    self.fact("Power, of the card's limit", percent(m.gpu_power)),
+                    self.fact(
+                        "Fan",
+                        m.gpu_fan
+                            .map_or_else(|| "n/a".to_owned(), |rpm| format!("{rpm} rpm")),
+                    ),
+                    self.fact(
                         "Memory in use",
                         r.vram.map_or_else(|| "n/a".into(), gigabytes),
                     ),
@@ -233,6 +254,7 @@ impl Conn {
                         self.fact("Writing", speed(d.write)),
                         self.fact("Size", gigabytes(d.total)),
                         self.fact("Free", gigabytes(d.free)),
+                        self.fact("Temperature", degrees(d.temperature.map(f32::from))),
                     ],
                 ),
                 None => ("Disk".into(), "Removed".into(), Vec::new()),

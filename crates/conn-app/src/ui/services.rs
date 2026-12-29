@@ -1,6 +1,6 @@
 //! Windows services: what runs, and start, stop and restart.
 
-use conn_core::services::{Action, Service, Start, State};
+use conn_core::services::{Action, Service, Start, State, deletable};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
 };
@@ -23,7 +23,7 @@ impl Conn {
     fn ask_service(&mut self, name: &str, action: Action) {
         let dangerous = matches!(
             action,
-            Action::Stop | Action::Restart | Action::SetStart(Start::Disabled)
+            Action::Stop | Action::Restart | Action::Delete | Action::SetStart(Start::Disabled)
         );
         if dangerous {
             self.dialog = Some(Dialog::Service {
@@ -82,7 +82,7 @@ impl Conn {
             .items_center()
             .gap(px(10.))
             .h(px(42.))
-            .child(self.search_box("Type to search services"))
+            .child(self.search_box("Type to search services").w(px(260.)))
             .child(div().flex_1());
         let Some(s) = self.services.iter().find(|s| s.name == self.service) else {
             return bar
@@ -117,6 +117,10 @@ impl Conn {
                 "Restart",
                 Action::Restart,
             ));
+        }
+        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        if deletable(&s.name, &s.path, &windows) {
+            bar = bar.child(act("delete", "trash", "Delete", Action::Delete));
         }
         let kinds = [Start::Automatic, Start::Manual, Start::Disabled];
         let current = kinds.iter().position(|k| *k == s.start).unwrap_or(1);

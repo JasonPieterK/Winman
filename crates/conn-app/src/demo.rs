@@ -1,5 +1,6 @@
 //! A made-up PC, for trying the screens without changing anything.
 
+use conn_core::power::Plan;
 use conn_core::{App, Kind, Proc, Reading};
 
 const GB: u64 = 1024 * 1024 * 1024;
@@ -92,6 +93,7 @@ pub fn sample(tick: u64) -> (Reading, Vec<App>) {
         net: (1_400_000.0 * wave(2.0)) as u64,
         gpu: Some(apps.iter().filter_map(|a| a.gpu).sum::<f32>().min(100.0)),
         vram: Some((5.9 * wave(4.0).min(1.1) * GB as f32) as u64),
+        gpu_temperature: Some(66.0),
         vram_total: Some(11 * GB),
     };
     (reading, apps)
@@ -130,6 +132,7 @@ pub fn machine(tick: u64) -> Machine {
                 free: 312 * GB,
                 read: (38.0 * MB as f32 * wave(1.0)) as u64,
                 write: (9.0 * MB as f32 * wave(3.0)) as u64,
+                temperature: Some(41),
             },
             Disk {
                 name: "Data".to_owned(),
@@ -139,6 +142,7 @@ pub fn machine(tick: u64) -> Machine {
                 free: 1204 * GB,
                 read: (2.0 * MB as f32 * wave(2.0)) as u64,
                 write: 0,
+                temperature: Some(33),
             },
         ],
         adapters: vec![Adapter {
@@ -150,6 +154,10 @@ pub fn machine(tick: u64) -> Machine {
             received: 8 * GB,
             sent: GB,
         }],
+        gpu_temperature: Some((66.0 * (0.9 + 0.1 * wave(1.0))).round()),
+        gpu_power: Some((62.0 * wave(2.0)).min(100.0).round()),
+        gpu_fan: Some(1650),
+        board_temperature: Some(47.0),
     }
 }
 
@@ -188,6 +196,12 @@ pub fn services() -> Vec<Service> {
         state,
         start,
         pid,
+        path: match name {
+            "BstHdAndroidSvc" => r"C:\Program Files\BlueStacks_nxt\HD-Player.exe",
+            "NvContainerLocalSystem" => r"C:\Program Files\NVIDIA Corporation\nvcontainer.exe",
+            _ => r"C:\Windows\System32\svchost.exe -k netsvcs",
+        }
+        .to_owned(),
         locked: conn_core::services::locked(name),
     };
     use Start::{Automatic, Disabled, Manual};
@@ -244,7 +258,10 @@ pub fn services() -> Vec<Service> {
     ]
 }
 
-pub fn act(list: &mut [Service], name: &str, action: Action) {
+pub fn act(list: &mut Vec<Service>, name: &str, action: Action) {
+    if action == Action::Delete {
+        list.retain(|s| s.name != name || s.locked);
+    }
     for s in list.iter_mut().filter(|s| s.name == name && !s.locked) {
         match action {
             Action::Start | Action::Restart => {
@@ -256,49 +273,96 @@ pub fn act(list: &mut [Service], name: &str, action: Action) {
                 s.pid = 0;
             }
             Action::SetStart(kind) => s.start = kind,
+            Action::Delete => {}
         }
     }
 }
 
 pub fn startup() -> Vec<Item> {
-    let item = |name: &str, command: &str, place, enabled| Item {
+    let item = |name: &str, title: &str, command: &str, place, enabled, broken, locked| Item {
         name: name.to_owned(),
+        title: title.to_owned(),
         command: command.to_owned(),
         place,
         enabled,
+        broken,
+        locked,
+    };
+    let run = |name: &str, command: &str, enabled| {
+        item(name, name, command, Place::UserRun, enabled, false, false)
     };
     vec![
-        item(
+        run(
             "Discord",
             r"C:\Users\you\AppData\Local\Discord\Update.exe --processStart Discord.exe",
-            Place::UserRun,
             true,
         ),
-        item(
+        run(
             "EpicGamesLauncher",
             r"C:\Program Files (x86)\Epic Games\Launcher\Portal\EpicGamesLauncher.exe -silent",
-            Place::UserRun,
             false,
         ),
         item(
-            "Spotify",
-            r"C:\Users\you\AppData\Roaming\Spotify\Spotify.exe --autostart",
-            Place::UserRun,
+            r"\GoogleUpdateTaskMachine",
+            "GoogleUpdateTaskMachine",
+            r"C:\Program Files (x86)\Google\Update\GoogleUpdate.exe",
+            Place::Task,
             true,
+            false,
+            false,
         ),
         item(
+            "OldTool",
+            "OldTool",
+            r"C:\Tools\Old\tool.exe --tray",
+            Place::UserRun,
+            true,
+            true,
+            false,
+        ),
+        item(
+            r"SpotifyAB.SpotifyMusic_zpdnekdrzrea0\Spotify",
+            "SpotifyMusic",
+            "SpotifyAB.SpotifyMusic_zpdnekdrzrea0",
+            Place::Store,
+            true,
+            false,
+            false,
+        ),
+        run(
             "Steam",
             r"C:\Program Files (x86)\Steam\steam.exe -silent",
-            Place::UserRun,
             true,
         ),
         item(
             "SecurityHealth",
+            "SecurityHealth",
             r"%windir%\system32\SecurityHealthSystray.exe",
             Place::MachineRun,
             true,
+            false,
+            false,
+        ),
+        item(
+            r"\Microsoft\Windows\TextServicesFramework\MsCtfMonitor",
+            "MsCtfMonitor",
+            "",
+            Place::Task,
+            true,
+            false,
+            true,
         ),
     ]
+}
+
+/// Made-up power plans.
+pub fn plans() -> Vec<Plan> {
+    [(1, "Balanced"), (2, "High performance"), (3, "Power saver")]
+        .map(|(id, name)| Plan {
+            id,
+            name: name.to_owned(),
+        })
+        .to_vec()
 }
 
 pub fn connections() -> Vec<Connection> {
