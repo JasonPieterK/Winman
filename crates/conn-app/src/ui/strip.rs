@@ -13,12 +13,17 @@ use gpui::{
 
 use super::theme::Theme;
 use super::widgets::{area, icon, net_rate, strong, text};
-use super::{Conn, Metric};
+use super::{Conn, Metric, font_of};
 
 /// The five looks, as named in Settings and in the settings file.
 pub const STYLES: [&str; 5] = ["Numbers", "Icons", "Bars", "Graphs", "Two rows"];
 
 const HEIGHT: f32 = 40.0;
+const COMPACT: f32 = 30.0;
+
+fn height(small: bool) -> f32 {
+    if small { COMPACT } else { HEIGHT }
+}
 
 fn width(style: &str) -> f32 {
     match style {
@@ -80,13 +85,13 @@ fn readings(main: &Conn) -> Vec<Reading> {
     list
 }
 
-fn pair(t: &Theme, r: &Reading) -> Div {
+fn pair(t: &Theme, ink: gpui::Rgba, r: &Reading) -> Div {
     div()
         .flex_rtl()
         .items_baseline()
         .gap(px(4.))
         .child(text(r.name, 10.5, t.t3))
-        .child(strong(r.words.clone(), 12., t.t1))
+        .child(strong(r.words.clone(), 12., ink))
 }
 
 impl Render for Strip {
@@ -95,6 +100,11 @@ impl Render for Strip {
         let t = main.theme;
         let style = main.settings.strip.clone();
         let list = readings(main);
+        let ink = if main.settings.strip_accent {
+            t.acct
+        } else {
+            t.t1
+        };
         let body = div()
             .flex_rtl()
             .items_center()
@@ -107,7 +117,7 @@ impl Render for Strip {
                     .items_center()
                     .gap(px(4.))
                     .child(icon(r.metric.icon(), 13., t.acct))
-                    .child(strong(r.words.clone(), 12., t.t1))
+                    .child(strong(r.words.clone(), 12., ink))
             })),
             "Bars" => body.children(list.iter().map(|r| {
                 div()
@@ -139,7 +149,7 @@ impl Render for Strip {
                     .flex_rtl()
                     .flex_col()
                     .flex_1()
-                    .child(pair(&t, r))
+                    .child(pair(&t, ink, r))
                     .child(div().h(px(18.)).child(area(
                         main.trace(r.metric),
                         20.0,
@@ -149,9 +159,9 @@ impl Render for Strip {
             })),
             "Two rows" => body.flex_wrap().children(
                 list.iter()
-                    .map(|r| pair(&t, r).w(px(86.)).justify_between()),
+                    .map(|r| pair(&t, ink, r).w(px(86.)).justify_between()),
             ),
-            _ => body.children(list.iter().map(|r| pair(&t, r))),
+            _ => body.children(list.iter().map(|r| pair(&t, ink, r))),
         };
         div()
             .id("strip")
@@ -160,8 +170,8 @@ impl Render for Strip {
             .px(px(10.))
             .py(px(2.))
             .bg(t.solid)
-            .font_family("Figtree")
-            .text_color(t.t1)
+            .font_family(font_of(&main.settings))
+            .text_color(ink)
             .cursor_pointer()
             .on_click(|_, _, _| {
                 #[cfg(windows)]
@@ -189,12 +199,19 @@ pub fn apply(main: Entity<Conn>, cx: &mut App) {
     for window in old {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
-    let style = main.read(cx).settings.strip.clone();
+    let settings = &main.read(cx).settings;
+    let style = settings.strip.clone();
+    let high = height(settings.strip_small);
+    let count = if settings.strip_every {
+        bars()
+    } else {
+        bars().min(1)
+    };
     if !STYLES.contains(&style.as_str()) {
         return;
     }
-    let wanted = size(px(width(&style)), px(HEIGHT));
-    for bar in 0..bars() {
+    let wanted = size(px(width(&style)), px(high));
+    for bar in 0..count {
         // The bottom of the main screen, until it is moved onto the bar.
         let bounds = cx.primary_display().map_or_else(
             || Bounds::centered(None, wanted, cx),
@@ -266,7 +283,7 @@ impl Strip {
                 self.bar,
                 settings.strip_left,
                 width(&settings.strip),
-                HEIGHT,
+                height(settings.strip_small),
             );
         }
         #[cfg(not(windows))]

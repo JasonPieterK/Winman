@@ -375,6 +375,13 @@ pub struct Conn {
     /// Where the pointer was last, while the graphs are dragged.
     history_drag: Option<f32>,
     history_options: bool,
+    /// Above the critical level now.
+    critical: bool,
+    /// Where the running block of the icon is.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    runner: usize,
+    /// The window's backdrop has to be set again.
+    pub backdrop_changed: bool,
     /// Seconds the history graphs are stepped back from now.
     back: u64,
     heat: bool,
@@ -447,8 +454,13 @@ impl Conn {
         } else {
             theme::dark()
         };
-        let page = Self::first_page(options.page.as_deref().unwrap_or(&settings.start_page))
-            .unwrap_or(Page::Overview);
+        let wanted = if settings.reopen_page {
+            &settings.last_page
+        } else {
+            &settings.start_page
+        };
+        let page =
+            Self::first_page(options.page.as_deref().unwrap_or(wanted)).unwrap_or(Page::Overview);
         let show = options.show.as_deref();
         let accepted = show != Some("firstrun")
             && (options.demo || options.shot.is_some() || accepted_file().exists());
@@ -528,6 +540,9 @@ impl Conn {
             overlay: false,
             history_drag: None,
             history_options: false,
+            critical: false,
+            runner: 0,
+            backdrop_changed: true,
             back: 0,
             heat: false,
             moment: None,
@@ -932,16 +947,36 @@ impl Conn {
 
     /// Keep the icon's words up to date and warn when the PC stays full.
     fn watch_load(&mut self) {
-        let r = &self.reading;
+        // A copy of the two figures, so the icon can be drawn meanwhile.
+        let r = self.reading.clone();
         let memory = r.ram as f32 / r.ram_total.max(1) as f32 * 100.0;
+        // A second limit, above the ordinary warning.
+        let worst = r.cpu.max(memory);
+        let limit = self.settings.warn_critical as f32;
+        let was = self.critical;
+        self.critical = limit > 0.0 && worst >= if was { limit - 5.0 } else { limit };
         #[cfg(windows)]
         if !self.demo {
-            crate::tray::status(&format!("Conn\nCPU {:.0}%  RAM {memory:.0}%", r.cpu));
-            crate::tray::number(match self.settings.tray_look.as_str() {
-                "CPU" => Some(r.cpu),
-                "Memory" => Some(memory),
-                _ => None,
-            });
+            let busiest = self
+                .apps
+                .iter()
+                .max_by(|a, b| a.cpu.total_cmp(&b.cpu))
+                .map_or_else(String::new, |a| {
+                    format!("\nMost CPU: {} {:.0}%", a.name, a.cpu)
+                });
+            let gpu = r.gpu.map_or_else(String::new, |g| format!("  GPU {g:.0}%"));
+            crate::tray::status(&format!(
+                "Conn\nCPU {:.0}%  RAM {memory:.0}%{gpu}{busiest}",
+                r.cpu
+            ));
+            if self.critical && !was {
+                crate::tray::notify(&format!(
+                    "Critical: CPU {:.0}%, memory {memory:.0}%.",
+                    r.cpu
+                ));
+            }
+            let picture = self.tray_picture(memory);
+            crate::tray::picture(picture);
         }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -953,6 +988,42 @@ impl Conn {
             if !self.demo {
                 crate::tray::notify(&words);
             }
+        }
+    }
+
+    /// The icon beside the clock, as the settings want it.
+    #[cfg(windows)]
+    fn tray_picture(&mut self, memory: f32) -> Option<Vec<u8>> {
+        use conn_core::trayart;
+        let colour = if self.critical {
+            (255, 60, 40)
+        } else {
+            (255, 163, 61)
+        };
+        let cpu = self.reading.cpu;
+        match self.settings.tray_look.as_str() {
+            "CPU" => Some(trayart::number(cpu, colour)),
+            "Memory" => Some(trayart::number(memory, colour)),
+            "Graph" => {
+                let past: Vec<f32> = self
+                    .trace(Metric::Cpu)
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .rev()
+                    .map(|p| p.1 * 100.0)
+                    .collect();
+                Some(trayart::trend(&past, colour))
+            }
+            "Shares" => Some(trayart::shares(cpu, memory, colour)),
+            "Runner" => {
+                self.runner += 1 + (cpu / 20.0) as usize;
+                Some(trayart::runner(self.runner, colour))
+            }
+            // Conn's own picture, unless something is critical.
+            _ => self
+                .critical
+                .then(|| trayart::number(cpu.max(memory), colour)),
         }
     }
 
@@ -1383,6 +1454,10 @@ impl Conn {
             self.panel = processes::Panel::None;
             self.marked.clear();
             self.held = None;
+            if self.settings.reopen_page {
+                self.settings.last_page = page.name().to_owned();
+                self.store_settings();
+            }
             self.send(Command::Watch(page.watch()));
             if page == Page::Performance {
                 self.send(Command::ReadFacts);
@@ -1509,8 +1584,14 @@ impl Conn {
         }
         if key == "escape" {
             if self.dialog.take().is_none() {
+                let nothing = self.filter.is_empty() && self.picked.is_none();
                 self.filter.clear();
                 self.picked = None;
+                #[cfg(windows)]
+                if nothing && self.settings.esc_hides && !self.demo {
+                    crate::sys::hide_window();
+                }
+                let _ = nothing;
             }
             return;
         }
@@ -1648,6 +1729,39 @@ impl Conn {
                     )),
             )
             .child(div().relative().child(highlight).children(items))
+    }
+
+    /// The pages in a row along the top.
+    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme;
+        let items = Page::ALL.into_iter().enumerate().map(|(i, page)| {
+            let on = page == self.page;
+            let ink = if on { t.pill_ink } else { t.t2 };
+            div()
+                .id(("top-nav", i))
+                .flex_rtl()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .h(px(36.))
+                .rounded(px(12.))
+                .cursor_pointer()
+                .when(on, |el| el.bg(t.pill))
+                .when(!on, |el| el.hover(|s| s.bg(Theme::alpha(t.t1, 0.08))))
+                .child(icon(page.icon(), 16., ink))
+                .child(strong(page.short(), 11.5, ink))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open(page);
+                    cx.notify();
+                }))
+        });
+        card(&t)
+            .flex_none()
+            .row_rtl()
+            .gap(px(4.))
+            .p(px(5.))
+            .children(items)
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2508,6 +2622,13 @@ impl Render for Conn {
                 self.page,
                 Page::Overview | Page::Controls | Page::Performance
             );
+        if std::mem::take(&mut self.backdrop_changed) {
+            window.set_background_appearance(if self.settings.mica {
+                gpui::WindowBackgroundAppearance::MicaBackdrop
+            } else {
+                gpui::WindowBackgroundAppearance::Opaque
+            });
+        }
         let t = self.theme;
         let body = match self.page {
             Page::Overview => self.overview(window.viewport_size().height, cx),
@@ -2526,10 +2647,14 @@ impl Render for Conn {
             .relative()
             .size_full()
             .when(lang::right_to_left(), |el| el.text_right())
-            .font_family("Figtree")
+            .font_family(font_of(&self.settings))
             .font_weight(FontWeight::NORMAL)
             .text_color(t.t1)
-            .bg(gpui::rgb(t.bg))
+            .bg(gpui::Rgba {
+                // Mica shows the desktop's colour through a little.
+                a: if self.settings.mica { 0.72 } else { 1.0 },
+                ..gpui::rgb(t.bg)
+            })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _, cx| {
                 this.key(event, cx);
@@ -2557,13 +2682,20 @@ impl Render for Conn {
                     .size_full()
                     .gap(px(18.))
                     .p(px(18.))
-                    .child(self.rail(window.viewport_size().height, cx))
+                    .when(self.settings.nav_top, |el| el.flex_col().gap(px(12.)))
+                    .child(if self.settings.nav_top {
+                        self.top_bar(cx).into_any_element()
+                    } else {
+                        self.rail(window.viewport_size().height, cx)
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .flex_rtl()
                             .flex_col()
                             .flex_1()
                             .min_w_0()
+                            .min_h_0()
                             .h_full()
                             .gap(px(14.))
                             .child(self.header(cx))
@@ -2581,6 +2713,14 @@ impl Render for Conn {
                     ),
             )
             .children(self.overlay(cx))
+    }
+}
+
+/// The font the settings name.
+pub fn font_of(settings: &Settings) -> &'static str {
+    match settings.font.as_str() {
+        "Segoe UI" => "Segoe UI",
+        _ => "Figtree",
     }
 }
 
@@ -2722,7 +2862,10 @@ pub fn run(options: Options) {
                     let view = cx.weak_entity();
                     window.on_window_should_close(cx, move |_, cx| {
                         let stay = view
-                            .read_with(cx, |this, _| this.settings.close_to_tray)
+                            .read_with(cx, |this, _| {
+                                this.settings.close_to_tray
+                                    && (!this.settings.tray_hidden || this.settings.hotkey)
+                            })
                             .unwrap_or(false);
                         if stay {
                             crate::sys::hide_window();
@@ -2731,6 +2874,9 @@ pub fn run(options: Options) {
                     });
                     if this.settings.on_top {
                         crate::sys::set_on_top(true);
+                    }
+                    if this.settings.tray_hidden {
+                        crate::tray::visible(false);
                     }
                     if options.hidden {
                         crate::sys::hide_window();

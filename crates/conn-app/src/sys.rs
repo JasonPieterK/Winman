@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::Path;
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT,
+    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT,
 };
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::Graphics::Gdi::{
@@ -12,16 +12,19 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HWND_NOTOPMOST,
-    HWND_TOPMOST, IDYES, IsIconic, IsWindowVisible, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OK,
-    MB_YESNO, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    HWND_TOPMOST, IDYES, IsIconic, IsWindowVisible, LWA_ALPHA, MB_DEFBUTTON2, MB_ICONQUESTION,
+    MB_OK, MB_YESNO, MessageBoxW, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, HSTRING, w};
 
@@ -181,6 +184,39 @@ pub fn hide_window() {
     if let Some(window) = own_window() {
         // SAFETY: as above.
         let _ = unsafe { ShowWindow(window, SW_HIDE) };
+        // Hidden, Conn can give back the memory the window was drawn with.
+        // SAFETY: only this process's own pages are trimmed.
+        let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+    }
+}
+
+/// Make this program's window with this title see-through, and let clicks
+/// fall through it. `percent` is how solid it is.
+pub fn dress_window(title: &str, percent: u32, through: bool) {
+    let title = HSTRING::from(title);
+    // SAFETY: looks for a window by title.
+    let Ok(window) = (unsafe { FindWindowW(None, &title) }) else {
+        return;
+    };
+    let mut pid = 0;
+    // SAFETY: `pid` is a valid output.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    if pid != std::process::id() {
+        return;
+    }
+    // SAFETY: changes only the look of our own window.
+    unsafe {
+        let old = GetWindowLongPtrW(window, GWL_EXSTYLE);
+        let clear = WS_EX_TRANSPARENT.0 as isize;
+        let mut style = old | WS_EX_LAYERED.0 as isize;
+        style = if through {
+            style | clear
+        } else {
+            style & !clear
+        };
+        SetWindowLongPtrW(window, GWL_EXSTYLE, style);
+        let alpha = (percent.clamp(20, 100) * 255 / 100) as u8;
+        let _ = SetLayeredWindowAttributes(window, COLORREF(0), alpha, LWA_ALPHA);
     }
 }
 

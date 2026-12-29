@@ -31,6 +31,10 @@ const HOTKEY: i32 = 1;
 static HOTKEY_WANTED: AtomicBool = AtomicBool::new(false);
 /// The number icon on show, or 0 for Conn's own.
 static DRAWN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// Switched off by the user. The hidden window stays, for the shortcut.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Show or remove the icon, as `HIDDEN` now says.
+const VISIBLE_MESSAGE: u32 = WM_APP + 3;
 static HOTKEY_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(67);
 const OPEN: usize = 1;
 const ALL_OFF: usize = 2;
@@ -76,6 +80,9 @@ fn data(window: HWND) -> NOTIFYICONDATAW {
 }
 
 fn add(window: HWND) {
+    if HIDDEN.load(Ordering::Relaxed) {
+        return;
+    }
     // SAFETY: the data is complete and describes our own window.
     let _ = unsafe { Shell_NotifyIconW(NIM_ADD, &data(window)) };
 }
@@ -131,6 +138,12 @@ unsafe extern "system" fn handle(
     }
     if message == WM_HOTKEY {
         send(Tray::Toggle);
+        return LRESULT(0);
+    }
+    if message == VISIBLE_MESSAGE {
+        // SAFETY: the data describes our own icon; removing a missing one fails.
+        let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data(window)) };
+        add(window);
         return LRESULT(0);
     }
     if message == HOTKEY_MESSAGE {
@@ -204,11 +217,19 @@ pub fn status(words: &str) {
     }
 }
 
-/// Show a number as the icon, or Conn's own picture again.
-pub fn number(percent: Option<f32>) {
-    let icon = percent.and_then(|percent| {
+/// Show or take away the icon.
+pub fn visible(on: bool) {
+    HIDDEN.store(!on, Ordering::Relaxed);
+    if let Some(window) = own() {
+        // SAFETY: a message of our own to our own window.
+        let _ = unsafe { PostMessageW(Some(window), VISIBLE_MESSAGE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Show these pixels as the icon, or Conn's own picture again.
+pub fn picture(pixels: Option<Vec<u8>>) {
+    let icon = pixels.and_then(|pixels| {
         let side = conn_core::trayart::SIDE as i32;
-        let pixels = conn_core::trayart::number(percent, (255, 163, 61));
         // One bit a pixel, all zero: every pixel is opaque.
         let mask = [0u8; conn_core::trayart::SIDE * conn_core::trayart::SIDE / 8];
         // SAFETY: the buffers hold one icon of the size given.

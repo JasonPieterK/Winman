@@ -127,18 +127,190 @@ impl Conn {
             },
             cx,
         );
-        let first = FIRST
-            .iter()
-            .position(|n| *n == self.settings.start_page)
-            .unwrap_or(0);
+        let first = if self.settings.reopen_page {
+            FIRST.len()
+        } else {
+            FIRST
+                .iter()
+                .position(|n| *n == self.settings.start_page)
+                .unwrap_or(0)
+        };
+        let names: Vec<&'static str> = FIRST.into_iter().chain(["Last"]).collect();
         let first = self.segments(
             "set-first",
-            &FIRST,
+            &names,
             first,
-            96.,
+            80.,
             true,
             |this, i| {
-                this.settings.start_page = FIRST[i].to_owned();
+                this.settings.reopen_page = i == FIRST.len();
+                if let Some(page) = FIRST.get(i) {
+                    this.settings.start_page = (*page).to_owned();
+                }
+                this.store_settings();
+            },
+            cx,
+        );
+        let top_menu = self.on_off(
+            "set-nav-top",
+            self.settings.nav_top,
+            |this, on| {
+                this.settings.nav_top = on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let escape = self.on_off(
+            "set-esc",
+            self.settings.esc_hides,
+            |this, on| {
+                this.settings.esc_hides = on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let mica = self.on_off(
+            "set-mica",
+            self.settings.mica,
+            |this, on| {
+                this.settings.mica = on;
+                this.backdrop_changed = true;
+                this.store_settings();
+            },
+            cx,
+        );
+        let font = self.segments(
+            "set-font",
+            &["Figtree", "Segoe UI"],
+            usize::from(self.settings.font == "Segoe UI"),
+            80.,
+            true,
+            |this, i| {
+                this.settings.font = if i == 1 { "Segoe UI" } else { "" }.to_owned();
+                this.strips_changed = true;
+                this.store_settings();
+            },
+            cx,
+        );
+        let icon_shown = self.on_off(
+            "set-tray-shown",
+            !self.settings.tray_hidden,
+            |this, on| {
+                this.settings.tray_hidden = !on;
+                #[cfg(windows)]
+                if !this.demo {
+                    crate::tray::visible(on);
+                }
+                this.store_settings();
+            },
+            cx,
+        );
+        let critical = self.segments(
+            "set-critical",
+            &["Off", "90%", "95%", "99%"],
+            match self.settings.warn_critical {
+                90 => 1,
+                95 => 2,
+                99 => 3,
+                _ => 0,
+            },
+            52.,
+            true,
+            |this, i| {
+                this.settings.warn_critical = [0, 90, 95, 99][i.min(3)];
+                this.store_settings();
+            },
+            cx,
+        );
+        let see = self.segments(
+            "set-mini-see",
+            &["100%", "80%", "60%", "40%"],
+            match self.settings.monitor_opacity {
+                80 => 1,
+                60 => 2,
+                40 => 3,
+                _ => 0,
+            },
+            52.,
+            true,
+            |this, i| {
+                this.settings.monitor_opacity = [0, 80, 60, 40][i.min(3)];
+                this.store_settings();
+            },
+            cx,
+        );
+        let through = self.on_off(
+            "set-mini-through",
+            self.settings.monitor_through,
+            |this, on| {
+                this.settings.monitor_through = on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let one_row = self.on_off(
+            "set-mini-row",
+            self.settings.monitor_strip,
+            |this, on| {
+                this.settings.monitor_strip = on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let mini_readings = div()
+            .flex_rtl()
+            .gap(px(6.))
+            .children(
+                ["CPU", "GPU", "RAM", "Disk", "Network"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        let on = !self.settings.monitor_off.split(',').any(|n| n == name);
+                        div()
+                            .id(("mini-reading", i))
+                            .h(px(28.))
+                            .px(px(9.))
+                            .flex_rtl()
+                            .items_center()
+                            .rounded(px(14.))
+                            .border_1()
+                            .border_color(if on { t.acc } else { t.line })
+                            .cursor_pointer()
+                            .child(text(name, 12., if on { t.t1 } else { t.t3 }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.monitor_off =
+                                    super::processes::toggled(&this.settings.monitor_off, name, on);
+                                this.store_settings();
+                                cx.notify();
+                            }))
+                    }),
+            )
+            .into_any_element();
+        let strip_accent = self.on_off(
+            "set-strip-accent",
+            self.settings.strip_accent,
+            |this, on| {
+                this.settings.strip_accent = on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let strip_small = self.on_off(
+            "set-strip-small",
+            self.settings.strip_small,
+            |this, on| {
+                this.settings.strip_small = on;
+                this.strips_changed = true;
+                this.store_settings();
+            },
+            cx,
+        );
+        let strip_every = self.on_off(
+            "set-strip-every",
+            self.settings.strip_every,
+            |this, on| {
+                this.settings.strip_every = on;
+                this.strips_changed = true;
                 this.store_settings();
             },
             cx,
@@ -422,12 +594,30 @@ impl Conn {
             .gap(px(10.))
             .child(heading("Taskbar monitor"))
             .child(text(
-                "Live readings on the taskbar of every screen. A click opens Conn.",
+                "Live readings on the taskbar. A click opens Conn.",
                 12.5,
                 t.t2,
             ))
             .child(div().flex_rtl().flex_wrap().child(strip_style))
-            .child(div().flex_rtl().child(strip_side));
+            .child(div().flex_rtl().child(strip_side))
+            .child(self.setting(
+                "window",
+                "Every screen",
+                "Or only the main one.",
+                strip_every,
+            ))
+            .child(self.setting(
+                "layers",
+                "Compact",
+                "Lower, for a small taskbar.",
+                strip_small,
+            ))
+            .child(self.setting(
+                "sun",
+                "Accent words",
+                "Readings in Conn's colour.",
+                strip_accent,
+            ));
 
         let chosen = self.settings.language.clone();
         let chips = std::iter::once(("", "Windows"))
@@ -505,7 +695,7 @@ impl Conn {
             },
             cx,
         );
-        const LOOKS: [&str; 3] = ["Logo", "CPU", "Memory"];
+        const LOOKS: [&str; 6] = ["Logo", "CPU", "Memory", "Graph", "Shares", "Runner"];
         let look = LOOKS
             .iter()
             .position(|l| *l == self.settings.tray_look)
@@ -514,7 +704,7 @@ impl Conn {
             "set-tray-look",
             &LOOKS,
             look,
-            66.,
+            58.,
             true,
             |this, i| {
                 this.settings.tray_look = LOOKS[i].to_owned();
@@ -581,9 +771,24 @@ impl Conn {
             .child(self.setting(
                 "window",
                 "Icon beside the clock",
-                "The logo, or a live percentage.",
-                icon_look,
-            ));
+                "Shown or not.",
+                icon_shown,
+            ))
+            .child(div().flex_rtl().py(px(8.)).child(icon_look))
+            .child(self.setting(
+                "layers",
+                "Menu along the top",
+                "Instead of the side.",
+                top_menu,
+            ))
+            .child(self.setting(
+                "x",
+                "Esc hides the window",
+                "When nothing else is open.",
+                escape,
+            ))
+            .child(self.setting("moon", "Mica backdrop", "Windows 11 only.", mica))
+            .child(self.setting("file", "Font", "All words in the window.", font));
 
         let readings = card(&t)
             .p(px(18.))
@@ -594,6 +799,15 @@ impl Conn {
                 "A little window that stays on top.",
                 monitor,
             ))
+            .child(self.setting("moon", "Its opacity", "How solid it looks.", see))
+            .child(self.setting(
+                "lock",
+                "Clicks pass through",
+                "Switch off here to move it again.",
+                through,
+            ))
+            .child(self.setting("layers", "In one row", "A thin bar.", one_row))
+            .child(div().flex_rtl().py(px(8.)).child(mini_readings))
             .child(self.setting(
                 "alert",
                 "Warn when nearly full",
@@ -613,6 +827,12 @@ impl Conn {
                 hotkey,
             ))
             .child(self.setting("bolt", "Which keys", "Click, then press them.", keys))
+            .child(self.setting(
+                "alert",
+                "Critical at",
+                "A red icon and a second notice.",
+                critical,
+            ))
             .child(self.setting(
                 "alert",
                 "Warn for CPU at",
@@ -977,6 +1197,14 @@ impl Conn {
                     .flex_rtl()
                     .flex_wrap()
                     .gap(px(8.))
+                    .child(
+                        small("source", "star", "Project page").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.open_link("https://github.com/JasonPieterK/conn");
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(small("guide", "file", "User guide").on_click(cx.listener(
                         |this, _, _, cx| {
                             this.save_document("conn-guide.txt", GUIDE);
