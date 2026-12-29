@@ -944,9 +944,11 @@ fn browser(rig: &mut Rig) -> io::Result<()> {
             break;
         }
     }
+    // Well under what it has now, so that holding it shows.
+    let cap = (before.1 * 6 / 10).max(200 * MB);
     let limits = Limits {
         cpu: 25,
-        ram_loaded: Some(400 * MB),
+        ram_loaded: Some(cap),
         ..Limits::default()
     };
     rig.refused.clear();
@@ -967,17 +969,20 @@ fn browser(rig: &mut Rig) -> io::Result<()> {
     let _ = child.wait();
     let detail = format!(
         "{key}, {count} processes: {:.0}% and {} MB before, {:.0}% and {} MB under a 25% CPU and \
-         400 MB cap.{refused}",
+         {} MB cap.{refused}",
         before.0,
         before.1 / MB,
         after.0,
-        after.1 / MB
+        after.1 / MB,
+        cap / MB
     );
     if before.0 < 45.0 {
         rig.report.result(NAME, Verdict::CannotTest, &detail);
     } else {
+        // Shared pages count in every process, so the sum can sit above the cap.
+        let ram_held = before.1 <= cap || (after.1 < before.1 && after.1 < cap * 3 / 2);
         rig.report
-            .result(NAME, pass_if(after.0 < 40.0 && after.1 < before.1), &detail);
+            .result(NAME, pass_if(after.0 < 40.0 && ram_held), &detail);
     }
     Ok(())
 }
