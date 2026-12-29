@@ -757,7 +757,6 @@ fn apply(
     if apps::has_ended(process) {
         return;
     }
-    let before = failed.len();
     let mut check = |what: &str, r: windows::core::Result<()>| {
         if let Err(e) = r {
             failed.push(format!("{name}: {what} refused, {}", e.message()));
@@ -901,6 +900,7 @@ fn put_back(
     o: &Original,
     failed: &mut Vec<String>,
 ) {
+    let before = failed.len();
     let mut check = |what: &str, r: windows::core::Result<()>| {
         if let Err(e) = r {
             failed.push(format!(
