@@ -22,6 +22,19 @@ Stop it
   Safety; Conn then says "Hang guard off" at the top.
 - After a restart of the PC no limit remains.
 
+Test my controls (one click)
+----------------------------
+Close games and browsers. Press "Run as administrator", open Safety, then
+"Test my controls", Start. It takes a few minutes: small windows open and the
+PC gets busy. Each control is tried on test programs of Conn's own and undone.
+The report is in Documents, "Conn self test.txt".
+
+PASS means the number moved. READ BACK means Windows or the card holds the
+setting but the effect was not measured. CAN'T TEST says why.
+
+Graphics controls are only proven by a PASS from your own card. The build
+machine has none.
+
 Try first
 ---------
 Open a program you do not care about, such as a second browser. On Controls,
@@ -34,7 +47,9 @@ after you set it.
 
 Limits cover every process of an app, new ones too. Where Windows walls a
 process off (browsers do), Conn holds it to fewer cores instead and says so.
-Windows has no percentage limit for the GPU: only priority and a frame cap.
+Windows has no percentage limit for the GPU: only priority, a frame cap and a
+power limit. Under them, Controls says whether each one took: "Restart the app"
+for a frame cap, or that Windows refused.
 A build test limits a real browser under load to check CPU and RAM.
 
 Not proven: GPU priority for a game in front. To check: pick the game on
