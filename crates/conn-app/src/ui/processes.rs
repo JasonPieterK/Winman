@@ -47,6 +47,17 @@ impl View {
     }
 }
 
+/// The narrowest and widest a column can be set.
+const WIDTHS: (f32, f32) = (56.0, 560.0);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arrange {
+    Earlier,
+    Later,
+    Narrower,
+    Wider,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Col {
     Name,
@@ -252,9 +263,11 @@ impl Conn {
         } else {
             &self.settings.columns
         };
-        COLUMNS
-            .into_iter()
-            .filter(|(_, name, _)| chosen.split(',').any(|c| c == *name))
+        // In the order chosen, with any width set by hand.
+        chosen
+            .split(',')
+            .filter_map(|name| COLUMNS.into_iter().find(|(_, n, _)| *n == name))
+            .map(|(c, name, width)| (c, name, self.width_of(name).unwrap_or(width)))
             // Process counts mean nothing in a list of single processes.
             .filter(|(c, _, _)| *c != Col::Count || self.view() == View::Apps)
             .filter(|(c, _, _)| {
@@ -937,7 +950,52 @@ impl Conn {
                             cx.notify();
                         }))
                 });
-                Some(strip().children(chips).into_any_element())
+                // Order and width of the columns on show.
+                let shown: Vec<String> = chosen.split(',').map(str::to_owned).collect();
+                let arranged = shown.iter().enumerate().filter_map(|(i, name)| {
+                    let &(_, label, standard) = COLUMNS.iter().find(|(_, n, _)| n == name)?;
+                    let width = self.width_of(label).unwrap_or(standard);
+                    let act = |id: &'static str, glyph: &'static str, what: Arrange| {
+                        let shown = shown.clone();
+                        div()
+                            .id((id, i))
+                            .px(px(5.))
+                            .py(px(3.))
+                            .cursor_pointer()
+                            .child(text(glyph, 13., t.acct))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.arrange(shown.clone(), i, what, width);
+                                cx.notify();
+                            }))
+                    };
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .h(px(28.))
+                            .px(px(6.))
+                            .rounded(px(14.))
+                            .border_1()
+                            .border_color(t.line)
+                            .child(act("earlier", "<", Arrange::Earlier))
+                            .child(act("narrow", "-", Arrange::Narrower))
+                            .child(text(label, 12.5, t.t2))
+                            .child(act("widen", "+", Arrange::Wider))
+                            .child(act("later", ">", Arrange::Later)),
+                    )
+                });
+                Some(
+                    strip()
+                        .children(chips)
+                        .child(
+                            div()
+                                .w_full()
+                                .child(text("Order < > and width - +", 12., t.t3)),
+                        )
+                        .children(arranged)
+                        .into_any_element(),
+                )
             }
             Panel::Tools => {
                 let hide = self.settings.hide_windows;
@@ -1616,6 +1674,41 @@ impl Conn {
                 t.t3,
             ))
             .child(div().relative().flex_1().min_h_0().children(boxes))
+    }
+
+    fn width_of(&self, label: &str) -> Option<f32> {
+        self.settings.widths.split('|').find_map(|entry| {
+            let (name, width) = entry.split_once(':')?;
+            let width: f32 = width.parse().ok()?;
+            (name == label).then_some(width.clamp(WIDTHS.0, WIDTHS.1))
+        })
+    }
+
+    /// Move the column at `at` or change its width.
+    fn arrange(&mut self, mut shown: Vec<String>, at: usize, what: Arrange, width: f32) {
+        let Some(label) = shown.get(at).cloned() else {
+            return;
+        };
+        match what {
+            Arrange::Earlier if at > 0 => shown.swap(at, at - 1),
+            Arrange::Later if at + 1 < shown.len() => shown.swap(at, at + 1),
+            Arrange::Earlier | Arrange::Later => {}
+            Arrange::Narrower | Arrange::Wider => {
+                let step = if what == Arrange::Wider { 24.0 } else { -24.0 };
+                let width = (width + step).clamp(WIDTHS.0, WIDTHS.1);
+                let mut widths: Vec<String> = self
+                    .settings
+                    .widths
+                    .split('|')
+                    .filter(|e| !e.is_empty() && e.split(':').next() != Some(&label))
+                    .map(str::to_owned)
+                    .collect();
+                widths.push(format!("{label}:{width}"));
+                self.settings.widths = widths.join("|");
+            }
+        }
+        self.settings.columns = shown.join(",");
+        self.store_settings();
     }
 
     /// Save the list as it stands to the user's Documents folder.

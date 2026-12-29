@@ -19,6 +19,13 @@ use crate::worker::Command;
 /// The pages Conn can open on.
 const FIRST: [&str; 4] = ["Overview", "Controls", "Processes", "Performance"];
 
+/// Puts Windows' Task Manager back if Conn is gone or will not start. Run it
+/// as administrator.
+const RECOVERY: &str = "@echo off\r\n\
+    rem Puts Windows' Task Manager back. Right click, Run as administrator.\r\n\
+    reg delete \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe\" /v Debugger /f\r\n\
+    pause\r\n";
+
 impl Conn {
     pub(super) fn store_settings(&mut self) {
         if !self.demo && saved::write(&saved::settings_file(), &self.settings.to_text()).is_err() {
@@ -965,11 +972,13 @@ impl Conn {
                     ),
             );
 
-        div()
+        let cards = div()
             .id("settings")
             .flex()
             .items_start()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .gap(px(12.))
             .overflow_y_scroll()
             .child(
@@ -979,10 +988,10 @@ impl Conn {
                     .flex_1()
                     .min_w_0()
                     .gap(px(12.))
-                    .child(window)
-                    .child(language)
-                    .child(readings)
-                    .child(updates),
+                    .children(self.wanted("window colour color theme dark light close tray sign in start top open page text size graphs motion tint heat icon clock").then_some(window))
+                    .children(self.wanted("language bahasa translate words").then_some(language))
+                    .children(self.wanted("monitoring monitor warn alert hang guard keys shortcut hotkey refresh units memory processor warning").then_some(readings))
+                    .children(self.wanted("update updates version beta release").then_some(updates)),
             )
             .child(
                 div()
@@ -991,17 +1000,30 @@ impl Conn {
                     .w(px(400.))
                     .flex_none()
                     .gap(px(12.))
-                    .child(sensor)
-                    .child(assistant)
-                    .child(service)
-                    .child(taskbar)
-                    .child(power)
-                    .child(install)
-                    .child(taskmgr)
-                    .child(backup)
-                    .child(about),
-            )
+                    .children(self.wanted("processor temperature sensor driver pawnio").then_some(sensor))
+                    .children(self.wanted("ai assistant access mcp").then_some(assistant))
+                    .children(self.wanted("background service network drive health").then_some(service))
+                    .children(self.wanted("taskbar monitor readings style").then_some(taskbar))
+                    .children(self.wanted("power plan processor ceiling graphics card watts").then_some(power))
+                    .children(self.wanted("this pc install uninstall remove").then_some(install))
+                    .children(self.wanted("task manager replace ctrl shift esc recovery").then_some(taskmgr))
+                    .children(self.wanted("your settings backup export import reset").then_some(backup))
+                    .children(self.wanted("about help guide hardware report log website licence support").then_some(about)),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap(px(10.))
+            .child(div().flex().child(self.search_box("Search settings")))
+            .child(cards)
             .into_any_element()
+    }
+
+    /// Whether a card about these things matches the search.
+    fn wanted(&self, about: &str) -> bool {
+        let typed = self.filter.to_lowercase();
+        typed.split_whitespace().all(|word| about.contains(word))
     }
 
     fn apply_units(&mut self) {
@@ -1038,6 +1060,16 @@ impl Conn {
                     )
                     .child(div().flex_1())
                     .child(switch),
+            )
+            .child(
+                div().flex().child(
+                    button(&t, "taskmgr-recover", "save", "Save a recovery file", Look::Quiet)
+                        .h(px(36.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.save_document("Restore Task Manager.cmd", RECOVERY);
+                            cx.notify();
+                        })),
+                ),
             )
     }
 
