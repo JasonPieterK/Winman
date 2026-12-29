@@ -61,6 +61,9 @@ pub struct Engine {
     /// Programs already inside their job: id and start time. Windows never
     /// lets a program leave, so this outlives ALL OFF.
     members: HashSet<(u32, u64)>,
+    /// Programs Windows would not let into Conn's job, because they are
+    /// already walled into one of their own.
+    walled: HashSet<(u32, u64)>,
     cores: usize,
     trouble: HashMap<String, Trouble>,
     /// Per app, what is not as asked, in words.
@@ -82,6 +85,7 @@ impl Engine {
             jobs: HashMap::new(),
             held: HashMap::new(),
             members: HashSet::new(),
+            walled: HashSet::new(),
             cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
             trouble: HashMap::new(),
             notes: BTreeMap::new(),
@@ -233,18 +237,36 @@ impl Engine {
         }
 
         let trouble = self.trouble.entry(app.key.clone()).or_default();
-        // Put each process under the shared limits.
+        // Put each process under the shared limits. The ones in no job go
+        // first: a job that joins an empty job of Conn's would pull it, and
+        // every program added later, under its own restrictions.
+        let mut order: Vec<(bool, u32)> = app
+            .procs
+            .iter()
+            .filter_map(|p| {
+                let held = self.held.get(&p.pid)?;
+                Some((Job::holds_any(held.handle.as_handle()), p.pid))
+            })
+            .collect();
+        order.sort_unstable();
         let mut outside = 0;
-        for proc in &app.procs {
-            let Some(held) = self.held.get_mut(&proc.pid) else {
+        for (_, pid) in order {
+            let Some(held) = self.held.get_mut(&pid) else {
                 continue;
             };
+            let who = (pid, held.original.started);
             if let Some(app_job) = self.jobs.get(&app.key)
                 && limits.needs_job()
-                && self.members.insert((proc.pid, held.original.started))
+                && !self.members.contains(&who)
+                && !self.walled.contains(&who)
             {
-                held.outside_job = app_job.job.assign(held.handle.as_handle()).is_err();
+                if app_job.job.assign(held.handle.as_handle()).is_ok() {
+                    self.members.insert(who);
+                } else {
+                    self.walled.insert(who);
+                }
             }
+            held.outside_job = self.walled.contains(&who);
             outside += u32::from(held.outside_job);
         }
         if outside > 0 && limits.cpu < 100 {
@@ -714,6 +736,16 @@ fn enforce(
         }
         r.is_ok()
     };
+
+    // A browser's own graphics process sets its priority again at times.
+    if limits.gpu != GPU_NORMAL
+        && apps::gpu_class(handle).is_some_and(|now| now != GPU_CLASSES[limits.gpu])
+    {
+        check(
+            "GPU priority",
+            apps::set_gpu_class(handle, GPU_CLASSES[limits.gpu]),
+        );
+    }
 
     if limits.priority != NORMAL {
         if apps::class(handle) != Some(limits.priority) {

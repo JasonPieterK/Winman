@@ -65,6 +65,12 @@ impl Link {
         let _ = writeln!(self.pipe, "{word}").and_then(|()| self.pipe.flush());
     }
 
+    /// Whether a hang or full memory also ends the programs under a limit.
+    pub fn end_apps(&mut self, on: bool) {
+        let word = if on { "end" } else { "keep" };
+        let _ = writeln!(self.pipe, "{word}").and_then(|()| self.pipe.flush());
+    }
+
     pub fn beat(&mut self) {
         // A guard that has gone is noticed at the next start of Conn.
         let _ = writeln!(self.pipe, "b").and_then(|()| self.pipe.flush());
@@ -78,6 +84,7 @@ struct Signals {
     hotkey: AtomicBool,
     ticks: AtomicU32,
     off: AtomicBool,
+    ends: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -95,6 +102,7 @@ pub fn run(journal: PathBuf) {
         hotkey: AtomicBool::new(false),
         ticks: AtomicU32::new(0),
         off: AtomicBool::new(false),
+        ends: AtomicBool::new(false),
     });
 
     let s = signals.clone();
@@ -104,6 +112,8 @@ pub fn run(journal: PathBuf) {
             match line.as_str() {
                 "off" => s.off.store(true, Ordering::Release),
                 "on" => s.off.store(false, Ordering::Release),
+                "end" => s.ends.store(true, Ordering::Release),
+                "keep" => s.ends.store(false, Ordering::Release),
                 _ => {}
             }
             *lock(&s.last_beat) = Some(Instant::now());
@@ -184,6 +194,15 @@ pub fn run(journal: PathBuf) {
 
         if (closed || why.is_some()) && !current.is_empty() {
             engine::restore_from(&current, &jobs);
+            // Only when asked for, and only for trouble the PC is in: the
+            // programs that were limited are the ones that caused it.
+            if signals.ends.load(Ordering::Acquire)
+                && matches!(why, Some("The PC stopped responding." | "Memory ran out."))
+            {
+                for program in &current.programs {
+                    let _ = engine::end(program.pid);
+                }
+            }
             let _ = Journal::default().save(&journal);
             jobs.clear();
             if let Some(why) = why {

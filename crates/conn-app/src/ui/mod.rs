@@ -224,6 +224,8 @@ enum Dialog {
     Cut(Connection),
     GetDriver,
     GuardOff,
+    /// Waiting for the new key combination.
+    Hotkey,
     End {
         pids: Vec<u32>,
         name: String,
@@ -497,15 +499,21 @@ impl Conn {
             }
         }
 
-        widgets::set_units(this.settings.decimal, this.settings.bits);
+        widgets::set_units(this.settings.decimal, this.settings.bits, this.settings.iec);
+        widgets::set_text_size(this.settings.text_size);
+        this.apply_warnings();
+        this.send(Command::Rate(this.settings.every.max(1)));
         #[cfg(windows)]
         if !this.demo && this.settings.hotkey {
-            crate::tray::hotkey(true);
+            crate::tray::hotkey(true, &this.settings.hotkey_key);
         }
         this.send(Command::Watch(this.page.watch()));
         this.send(Command::Helper(None));
         if this.settings.guard_off {
             this.send(Command::Guard(false));
+        }
+        if this.settings.guard_end {
+            this.send(Command::GuardEnds(true));
         }
         if !this.demo && SOURCE.configured() && !this.settings.no_update_check {
             this.update = updater::State::Checking;
@@ -781,10 +789,10 @@ impl Conn {
             .map_or(0, |d| d.as_secs());
         let warning = self.alerts.add(r.cpu, memory, now);
         if let Some(words) = warning.filter(|_| self.settings.alerts) {
-            self.note(words);
+            self.note(&words);
             #[cfg(windows)]
             if !self.demo {
-                crate::tray::notify(words);
+                crate::tray::notify(&words);
             }
         }
     }
@@ -858,7 +866,21 @@ impl Conn {
         self.wanted.contains_key(OTHERS) || self.wanted.values().any(Limits::is_dangerous)
     }
 
+    pub fn apply_warnings(&mut self) {
+        let s = &self.settings;
+        let or = |value: u32, usual: f32| if value == 0 { usual } else { value as f32 };
+        self.alerts.high_cpu = or(s.warn_cpu, conn_core::alerts::HIGH);
+        self.alerts.high_memory = or(s.warn_ram, conn_core::alerts::HIGH);
+        self.alerts.hold = match s.warn_hold {
+            0 => conn_core::alerts::HOLD,
+            n => u64::from(n),
+        };
+    }
+
     fn note(&mut self, text: &str) {
+        if !self.demo {
+            keep_log(text);
+        }
         self.log.insert(0, (Instant::now(), text.to_owned()));
         self.log.truncate(50);
     }
@@ -955,6 +977,7 @@ impl Conn {
                 self.keep = Some((Instant::now() + KEEP_FOR, before));
             }
             Some(Dialog::Service { name, action }) => self.do_service(&name, action),
+            Some(Dialog::Hotkey) => {}
             Some(Dialog::GuardOff) => self.set_guard(false),
             Some(Dialog::DeleteStartup { place, name, title }) => {
                 self.note(&format!("Deleted the startup entry {title}"));
@@ -1127,6 +1150,46 @@ impl Conn {
 
     fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        let keys = &event.keystroke.modifiers;
+        if matches!(self.dialog, Some(Dialog::Hotkey)) {
+            // Ctrl+Alt and one letter or digit, but not 0, which is ALL OFF's.
+            let usable = key.len() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric());
+            if keys.control && keys.alt && usable && key != "0" {
+                self.settings.hotkey_key = key.to_uppercase();
+                self.store_settings();
+                #[cfg(windows)]
+                if !self.demo {
+                    crate::tray::hotkey(self.settings.hotkey, &self.settings.hotkey_key);
+                }
+                self.dialog = None;
+            } else if key == "escape" {
+                self.dialog = None;
+            }
+            return;
+        }
+        // Ctrl+1 to Ctrl+9 and Ctrl+0 open the pages in the rail's order.
+        if keys.control
+            && !keys.alt
+            && let Ok(number) = key.parse::<usize>()
+        {
+            let index = number.checked_sub(1).unwrap_or(9);
+            if let Some(page) = Page::ALL.get(index).copied()
+                && self.dialog.is_none()
+            {
+                self.open(page);
+            }
+            return;
+        }
+        if keys.control && key == "f" && self.dialog.is_none() {
+            if !matches!(
+                self.page,
+                Page::Processes | Page::Services | Page::Startup | Page::Network | Page::Settings
+            ) {
+                self.open(Page::Processes);
+            }
+            self.filter.clear();
+            return;
+        }
         if key == "escape" {
             if self.dialog.take().is_none() {
                 self.filter.clear();
@@ -1140,7 +1203,7 @@ impl Conn {
         }
         let typing = matches!(
             self.page,
-            Page::Processes | Page::Services | Page::Startup | Page::Network
+            Page::Processes | Page::Services | Page::Startup | Page::Network | Page::Settings
         );
         if !typing || self.dialog.is_some() {
             return;
@@ -1545,6 +1608,19 @@ impl Conn {
             return self.check_sheet(cx);
         }
         let dialog = self.dialog.as_ref()?;
+        if matches!(dialog, Dialog::Hotkey) {
+            let content = div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(strong("Press the new keys", 25., t.t1))
+                .child(text(
+                    "Ctrl+Alt and a letter or digit. Esc keeps the old one.",
+                    14.,
+                    t.t2,
+                ));
+            return Some(self.sheet(t.acc, content, "hotkey-sheet"));
+        }
         match dialog {
             Dialog::Run { admin } => return Some(self.input_sheet(Some(*admin), cx)),
             Dialog::FindLock => return Some(self.input_sheet(None, cx)),
@@ -1698,7 +1774,9 @@ impl Conn {
                 "Restart it",
             ),
             // Shown above with their own sheets.
-            Dialog::Run { .. } | Dialog::FindLock | Dialog::Found { .. } => return None,
+            Dialog::Run { .. } | Dialog::FindLock | Dialog::Found { .. } | Dialog::Hotkey => {
+                return None;
+            }
             Dialog::Close { key } => {
                 let count = self.app(key).map_or(0, |a| a.procs.len());
                 (
@@ -2003,7 +2081,8 @@ impl Render for Conn {
         if std::mem::take(&mut self.strips_changed) {
             self.apply_strips(cx);
         }
-        self.gliding = window.is_window_active()
+        self.gliding = !self.settings.still
+            && window.is_window_active()
             && matches!(
                 self.page,
                 Page::Overview | Page::Controls | Page::Performance
@@ -2104,6 +2183,30 @@ fn remembered(cx: &App) -> Option<Bounds<gpui::Pixels>> {
         .iter()
         .any(|d| d.bounds().contains(&grip))
         .then_some(bounds)
+}
+
+/// Add one line to Conn's log, which is started afresh past 1 MB.
+fn keep_log(line: &str) {
+    use std::io::Write;
+    let folder = conn_core::journal::data_dir();
+    let file = folder.join("conn.log");
+    if std::fs::metadata(&file).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = std::fs::rename(&file, folder.join("conn.old.log"));
+    }
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let when = conn_core::when::iso(seconds, conn_core::when::local_offset());
+    let opened = std::fs::create_dir_all(&folder).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file)
+    });
+    // A log that cannot be written is only a missing log.
+    if let Ok(mut out) = opened {
+        let _ = writeln!(out, "{when} {line}");
+    }
 }
 
 pub fn run(options: Options) {

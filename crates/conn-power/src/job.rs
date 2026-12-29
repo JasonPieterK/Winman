@@ -5,7 +5,7 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHand
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_CPU_RATE_CONTROL,
     JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
     JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     JOB_OBJECT_NET_RATE_CONTROL_ENABLE, JOB_OBJECT_NET_RATE_CONTROL_FLAGS,
@@ -15,7 +15,7 @@ use windows::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, JobObjectNetRateControlInformation, OpenJobObjectW,
     SetInformationJobObject, TerminateJobObject,
 };
-use windows::core::{HSTRING, Result};
+use windows::core::{BOOL, HSTRING, Result};
 
 const JOB_OBJECT_ALL_ACCESS: u32 = 0x001F_003F;
 
@@ -57,6 +57,14 @@ impl Job {
     pub fn assign(&self, process: BorrowedHandle<'_>) -> Result<()> {
         // SAFETY: both handles are alive for the whole call.
         unsafe { AssignProcessToJobObject(self.handle(), HANDLE(process.as_raw_handle())) }
+    }
+
+    /// Whether a program is already in any job.
+    pub fn holds_any(process: BorrowedHandle<'_>) -> bool {
+        let mut inside = BOOL::default();
+        // SAFETY: the handle is alive and `inside` is a valid output.
+        unsafe { IsProcessInJob(HANDLE(process.as_raw_handle()), None, &mut inside) }.is_ok()
+            && inside.as_bool()
     }
 
     fn set<T>(&self, class: JOBOBJECTINFOCLASS, value: &T) -> Result<()> {

@@ -29,6 +29,10 @@ pub enum Command {
     Heartbeat,
     /// Whether the hang guard lets go by itself.
     Guard(bool),
+    /// Whether it may also end the programs it was limiting.
+    GuardEnds(bool),
+    /// Seconds between full readings.
+    Rate(u32),
     End(Vec<u32>),
     /// Which extra readings the visible page needs.
     Watch(Watch),
@@ -572,6 +576,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let mut due = Instant::now();
     let elevated = conn_power::process::is_elevated();
     let mut network = NetSource::Off;
+    let mut every = 1;
     // Drive health through the service, asked seldom.
     let mut health: HashMap<String, Option<conn_core::health::Health>> = HashMap::new();
     let mut health_read: Option<Instant> = None;
@@ -609,6 +614,12 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     g.arm(on);
                 }
             }
+            Ok(Some(Command::GuardEnds(on))) => {
+                if let Some(g) = &mut guard {
+                    g.end_apps(on);
+                }
+            }
+            Ok(Some(Command::Rate(seconds))) => every = u64::from(seconds.clamp(1, 10)),
             Ok(Some(Command::End(pids))) => {
                 let failed = pids
                     .into_iter()
@@ -771,7 +782,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 send(Event::Cleared(why));
             }
             Ok(None) => {
-                due = Instant::now() + Duration::from_secs(1);
+                due = Instant::now() + Duration::from_secs(every);
                 let (reading, fresh) = sampler.sample();
                 apps = fresh;
                 ticks += 1;

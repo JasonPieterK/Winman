@@ -139,39 +139,84 @@ pub struct Settings {
     pub strip: String,
     /// The taskbar monitor sits at the left end, not by the clock.
     pub strip_left: bool,
+    /// Name binary sizes KiB, MiB and GiB.
+    pub iec: bool,
+    /// Text size in percent. 0 is the normal size.
+    pub text_size: u32,
+    /// Graphs redraw only when a new reading arrives.
+    pub still: bool,
+    /// Seconds between full readings. 0 is 1.
+    pub every: u32,
+    /// Percent that warns, for the processor and memory. 0 is 90.
+    pub warn_cpu: u32,
+    pub warn_ram: u32,
+    /// Seconds it must stay there. 0 is 30.
+    pub warn_hold: u32,
+    /// The letter or digit pressed with Ctrl+Alt. Empty is C.
+    pub hotkey_key: String,
+    /// The hang guard may end the programs it was limiting.
+    pub guard_end: bool,
+    /// Apps kept at the top, separated by commas.
+    pub pins: String,
+    /// Column widths the user dragged: name=width, separated by commas.
+    pub widths: String,
+    /// Shade busy cells in the process list.
+    pub heat: bool,
+    /// Language code. Empty follows Windows.
+    pub language: String,
+    pub monitor_big: bool,
+    pub monitor_locked: bool,
+    /// What the icon beside the clock shows. Empty is Conn's own.
+    pub tray_look: String,
     /// Where the window was left: left, top, width, height.
     pub bounds: String,
 }
 
 impl Settings {
     pub fn to_text(&self) -> String {
-        format!(
-            "light={}\nclose_to_tray={}\non_top={}\nstart_page={}\ncpu_sensor={}\n\
-             no_update_check={}\nbeta={}\nskipped={}\nview={}\ncolumns={}\nsort={}\n\
-             hide_windows={}\ndecimal={}\nbits={}\nalerts={}\nhotkey={}\nguard_off={}\nai_access={}\nstrip={}\nstrip_left={}\n\
-             bounds={}\n",
-            self.light,
-            self.close_to_tray,
-            self.on_top,
-            self.start_page,
-            self.cpu_sensor,
-            self.no_update_check,
-            self.beta,
-            self.skipped,
-            self.view,
-            self.columns,
-            self.sort,
-            self.hide_windows,
-            self.decimal,
-            self.bits,
-            self.alerts,
-            self.hotkey,
-            self.guard_off,
-            self.ai_access,
-            self.strip,
-            self.strip_left,
-            self.bounds
-        )
+        let lines: &[(&str, &dyn std::fmt::Display)] = &[
+            ("light", &self.light),
+            ("close_to_tray", &self.close_to_tray),
+            ("on_top", &self.on_top),
+            ("start_page", &self.start_page),
+            ("cpu_sensor", &self.cpu_sensor),
+            ("no_update_check", &self.no_update_check),
+            ("beta", &self.beta),
+            ("skipped", &self.skipped),
+            ("view", &self.view),
+            ("columns", &self.columns),
+            ("sort", &self.sort),
+            ("hide_windows", &self.hide_windows),
+            ("decimal", &self.decimal),
+            ("bits", &self.bits),
+            ("alerts", &self.alerts),
+            ("hotkey", &self.hotkey),
+            ("guard_off", &self.guard_off),
+            ("ai_access", &self.ai_access),
+            ("strip", &self.strip),
+            ("strip_left", &self.strip_left),
+            ("bounds", &self.bounds),
+            ("iec", &self.iec),
+            ("text_size", &self.text_size),
+            ("still", &self.still),
+            ("every", &self.every),
+            ("warn_cpu", &self.warn_cpu),
+            ("warn_ram", &self.warn_ram),
+            ("warn_hold", &self.warn_hold),
+            ("hotkey_key", &self.hotkey_key),
+            ("guard_end", &self.guard_end),
+            ("pins", &self.pins),
+            ("widths", &self.widths),
+            ("heat", &self.heat),
+            ("language", &self.language),
+            ("monitor_big", &self.monitor_big),
+            ("monitor_locked", &self.monitor_locked),
+            ("tray_look", &self.tray_look),
+        ];
+        lines
+            .iter()
+            .map(|(name, value)| format!("{name}={value}\n"))
+            .collect()
     }
 
     pub fn from_text(text: &str) -> Self {
@@ -199,6 +244,22 @@ impl Settings {
                 "strip" => value.clone_into(&mut settings.strip),
                 "strip_left" => settings.strip_left = value == "true",
                 "bounds" => value.clone_into(&mut settings.bounds),
+                "iec" => settings.iec = value == "true",
+                "text_size" => settings.text_size = value.parse().unwrap_or(0),
+                "still" => settings.still = value == "true",
+                "every" => settings.every = value.parse().unwrap_or(0),
+                "warn_cpu" => settings.warn_cpu = value.parse().unwrap_or(0),
+                "warn_ram" => settings.warn_ram = value.parse().unwrap_or(0),
+                "warn_hold" => settings.warn_hold = value.parse().unwrap_or(0),
+                "hotkey_key" => value.clone_into(&mut settings.hotkey_key),
+                "guard_end" => settings.guard_end = value == "true",
+                "pins" => value.clone_into(&mut settings.pins),
+                "widths" => value.clone_into(&mut settings.widths),
+                "heat" => settings.heat = value == "true",
+                "language" => value.clone_into(&mut settings.language),
+                "monitor_big" => settings.monitor_big = value == "true",
+                "monitor_locked" => settings.monitor_locked = value == "true",
+                "tray_look" => value.clone_into(&mut settings.tray_look),
                 _ => {}
             }
         }
@@ -296,6 +357,22 @@ mod tests {
             strip: "Bars".to_owned(),
             strip_left: true,
             bounds: "1,2,3,4".to_owned(),
+            iec: true,
+            text_size: 110,
+            still: true,
+            every: 2,
+            warn_cpu: 80,
+            warn_ram: 95,
+            warn_hold: 60,
+            hotkey_key: "J".to_owned(),
+            guard_end: true,
+            pins: "a.exe,b.exe".to_owned(),
+            widths: "CPU=90".to_owned(),
+            heat: true,
+            language: "id".to_owned(),
+            monitor_big: true,
+            monitor_locked: true,
+            tray_look: "Bar".to_owned(),
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

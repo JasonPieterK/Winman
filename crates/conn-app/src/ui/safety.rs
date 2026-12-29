@@ -5,6 +5,7 @@ use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, pr
 
 use super::Conn;
 use super::widgets::{Look, button, card, gigabytes, icon, strong, text, tile};
+use crate::worker::Command;
 
 impl Conn {
     pub(super) fn safety(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -53,6 +54,38 @@ impl Conn {
                         })),
                     ),
             )
+            .child({
+                let ends = self.settings.guard_end;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        text(
+                            "Also end the limited apps when the PC hangs or runs out of memory. Unsaved work in them is lost.",
+                            12.5,
+                            t.t2,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(
+                        button(
+                            &t,
+                            "guard-ends",
+                            if ends { "check" } else { "x" },
+                            if ends { "On" } else { "Off" },
+                            if ends { Look::Danger } else { Look::Quiet },
+                        )
+                        .h(px(36.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings.guard_end = !ends;
+                            this.send(Command::GuardEnds(!ends));
+                            this.store_settings();
+                            cx.notify();
+                        })),
+                    )
+            })
             .when(off, |el| {
                 el.child(text(
                     "Off. Nothing lets go by itself. Ctrl+Alt+0 and ALL OFF still work.",

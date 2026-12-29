@@ -1,6 +1,6 @@
 //! The pieces every page is made of.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use gpui::{
     AnyElement, App, Bounds, ContentMask, Div, ElementId, FontWeight, Hsla, IntoElement,
@@ -31,6 +31,7 @@ pub fn card(t: &Theme) -> Div {
 }
 
 pub fn text(value: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
+    let size = size * SCALE.load(Ordering::Relaxed) as f32 / 100.0;
     div()
         .text_size(px(size))
         .line_height(px((size * 1.35).round()))
@@ -219,8 +220,16 @@ pub fn spark(values: Vec<f32>, quiet: Rgba, accent: Rgba, bright: usize) -> impl
 /// How sizes are written, chosen in Settings.
 static DECIMAL: AtomicBool = AtomicBool::new(false);
 static BITS: AtomicBool = AtomicBool::new(false);
+static IEC: AtomicBool = AtomicBool::new(false);
+static SCALE: AtomicU32 = AtomicU32::new(100);
 
-pub fn set_units(decimal: bool, bits: bool) {
+pub fn set_text_size(percent: u32) {
+    let percent = if percent == 0 { 100 } else { percent };
+    SCALE.store(percent.clamp(80, 130), Ordering::Relaxed);
+}
+
+pub fn set_units(decimal: bool, bits: bool, iec: bool) {
+    IEC.store(iec && !decimal, Ordering::Relaxed);
     DECIMAL.store(decimal, Ordering::Relaxed);
     BITS.store(bits, Ordering::Relaxed);
 }
@@ -232,10 +241,15 @@ pub fn gigabytes(bytes: u64) -> String {
         ((1u64 << 30) as f64, (1u64 << 20) as f64)
     };
     let gb = bytes as f64 / giga;
-    if gb >= 1.0 {
-        format!("{gb:.1} GB")
+    let (large, small) = if IEC.load(Ordering::Relaxed) {
+        ("GiB", "MiB")
     } else {
-        format!("{:.0} MB", bytes as f64 / mega)
+        ("GB", "MB")
+    };
+    if gb >= 1.0 {
+        format!("{gb:.1} {large}")
+    } else {
+        format!("{:.0} {small}", bytes as f64 / mega)
     }
 }
 

@@ -133,16 +133,131 @@ impl Conn {
 
         let sizes = self.segments(
             "set-sizes",
-            &["1024", "1000"],
-            usize::from(self.settings.decimal),
-            70.,
+            &["1024", "1000", "GiB"],
+            if self.settings.decimal {
+                1
+            } else if self.settings.iec {
+                2
+            } else {
+                0
+            },
+            62.,
             true,
             |this, i| {
                 this.settings.decimal = i == 1;
+                this.settings.iec = i == 2;
                 this.apply_units();
             },
             cx,
         );
+        let text_size = self.segments(
+            "set-text",
+            &["Small", "Normal", "Large"],
+            match self.settings.text_size {
+                90 => 0,
+                110 => 2,
+                _ => 1,
+            },
+            70.,
+            true,
+            |this, i| {
+                this.settings.text_size = [90, 100, 110][i];
+                super::widgets::set_text_size(this.settings.text_size);
+                this.store_settings();
+            },
+            cx,
+        );
+        let motion = self.segments(
+            "set-motion",
+            &["Live", "Calm"],
+            usize::from(self.settings.still),
+            70.,
+            true,
+            |this, i| {
+                this.settings.still = i == 1;
+                this.store_settings();
+            },
+            cx,
+        );
+        let every = self.segments(
+            "set-every",
+            &["1 s", "2 s", "5 s"],
+            match self.settings.every {
+                2 => 1,
+                5 => 2,
+                _ => 0,
+            },
+            56.,
+            true,
+            |this, i| {
+                this.settings.every = [1, 2, 5][i];
+                this.send(Command::Rate(this.settings.every));
+                this.store_settings();
+            },
+            cx,
+        );
+        const LEVELS: [u32; 3] = [80, 90, 95];
+        const HOLDS: [u32; 3] = [15, 30, 60];
+        let at = |list: [u32; 3], value: u32| list.iter().position(|v| *v == value).unwrap_or(1);
+        let warn_cpu = self.segments(
+            "set-warn-cpu",
+            &["80%", "90%", "95%"],
+            at(LEVELS, self.settings.warn_cpu),
+            56.,
+            true,
+            |this, i| {
+                this.settings.warn_cpu = LEVELS[i];
+                this.apply_warnings();
+                this.store_settings();
+            },
+            cx,
+        );
+        let warn_ram = self.segments(
+            "set-warn-ram",
+            &["80%", "90%", "95%"],
+            at(LEVELS, self.settings.warn_ram),
+            56.,
+            true,
+            |this, i| {
+                this.settings.warn_ram = LEVELS[i];
+                this.apply_warnings();
+                this.store_settings();
+            },
+            cx,
+        );
+        let warn_hold = self.segments(
+            "set-warn-hold",
+            &["15 s", "30 s", "60 s"],
+            at(HOLDS, self.settings.warn_hold),
+            56.,
+            true,
+            |this, i| {
+                this.settings.warn_hold = HOLDS[i];
+                this.apply_warnings();
+                this.store_settings();
+            },
+            cx,
+        );
+        let keys = button(
+            &t,
+            "set-keys",
+            "bolt",
+            format!(
+                "Ctrl+Alt+{}",
+                if self.settings.hotkey_key.is_empty() {
+                    "C"
+                } else {
+                    &self.settings.hotkey_key
+                }
+            ),
+            Look::Quiet,
+        )
+        .h(px(36.))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.dialog = Some(Dialog::Hotkey);
+            cx.notify();
+        }))
+        .into_any_element();
         let speeds = self.segments(
             "set-bits",
             &["Bytes", "Bits"],
@@ -171,7 +286,7 @@ impl Conn {
                 this.settings.hotkey = on;
                 #[cfg(windows)]
                 if !this.demo {
-                    crate::tray::hotkey(on);
+                    crate::tray::hotkey(on, &this.settings.hotkey_key);
                 }
                 this.store_settings();
             },
@@ -325,7 +440,9 @@ impl Conn {
                 "Starts hidden beside the clock, without administrator rights.",
                 sign_in,
             ))
-            .child(self.setting("overview", "Open on", "The first page shown.", first));
+            .child(self.setting("overview", "Open on", "The first page shown.", first))
+            .child(self.setting("window", "Text size", "All words in the window.", text_size))
+            .child(self.setting("gauge", "Graphs", "Calm redraws less.", motion));
 
         let readings = card(&t)
             .p(px(18.))
@@ -339,7 +456,7 @@ impl Conn {
             .child(self.setting(
                 "alert",
                 "Warn when nearly full",
-                "A Windows notice after 30 seconds over 90% CPU or memory.",
+                "A Windows notice when CPU or memory stays high.",
                 alerts,
             ))
             .child(self.setting(
@@ -350,10 +467,30 @@ impl Conn {
             ))
             .child(self.setting(
                 "bolt",
-                "Ctrl+Alt+C shows Conn",
+                "Keys that show Conn",
                 "From anywhere. Press again to hide it.",
                 hotkey,
             ))
+            .child(self.setting("bolt", "Which keys", "Click, then press them.", keys))
+            .child(self.setting(
+                "alert",
+                "Warn for CPU at",
+                "Nearly full means this.",
+                warn_cpu,
+            ))
+            .child(self.setting(
+                "alert",
+                "Warn for memory at",
+                "Nearly full means this.",
+                warn_ram,
+            ))
+            .child(self.setting(
+                "hourglass",
+                "After",
+                "How long it must stay there.",
+                warn_hold,
+            ))
+            .child(self.setting("history", "Full reading every", "Longer uses less.", every))
             .child(self.setting("disk", "Sizes", "1 GB as 1024 MB or 1000 MB.", sizes))
             .child(self.setting("net", "Network speed", "In bytes or bits.", speeds));
 
@@ -690,7 +827,8 @@ impl Conn {
     }
 
     fn apply_units(&mut self) {
-        super::widgets::set_units(self.settings.decimal, self.settings.bits);
+        let s = &self.settings;
+        super::widgets::set_units(s.decimal, s.bits, s.iec);
         self.store_settings();
     }
 
@@ -789,7 +927,7 @@ impl Conn {
         self.apply_units();
         #[cfg(windows)]
         {
-            crate::tray::hotkey(self.settings.hotkey);
+            crate::tray::hotkey(self.settings.hotkey, &self.settings.hotkey_key);
             crate::sys::set_on_top(self.settings.on_top);
         }
         if saved::write(&saved::apps_file(), &saved::apps_to_text(&self.saved)).is_err() {

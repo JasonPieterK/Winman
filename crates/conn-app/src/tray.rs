@@ -29,6 +29,7 @@ const ICON_MESSAGE: u32 = WM_APP + 1;
 const HOTKEY_MESSAGE: u32 = WM_APP + 2;
 const HOTKEY: i32 = 1;
 static HOTKEY_WANTED: AtomicBool = AtomicBool::new(false);
+static HOTKEY_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(67);
 const OPEN: usize = 1;
 const ALL_OFF: usize = 2;
 const QUIT: usize = 3;
@@ -147,11 +148,11 @@ fn apply_hotkey(window: HWND) {
                 Some(window),
                 HOTKEY,
                 MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                u32::from(b'C'),
+                HOTKEY_KEY.load(Ordering::Relaxed),
             )
             .is_err()
         {
-            balloon(window, "Another program already uses Ctrl+Alt+C.");
+            balloon(window, "Another program already uses those keys.");
         }
     }
 }
@@ -197,7 +198,10 @@ pub fn status(words: &str) {
 }
 
 /// Turn the Ctrl+Alt+C shortcut on or off.
-pub fn hotkey(on: bool) {
+pub fn hotkey(on: bool, key: &str) {
+    // A letter's or digit's key code is its capital's character code.
+    let code = key.chars().next().unwrap_or('C').to_ascii_uppercase();
+    HOTKEY_KEY.store(u32::from(code), Ordering::Relaxed);
     HOTKEY_WANTED.store(on, Ordering::Relaxed);
     if let Some(window) = own() {
         // SAFETY: a message of our own to our own window.

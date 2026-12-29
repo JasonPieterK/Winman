@@ -374,3 +374,107 @@ fn a_cpu_limit_falls_back_to_cores_where_a_percentage_cannot_reach() {
     }
     let _ = std::fs::remove_file(journal);
 }
+
+/// A real browser: several processes, some walled into jobs of their own, all
+/// busy. The limits have to hold the lot of them.
+#[test]
+fn limits_hold_a_whole_browser() {
+    let Some(browser) = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+    ]
+    .into_iter()
+    .map(std::path::Path::new)
+    .find(|p| p.exists()) else {
+        println!("no browser on this PC, nothing to check");
+        return;
+    };
+    let key = browser
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_lowercase();
+    let folder = std::env::temp_dir().join(format!("conn-browser-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let page = folder.join("busy.html");
+    std::fs::write(
+        &page,
+        "<script>const work = URL.createObjectURL(new Blob(['for(;;){}']));\
+         for (let i = 0; i < 8; i++) new Worker(work);</script>",
+    )
+    .unwrap();
+    let mut child = std::process::Command::new(browser)
+        .args([
+            "--headless=new",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--remote-debugging-port=0",
+        ])
+        .arg(format!(
+            "--user-data-dir={}",
+            folder.join("profile").display()
+        ))
+        .arg(format!(
+            "file:///{}",
+            page.display().to_string().replace('\\', "/")
+        ))
+        .spawn()
+        .unwrap();
+
+    let mut sampler = Sampler::new();
+    let find = |sampler: &mut Sampler| {
+        sampler
+            .sample()
+            .1
+            .into_iter()
+            .find(|a| a.key == key)
+            .expect("the browser is listed")
+    };
+    let rest = || std::thread::sleep(std::time::Duration::from_secs(1));
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    find(&mut sampler);
+    rest();
+    let before = find(&mut sampler);
+
+    let journal = folder.join("journal.txt");
+    let mut engine = engine::Engine::new(journal);
+    let cap = 400 * 1024 * 1024;
+    let limits = Limits {
+        cpu: 25,
+        ram_loaded: Some(cap),
+        ..Limits::default()
+    };
+    let wanted = std::collections::BTreeMap::from([(key.clone(), limits)]);
+    let mut refused = Vec::new();
+    for _ in 0..14 {
+        let app = find(&mut sampler);
+        refused.extend(engine.sync(std::slice::from_ref(&app), &wanted, &[]));
+        rest();
+    }
+    let after = find(&mut sampler);
+    let story = format!(
+        "before {:.0}% CPU, {} MB, {} processes; after {:.0}% CPU, {} MB, {} processes; notes {:?}; refused {:?}",
+        before.cpu,
+        before.ram >> 20,
+        before.procs.len(),
+        after.cpu,
+        after.ram >> 20,
+        after.procs.len(),
+        engine.notes().get(&key),
+        refused.first(),
+    );
+    println!("{story}");
+    let failed = engine.release_all();
+    let _ = std::process::Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &child.id().to_string()])
+        .output();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&folder);
+
+    assert!(before.procs.len() >= 3, "{story}");
+    assert!(before.cpu > 45.0, "{story}");
+    assert!(after.cpu < 40.0, "{story}");
+    assert!(after.ram < cap * 3 / 2, "{story}");
+    assert!(failed.is_empty(), "{failed:?}");
+}

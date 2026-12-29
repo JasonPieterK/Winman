@@ -1,9 +1,9 @@
 //! Warns when the processor or memory stays nearly full.
 
-/// Percent that counts as nearly full.
+/// Percent that counts as nearly full, unless chosen otherwise.
 pub const HIGH: f32 = 90.0;
-/// Seconds it must stay there.
-const HOLD: u64 = 30;
+/// Seconds it must stay there, unless chosen otherwise.
+pub const HOLD: u64 = 30;
 /// Seconds before the same warning is given again.
 const AGAIN: u64 = 10 * 60;
 
@@ -14,13 +14,13 @@ struct One {
 }
 
 impl One {
-    fn add(&mut self, percent: f32, now: u64) -> bool {
-        if percent < HIGH {
+    fn add(&mut self, percent: f32, high: f32, hold: u64, now: u64) -> bool {
+        if percent < high {
             self.since = None;
             return false;
         }
         let since = *self.since.get_or_insert(now);
-        let due = now.saturating_sub(since) >= HOLD
+        let due = now.saturating_sub(since) >= hold
             && self.told.is_none_or(|at| now.saturating_sub(at) >= AGAIN);
         if due {
             self.told = Some(now);
@@ -29,23 +29,41 @@ impl One {
     }
 }
 
-#[derive(Default)]
 pub struct Watcher {
     cpu: One,
     memory: One,
+    pub high_cpu: f32,
+    pub high_memory: f32,
+    pub hold: u64,
+}
+
+impl Default for Watcher {
+    fn default() -> Self {
+        Self {
+            cpu: One::default(),
+            memory: One::default(),
+            high_cpu: HIGH,
+            high_memory: HIGH,
+            hold: HOLD,
+        }
+    }
 }
 
 impl Watcher {
     /// Take one reading, in percent, and say what to warn about.
-    pub fn add(&mut self, cpu: f32, memory: f32, now: u64) -> Option<&'static str> {
-        let cpu = self.cpu.add(cpu, now);
-        let memory = self.memory.add(memory, now);
-        match (cpu, memory) {
-            (true, true) => Some("The processor and memory have been nearly full for 30 seconds."),
-            (true, false) => Some("The processor has been nearly full for 30 seconds."),
-            (false, true) => Some("Memory has been nearly full for 30 seconds."),
-            (false, false) => None,
-        }
+    pub fn add(&mut self, cpu: f32, memory: f32, now: u64) -> Option<String> {
+        let cpu = self.cpu.add(cpu, self.high_cpu, self.hold, now);
+        let memory = self.memory.add(memory, self.high_memory, self.hold, now);
+        let what = match (cpu, memory) {
+            (true, true) => "The processor and memory have",
+            (true, false) => "The processor has",
+            (false, true) => "Memory has",
+            (false, false) => return None,
+        };
+        Some(format!(
+            "{what} been nearly full for {} seconds.",
+            self.hold
+        ))
     }
 }
 
