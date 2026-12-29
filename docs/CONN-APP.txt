@@ -1,5 +1,5 @@
-Conn, first app build
-=====================
+Conn, app build
+===============
 
 WARNING: Conn can slow, freeze or crash the PC. Unsaved work can be lost.
 Save your work first. Conn does not overclock.
@@ -24,14 +24,28 @@ Try first
 Open a program you do not care about, such as a second browser. On Controls,
 set its CPU limit to 20%, watch it slow down, then press ALL OFF.
 
-What your test run proved: CPU limit, RAM caps, NVIDIA frame cap, low RAM
-priority, restore and the hang guard. The upload cap only reaches connections
-opened after you set it.
+What your test runs proved: CPU limit, RAM caps, NVIDIA frame cap, low RAM
+priority, pausing other apps, GPU priority with two windows side by side,
+restore and the hang guard. The upload cap only reaches connections opened
+after you set it.
+
+Not proven: GPU priority for a game in front. Try it inside the game.
+
+Other pages
+-----------
+- Performance: each processor thread, memory, graphics card, disk and adapter.
+- Services: start, stop, restart, and how each one starts. Windows core,
+  security and anti-cheat services are locked.
+- Startup: registry and Startup folder entries. "Off" keeps the entry.
+- Network: each app's connections. You can cut a connected IPv4 TCP one.
+- History: one day of readings, recorded only while Conn is open. Kept in
+  %LOCALAPPDATA%\Conn\history.tsv on this PC.
 
 Not tested on your PC: CPU priority, efficiency mode, cores, disk priority,
-pause and "Give all" as a whole.
+"Give all" as a whole, and every action on Services, Startup and Network.
 
 Sample mode (changes nothing): run conn.exe --demo
 
-Not in this build: Performance, Services, Startup, Network and History pages,
-saved settings per app, tray icon, installer and updates.
+Not in this build: deleting services, scheduled tasks and Store apps in
+Startup, temperatures and power, saved settings per app, tray icon, installer
+and updates.

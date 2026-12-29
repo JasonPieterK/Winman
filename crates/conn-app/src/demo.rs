@@ -96,3 +96,281 @@ pub fn sample(tick: u64) -> (Reading, Vec<App>) {
     };
     (reading, apps)
 }
+
+use std::net::SocketAddr;
+
+use conn_core::Connection;
+use conn_core::connections::State as Link;
+use conn_core::detail::{Adapter, Disk, Machine};
+use conn_core::history::{self, Record};
+use conn_core::services::{Action, Service, Start, State};
+use conn_core::startup::{Item, Place};
+
+pub fn machine(tick: u64) -> Machine {
+    let wave = |phase: f32| 1.0 + 0.3 * ((tick as f32 * 0.31 + phase).sin());
+    Machine {
+        cpu_name: "Sample 6 core processor".to_owned(),
+        threads: (0..12)
+            .map(|i| (38.0 * wave(i as f32)).min(100.0))
+            .collect(),
+        cores: 6,
+        mhz: 4200,
+        uptime: 9 * 3600 + tick,
+        ram_used: 15 * GB,
+        ram_total: 32 * GB,
+        ram_free: 17 * GB,
+        swap_used: 2 * GB,
+        swap_total: 8 * GB,
+        disks: vec![
+            Disk {
+                name: "Windows".to_owned(),
+                mount: "C:\\".to_owned(),
+                kind: "SSD",
+                total: 930 * GB,
+                free: 312 * GB,
+                read: (38.0 * MB as f32 * wave(1.0)) as u64,
+                write: (9.0 * MB as f32 * wave(3.0)) as u64,
+            },
+            Disk {
+                name: "Data".to_owned(),
+                mount: "D:\\".to_owned(),
+                kind: "Hard disk",
+                total: 1860 * GB,
+                free: 1204 * GB,
+                read: (2.0 * MB as f32 * wave(2.0)) as u64,
+                write: 0,
+            },
+        ],
+        adapters: vec![Adapter {
+            name: "Ethernet".to_owned(),
+            mac: "00:00:5e:00:53:01".to_owned(),
+            addresses: vec!["192.0.2.14".to_owned()],
+            down: (1_200_000.0 * wave(2.0)) as u64,
+            up: (210_000.0 * wave(4.0)) as u64,
+            received: 8 * GB,
+            sent: GB,
+        }],
+    }
+}
+
+/// Six hours of made-up records.
+pub fn history(now: u64) -> Vec<Record> {
+    let count = 6 * 60 * 60 / history::EVERY;
+    (0..count)
+        .map(|i| {
+            let (reading, apps) = sample(i / 3);
+            // A slow swell, so longer ranges have a shape.
+            let swell = 0.75 + 0.25 * (i as f32 * 0.006).sin();
+            let mut top: Vec<(String, f32)> = apps
+                .iter()
+                .map(|a| (a.name.clone(), a.cpu * swell))
+                .collect();
+            top.sort_by(|a, b| b.1.total_cmp(&a.1));
+            top.truncate(5);
+            Record {
+                time: now - (count - i) * history::EVERY,
+                cpu: reading.cpu * swell,
+                gpu: reading.gpu.unwrap_or(0.0) * swell,
+                ram: (reading.ram as f32 * swell) as u64,
+                vram: reading.vram.unwrap_or(0),
+                disk: (reading.disk as f32 * swell) as u64,
+                net: (reading.net as f32 * swell) as u64,
+                top,
+            }
+        })
+        .collect()
+}
+
+pub fn services() -> Vec<Service> {
+    let row = |name: &str, display: &str, state, start, pid| Service {
+        name: name.to_owned(),
+        display: display.to_owned(),
+        state,
+        start,
+        pid,
+        locked: conn_core::services::locked(name),
+    };
+    use Start::{Automatic, Disabled, Manual};
+    use State::{Running, Stopped};
+    vec![
+        row("Audiosrv", "Windows Audio", Running, Automatic, 2210),
+        row(
+            "BITS",
+            "Background Intelligent Transfer Service",
+            Stopped,
+            Manual,
+            0,
+        ),
+        row(
+            "BstHdAndroidSvc",
+            "BlueStacks Android Service",
+            Running,
+            Manual,
+            4120,
+        ),
+        row("EasyAntiCheat", "EasyAntiCheat", Stopped, Manual, 0),
+        row("Fax", "Fax", Stopped, Disabled, 0),
+        row(
+            "NvContainerLocalSystem",
+            "NVIDIA LocalSystem Container",
+            Running,
+            Automatic,
+            1888,
+        ),
+        row(
+            "RpcSs",
+            "Remote Procedure Call (RPC)",
+            Running,
+            Automatic,
+            980,
+        ),
+        row("Spooler", "Print Spooler", Running, Automatic, 3012),
+        row("SysMain", "SysMain", Running, Automatic, 3340),
+        row(
+            "WinDefend",
+            "Microsoft Defender Antivirus Service",
+            Running,
+            Automatic,
+            4412,
+        ),
+        row("WSearch", "Windows Search", Running, Automatic, 5120),
+        row(
+            "XblAuthManager",
+            "Xbox Live Auth Manager",
+            Stopped,
+            Manual,
+            0,
+        ),
+    ]
+}
+
+pub fn act(list: &mut [Service], name: &str, action: Action) {
+    for s in list.iter_mut().filter(|s| s.name == name && !s.locked) {
+        match action {
+            Action::Start | Action::Restart => {
+                s.state = State::Running;
+                s.pid = 6000;
+            }
+            Action::Stop => {
+                s.state = State::Stopped;
+                s.pid = 0;
+            }
+            Action::SetStart(kind) => s.start = kind,
+        }
+    }
+}
+
+pub fn startup() -> Vec<Item> {
+    let item = |name: &str, command: &str, place, enabled| Item {
+        name: name.to_owned(),
+        command: command.to_owned(),
+        place,
+        enabled,
+    };
+    vec![
+        item(
+            "Discord",
+            r"C:\Users\you\AppData\Local\Discord\Update.exe --processStart Discord.exe",
+            Place::UserRun,
+            true,
+        ),
+        item(
+            "EpicGamesLauncher",
+            r"C:\Program Files (x86)\Epic Games\Launcher\Portal\EpicGamesLauncher.exe -silent",
+            Place::UserRun,
+            false,
+        ),
+        item(
+            "Spotify",
+            r"C:\Users\you\AppData\Roaming\Spotify\Spotify.exe --autostart",
+            Place::UserRun,
+            true,
+        ),
+        item(
+            "Steam",
+            r"C:\Program Files (x86)\Steam\steam.exe -silent",
+            Place::UserRun,
+            true,
+        ),
+        item(
+            "SecurityHealth",
+            r"%windir%\system32\SecurityHealthSystray.exe",
+            Place::MachineRun,
+            true,
+        ),
+    ]
+}
+
+pub fn connections() -> Vec<Connection> {
+    let at = |s: &str| s.parse::<SocketAddr>().ok();
+    let (_, apps) = sample(0);
+    let pid = |key: &str| {
+        apps.iter()
+            .find(|a| a.key == key)
+            .and_then(|a| a.procs.first())
+            .map_or(4, |p| p.pid)
+    };
+    // Addresses from the ranges kept for documentation.
+    let rows = [
+        (
+            "chrome.exe",
+            "192.0.2.14:50211",
+            "198.51.100.7:443",
+            Link::Connected,
+        ),
+        (
+            "chrome.exe",
+            "192.0.2.14:50212",
+            "203.0.113.20:443",
+            Link::Connected,
+        ),
+        (
+            "discord.exe",
+            "192.0.2.14:50302",
+            "198.51.100.44:443",
+            Link::Connected,
+        ),
+        (
+            "fortniteclient-win64-shipping.exe",
+            "192.0.2.14:50555",
+            "203.0.113.9:9000",
+            Link::Connected,
+        ),
+        (
+            "steam.exe",
+            "192.0.2.14:50610",
+            "198.51.100.90:27017",
+            Link::Closing,
+        ),
+        (
+            "spotify.exe",
+            "192.0.2.14:50702",
+            "203.0.113.61:4070",
+            Link::Connected,
+        ),
+        ("system", "0.0.0.0:445", "", Link::Listening),
+        ("hd-player.exe", "127.0.0.1:5555", "", Link::Listening),
+    ];
+    let mut list: Vec<Connection> = rows
+        .iter()
+        .filter_map(|(key, local, remote, state)| {
+            Some(Connection {
+                tcp: true,
+                local: at(local)?,
+                remote: at(remote),
+                state: *state,
+                pid: pid(key),
+            })
+        })
+        .collect();
+    if let Some(local) = at("0.0.0.0:5353") {
+        list.push(Connection {
+            tcp: false,
+            local,
+            remote: None,
+            state: Link::None,
+            pid: pid("chrome.exe"),
+        });
+    }
+    list
+}

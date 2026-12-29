@@ -1,7 +1,8 @@
 //! The levers for one app. Nothing here is a preset: you set each value.
 
 use conn_core::limits::{
-    CPU_FLOOR, FPS_FLOOR, FPS_TOP, OTHERS_CPU_FLOOR, PRIORITIES, RAM_FLOOR, UPLOAD_FLOOR,
+    CPU_FLOOR, FPS_FLOOR, FPS_TOP, GPU_PRIORITIES, OTHERS_CPU_FLOOR, PRIORITIES, RAM_FLOOR,
+    UPLOAD_FLOOR,
 };
 use conn_core::{Kind, Limits};
 use gpui::{
@@ -14,7 +15,7 @@ use super::theme::{self, Theme};
 use super::widgets::{Look, button, card, gigabytes, icon, rate, spark, strong, text};
 use super::{Conn, Lever, OTHERS};
 
-const TRACK: f32 = 140.0;
+const TRACK: f32 = 132.0;
 const KNOB: f32 = 30.0;
 const UPLOAD_TOP: f64 = 100_000_000.0;
 
@@ -278,7 +279,7 @@ impl Conn {
 
     /// A row of choices with a highlight that glides between them.
     #[allow(clippy::too_many_arguments)]
-    fn segments(
+    pub(super) fn segments(
         &self,
         id: &'static str,
         labels: &[&'static str],
@@ -328,9 +329,9 @@ impl Conn {
             .relative()
             .flex()
             .flex_none()
-            .h(px(40.))
+            .h(px(36.))
             .p(px(3.))
-            .rounded(px(20.))
+            .rounded(px(18.))
             .bg(t.well)
             .when(!enabled, |el| el.opacity(0.4))
             .child(highlight)
@@ -419,8 +420,8 @@ impl Conn {
             .collect();
 
         card(&t)
-            .p(px(18.))
-            .gap(px(12.))
+            .p(px(14.))
+            .gap(px(8.))
             .child(
                 row().child(label("prio", "CPU priority")).child(self.segments(
                     "priority",
@@ -432,6 +433,24 @@ impl Conn {
                     set(|l, i| l.priority = i),
                     cx,
                 )),
+            )
+            .child(
+                row()
+                    .child(label("gpu", "GPU priority"))
+                    .child(self.segments(
+                        "gpu-priority",
+                        &GPU_PRIORITIES,
+                        l.gpu,
+                        72.,
+                        enabled,
+                        set(|l, i| l.gpu = i),
+                        cx,
+                    ))
+                    .child(
+                        text("Order on a busy card. A game in front is not proven yet.", 12.5, t.t3)
+                            .flex_1()
+                            .min_w_0(),
+                    ),
             )
             .child(
                 row()
@@ -489,7 +508,7 @@ impl Conn {
                     ),
             )
             .child(text(
-                "Priority, efficiency, cores and disk priority use standard Windows calls. Your test run did not cover them.",
+                "CPU priority, efficiency, cores and disk priority use standard Windows calls. Your tests did not cover them.",
                 11.5,
                 t.t3,
             ))
@@ -642,7 +661,7 @@ impl Conn {
         let cannot = [
             (
                 "gpu",
-                "GPU: no share of its power. Only frame caps and closing other apps.",
+                "GPU: no share of its power. Only order, frame caps and closing other apps.",
             ),
             ("plug", "Power supply: software cannot split it."),
             ("layers", "NPU and GPU memory: no control per app."),

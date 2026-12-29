@@ -53,6 +53,9 @@ pub struct Sampler {
     system: System,
     networks: Option<Networks>,
     last: Instant,
+    /// Seconds the last sample covered.
+    seconds: f64,
+    extra: crate::detail::Extra,
     #[cfg(windows)]
     gpu: Option<crate::win::gpu::GpuCounters>,
 }
@@ -69,6 +72,8 @@ impl Sampler {
             system: System::new().expect("this system can list its programs"),
             networks: Networks::new_with_refreshed_list().ok(),
             last: Instant::now(),
+            seconds: 1.0,
+            extra: crate::detail::Extra::new(),
             #[cfg(windows)]
             gpu: crate::win::gpu::GpuCounters::open(),
         }
@@ -89,9 +94,16 @@ impl Sampler {
         }
     }
 
+    /// The Performance page's readings. Call it right after [`Self::sample`].
+    pub fn machine(&mut self) -> crate::detail::Machine {
+        self.extra
+            .read(&mut self.system, self.networks.as_ref(), self.seconds)
+    }
+
     pub fn sample(&mut self) -> (Reading, Vec<App>) {
         let seconds = self.last.elapsed().as_secs_f64().max(0.001);
         self.last = Instant::now();
+        self.seconds = seconds;
 
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();

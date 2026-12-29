@@ -14,6 +14,13 @@ pub const BELOW_NORMAL: usize = 1;
 pub const HIGH: usize = 4;
 pub const REALTIME: usize = 5;
 
+/// GPU order choices, with the Windows class each one means.
+pub const GPU_PRIORITIES: [&str; 3] = ["Low", "Normal", "High"];
+pub const GPU_CLASSES: [i32; 3] = [0, 2, 4];
+pub const GPU_LOW: usize = 0;
+pub const GPU_NORMAL: usize = 1;
+pub const GPU_HIGH: usize = 2;
+
 /// A single app may go this low.
 pub const CPU_FLOOR: u32 = 1;
 /// Limits put on all other apps may not go below this for any of them.
@@ -31,6 +38,8 @@ pub struct Limits {
     /// Cores to run on, one bit each. 0 is all of them.
     pub cores: u64,
     pub priority: usize,
+    /// Index into [`GPU_PRIORITIES`].
+    pub gpu: usize,
     pub efficiency: bool,
     pub ram_low: bool,
     pub disk_low: bool,
@@ -50,6 +59,7 @@ impl Default for Limits {
             cpu: 100,
             cores: 0,
             priority: NORMAL,
+            gpu: GPU_NORMAL,
             efficiency: false,
             ram_low: false,
             disk_low: false,
@@ -94,6 +104,9 @@ impl Limits {
         if self.priority != NORMAL {
             parts.push(format!("{} priority", PRIORITIES[self.priority]));
         }
+        if self.gpu != GPU_NORMAL {
+            parts.push(format!("{} GPU priority", GPU_PRIORITIES[self.gpu]));
+        }
         if self.efficiency {
             parts.push("Efficiency".to_owned());
         }
@@ -129,6 +142,7 @@ impl Limits {
             self.cores = 0;
         }
         self.priority = self.priority.min(REALTIME);
+        self.gpu = self.gpu.min(GPU_HIGH);
         if others {
             // Realtime for everything would starve Windows.
             self.priority = self.priority.min(HIGH);
@@ -146,6 +160,7 @@ impl Limits {
         Self {
             cpu: 15,
             priority: BELOW_NORMAL,
+            gpu: GPU_LOW,
             efficiency: true,
             ram_low: true,
             disk_low: true,
@@ -157,6 +172,7 @@ impl Limits {
     pub fn chosen_for_give_all() -> Self {
         Self {
             priority: HIGH,
+            gpu: GPU_HIGH,
             ..Self::default()
         }
     }

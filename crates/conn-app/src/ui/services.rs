@@ -1,0 +1,177 @@
+//! Windows services: what runs, and start, stop and restart.
+
+use conn_core::services::{Action, Service, Start, State};
+use gpui::{
+    AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
+};
+
+use super::table::{Column, cell, empty, frame, row};
+use super::theme::Theme;
+use super::widgets::{Look, button, icon, strong, text};
+use super::{Conn, Dialog};
+
+const COLUMNS: [Column; 5] = [
+    ("Service", 0.),
+    ("Short name", 230.),
+    ("Status", 120.),
+    ("Starts", 120.),
+    ("PID", 80.),
+];
+
+impl Conn {
+    /// Stopping and disabling wait for a yes. The rest goes at once.
+    fn ask_service(&mut self, name: &str, action: Action) {
+        let dangerous = matches!(
+            action,
+            Action::Stop | Action::Restart | Action::SetStart(Start::Disabled)
+        );
+        if dangerous {
+            self.dialog = Some(Dialog::Service {
+                name: name.to_owned(),
+                action,
+            });
+        } else {
+            self.do_service(name, action);
+        }
+    }
+
+    fn service_row(&self, i: usize, s: &Service, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let on = self.service == s.name;
+        let name = s.name.clone();
+        let (state, ink) = match s.state {
+            State::Running => ("Running", t.ok),
+            State::Stopped => ("Stopped", t.t3),
+            State::Paused => ("Paused", t.acct),
+            State::Changing => ("Changing", t.acct),
+        };
+        row(&t)
+            .id(("service", i))
+            .cursor_pointer()
+            .when(on, |el| el.bg(t.well))
+            .hover(|x| x.bg(Theme::alpha(t.t1, 0.07)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.service.clone_from(&name);
+                cx.notify();
+            }))
+            .child(
+                cell(COLUMNS[0])
+                    .child(icon(if s.locked { "lock" } else { "perf" }, 14., t.t3))
+                    .child(strong(s.display.clone(), 13.5, t.t1).truncate()),
+            )
+            .child(cell(COLUMNS[1]).child(text(s.name.clone(), 12.5, t.t2).truncate()))
+            .child(cell(COLUMNS[2]).child(text(state, 13., ink)))
+            .child(cell(COLUMNS[3]).child(text(s.start.name(), 13., t.t2)))
+            .child(cell(COLUMNS[4]).child(text(
+                if s.pid == 0 {
+                    String::new()
+                } else {
+                    s.pid.to_string()
+                },
+                13.,
+                t.t2,
+            )))
+            .into_any_element()
+    }
+
+    fn service_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let mut bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .h(px(42.))
+            .child(self.search_box("Type to search services"))
+            .child(div().flex_1());
+        let Some(s) = self.services.iter().find(|s| s.name == self.service) else {
+            return bar
+                .child(text("Pick a service to start or stop it.", 13., t.t3))
+                .into_any_element();
+        };
+        if s.locked {
+            return bar
+                .child(icon("lock", 15., t.acct))
+                .child(text(
+                    "Windows, security or anti-cheat needs this one. Conn never changes it.",
+                    13.,
+                    t.t2,
+                ))
+                .into_any_element();
+        }
+        let act = |id: &'static str, glyph: &str, label: &'static str, action: Action| {
+            let name = s.name.clone();
+            button(&t, id, glyph, label, Look::Quiet).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.ask_service(&name, action);
+                    cx.notify();
+                },
+            ))
+        };
+        if s.state == State::Stopped {
+            bar = bar.child(act("start", "play", "Start", Action::Start));
+        } else {
+            bar = bar.child(act("stop", "x", "Stop", Action::Stop)).child(act(
+                "restart",
+                "undo",
+                "Restart",
+                Action::Restart,
+            ));
+        }
+        let kinds = [Start::Automatic, Start::Manual, Start::Disabled];
+        let current = kinds.iter().position(|k| *k == s.start).unwrap_or(1);
+        let name = s.name.clone();
+        bar.child(self.segments(
+            "start-type",
+            &["Automatic", "Manual", "Disabled"],
+            current,
+            92.,
+            true,
+            move |this, i| this.ask_service(&name, Action::SetStart(kinds[i])),
+            cx,
+        ))
+        .into_any_element()
+    }
+
+    pub(super) fn services_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let needle = self.filter.to_lowercase();
+        let rows: Vec<Service> = self
+            .services
+            .iter()
+            .filter(|s| {
+                needle.is_empty()
+                    || s.display.to_lowercase().contains(&needle)
+                    || s.name.to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect();
+        let list = if rows.is_empty() {
+            let words = self
+                .services_error
+                .clone()
+                .unwrap_or_else(|| "Nothing to show yet.".to_owned());
+            empty(&t, words)
+        } else {
+            uniform_list(
+                "service-list",
+                rows.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .filter_map(|i| rows.get(i).map(|s| this.service_row(i, s, cx)))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .size_full()
+            .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap(px(12.))
+            .child(self.service_bar(cx))
+            .child(frame(&t, &COLUMNS, list))
+            .into_any_element()
+    }
+}

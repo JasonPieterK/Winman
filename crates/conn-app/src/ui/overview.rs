@@ -391,7 +391,7 @@ impl Conn {
             .px(px(20.))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
-                this.page = Page::Safety;
+                this.open(Page::Safety);
                 cx.notify();
             }))
             .child(icon("shield", 24., t.ok))
@@ -441,7 +441,7 @@ impl Conn {
                     .when(i > 0, |el| el.border_t_1().border_color(t.line))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected.clone_from(&key);
-                        this.page = Page::Controls;
+                        this.open(Page::Controls);
                         cx.notify();
                     }))
                     .child(

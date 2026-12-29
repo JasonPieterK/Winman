@@ -19,6 +19,8 @@ pub struct Original {
     pub io: Option<u32>,
     pub ram_loaded: bool,
     pub paused: bool,
+    /// The Windows GPU priority class.
+    pub gpu: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,7 +46,7 @@ impl Journal {
         }
         for p in &self.programs {
             out += &format!(
-                "proc\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "proc\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 p.pid,
                 p.started,
                 opt(p.class),
@@ -54,6 +56,7 @@ impl Journal {
                 opt(p.io),
                 u8::from(p.ram_loaded),
                 u8::from(p.paused),
+                opt(p.gpu),
             );
         }
         out
@@ -76,6 +79,7 @@ impl Journal {
                     io,
                     loaded,
                     paused,
+                    later @ ..,
                 ] => {
                     let (Ok(pid), Ok(started)) = (pid.parse(), started.parse()) else {
                         continue;
@@ -90,6 +94,8 @@ impl Journal {
                         io: io.parse().ok(),
                         ram_loaded: *loaded == "1",
                         paused: *paused == "1",
+                        // Files from the first build have no GPU column.
+                        gpu: later.first().and_then(|g| g.parse().ok()),
                     });
                 }
                 _ => {}
@@ -145,9 +151,17 @@ mod tests {
                 io: Some(2),
                 ram_loaded: false,
                 paused: true,
+                gpu: Some(2),
             }],
         };
         assert_eq!(Journal::parse(&journal.to_text()), journal);
+    }
+
+    #[test]
+    fn a_first_build_line_still_reads() {
+        let old = Journal::parse("proc\t7\t9\t2\t-\t-\t0\t-\t0\t0\n");
+        assert_eq!(old.programs.len(), 1);
+        assert_eq!(old.programs[0].gpu, None);
     }
 
     #[test]

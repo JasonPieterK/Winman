@@ -6,6 +6,10 @@
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 
+use windows::Wdk::Graphics::Direct3D::{
+    D3DKMT_SCHEDULINGPRIORITYCLASS, D3DKMTGetProcessSchedulingPriorityClass,
+    D3DKMTSetProcessSchedulingPriorityClass,
+};
 use windows::Win32::Foundation::{FILETIME, HANDLE, NTSTATUS};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::{
@@ -191,4 +195,20 @@ pub fn io_priority(process: BorrowedHandle<'_>) -> Option<u32> {
         )
     };
     status.is_ok().then_some(level)
+}
+
+/// Order on a busy graphics card: 0 is last, 2 is normal, 4 is first.
+pub fn gpu_class(process: BorrowedHandle<'_>) -> Option<i32> {
+    let mut class = D3DKMT_SCHEDULINGPRIORITYCLASS::default();
+    // SAFETY: the handle is alive and `class` is a valid output.
+    let status = unsafe { D3DKMTGetProcessSchedulingPriorityClass(raw(process), &mut class) };
+    status.is_ok().then_some(class.0)
+}
+
+pub fn set_gpu_class(process: BorrowedHandle<'_>, class: i32) -> Result<()> {
+    // SAFETY: the handle is alive.
+    unsafe {
+        D3DKMTSetProcessSchedulingPriorityClass(raw(process), D3DKMT_SCHEDULINGPRIORITYCLASS(class))
+    }
+    .ok()
 }

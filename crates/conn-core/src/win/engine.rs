@@ -12,7 +12,7 @@ use conn_power::restore::{Entry, RestoreList};
 use conn_power::{apps, nvapi, process};
 
 use crate::journal::{Journal, Original};
-use crate::limits::{Limits, NORMAL};
+use crate::limits::{GPU_CLASSES, GPU_NORMAL, Limits, NORMAL};
 use crate::sample::App;
 
 /// The key for the limits that reach every other app.
@@ -291,6 +291,10 @@ fn record(process: std::os::windows::io::BorrowedHandle<'_>, want: &Limits, o: &
     if want.disk_low && o.io.is_none() {
         o.io = apps::io_priority(process);
     }
+    if want.gpu != GPU_NORMAL && o.gpu.is_none() {
+        // A program that never drew has no class yet; normal is what it gets.
+        o.gpu = Some(apps::gpu_class(process).unwrap_or(GPU_CLASSES[GPU_NORMAL]));
+    }
     o.ram_low |= want.ram_low;
     o.ram_loaded |= want.ram_loaded.is_some();
     o.paused |= want.paused;
@@ -326,6 +330,14 @@ fn apply(
         if let Some(mask) = mask {
             check("cores", apps::set_affinity(process, mask as usize));
         }
+    }
+    if old.gpu != new.gpu {
+        let class = if new.gpu == GPU_NORMAL {
+            original.gpu.unwrap_or(GPU_CLASSES[GPU_NORMAL])
+        } else {
+            GPU_CLASSES[new.gpu]
+        };
+        check("GPU priority", apps::set_gpu_class(process, class));
     }
     if old.efficiency != new.efficiency {
         let on = new.efficiency || original.efficiency.unwrap_or(false);
@@ -397,6 +409,9 @@ fn put_back(
     }
     if let Some(level) = o.class {
         check("priority", apps::set_class(process, level));
+    }
+    if let Some(class) = o.gpu {
+        check("GPU priority", apps::set_gpu_class(process, class));
     }
     if let Some(mask) = o.affinity {
         check("cores", apps::set_affinity(process, mask as usize));

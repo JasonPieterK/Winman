@@ -7,8 +7,9 @@ lost.** Conn does not overclock.
 
 ## Status
 
-Stage 2, first build: Overview, Controls, Processes and Safety screens, with the
-controls that passed the proof test. Run it as described in
+Stage 2: Overview, Controls, Processes, Safety, Performance, Services, Startup,
+Network and History screens. GPU priority is in; it is proven with two windows
+side by side, not with a game in front. Run it as described in
 [docs/CONN-APP.txt](docs/CONN-APP.txt).
 
 | Folder | What |

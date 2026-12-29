@@ -1,0 +1,132 @@
+//! The extra readings the Performance page shows.
+
+use sysinfo::{Disks, Networks, System};
+
+#[derive(Debug, Clone, Default)]
+pub struct Disk {
+    pub name: String,
+    pub mount: String,
+    /// "SSD", "Hard disk" or "Disk".
+    pub kind: &'static str,
+    pub total: u64,
+    pub free: u64,
+    /// Bytes per second.
+    pub read: u64,
+    pub write: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Adapter {
+    pub name: String,
+    pub mac: String,
+    pub addresses: Vec<String>,
+    /// Bytes per second.
+    pub down: u64,
+    pub up: u64,
+    /// Since Windows started.
+    pub received: u64,
+    pub sent: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Machine {
+    pub cpu_name: String,
+    /// Percent, one per thread.
+    pub threads: Vec<f32>,
+    pub cores: usize,
+    pub mhz: u64,
+    pub uptime: u64,
+    pub ram_used: u64,
+    pub ram_total: u64,
+    pub ram_free: u64,
+    pub swap_used: u64,
+    pub swap_total: u64,
+    pub disks: Vec<Disk>,
+    pub adapters: Vec<Adapter>,
+}
+
+pub struct Extra {
+    disks: Option<Disks>,
+}
+
+impl Default for Extra {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Extra {
+    pub fn new() -> Self {
+        Self {
+            disks: Disks::new_with_refreshed_list().ok(),
+        }
+    }
+
+    /// `seconds` is the time since the last call.
+    pub fn read(
+        &mut self,
+        system: &mut System,
+        networks: Option<&Networks>,
+        seconds: f64,
+    ) -> Machine {
+        system.refresh_cpu_all();
+        let per_second = |bytes: u64| (bytes as f64 / seconds.max(0.001)) as u64;
+        let mut machine = Machine {
+            cpu_name: system
+                .cpus()
+                .first()
+                .map_or_else(String::new, |c| c.brand().trim().to_owned()),
+            threads: system.cpus().iter().map(|c| c.usage()).collect(),
+            cores: System::physical_core_count().unwrap_or(0),
+            mhz: system.cpus().first().map_or(0, |c| c.frequency()),
+            uptime: System::uptime().unwrap_or(0),
+            ram_used: system.used_memory(),
+            ram_total: system.total_memory(),
+            ram_free: system.available_memory(),
+            swap_used: system.used_swap(),
+            swap_total: system.total_swap(),
+            ..Machine::default()
+        };
+        if let Some(disks) = &mut self.disks {
+            disks.refresh(true);
+            machine.disks = disks
+                .iter()
+                .map(|d| {
+                    let usage = d.usage();
+                    Disk {
+                        name: d.name().to_string_lossy().into_owned(),
+                        mount: d.mount_point().to_string_lossy().into_owned(),
+                        kind: match d.kind() {
+                            sysinfo::DiskKind::SSD => "SSD",
+                            sysinfo::DiskKind::HDD => "Hard disk",
+                            _ => "Disk",
+                        },
+                        total: d.total_space(),
+                        free: d.available_space(),
+                        read: per_second(usage.read_bytes),
+                        write: per_second(usage.written_bytes),
+                    }
+                })
+                .collect();
+        }
+        if let Some(networks) = networks {
+            machine.adapters = networks
+                .iter()
+                .map(|(name, n)| Adapter {
+                    name: name.to_string_lossy().into_owned(),
+                    mac: n.mac_address().to_string(),
+                    addresses: n.ip_networks().iter().map(|a| a.addr.to_string()).collect(),
+                    down: per_second(n.received()),
+                    up: per_second(n.transmitted()),
+                    received: n.total_received(),
+                    sent: n.total_transmitted(),
+                })
+                .filter(|a| a.received + a.sent > 0)
+                .collect();
+            machine
+                .adapters
+                .sort_by_key(|a| std::cmp::Reverse(a.received + a.sent));
+        }
+        machine
+    }
+}

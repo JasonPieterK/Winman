@@ -5,7 +5,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use conn_core::{App, Limits, Reading};
+use conn_core::history::{self, Record};
+use conn_core::services::{Action, Service};
+use conn_core::startup::{Item, Place};
+use conn_core::{App, Connection, Limits, Machine, Reading};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::RenderImage;
 
@@ -17,11 +20,40 @@ pub enum Command {
     AllOff,
     Heartbeat,
     End(Vec<u32>),
+    /// Which extra readings the visible page needs.
+    Watch(Watch),
+    Service {
+        name: String,
+        action: Action,
+    },
+    Startup {
+        place: Place,
+        name: String,
+        on: bool,
+    },
+    Close(Connection),
     /// The hang guard already put things back.
     Released(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Watch {
+    #[default]
+    Nothing,
+    Machine,
+    Services,
+    Startup,
+    Network,
+}
+
 pub enum Event {
+    Machine(Machine),
+    Services(Result<Vec<Service>, String>),
+    Startup(Vec<Item>),
+    Connections(Vec<Connection>),
+    /// The records kept from before, once at start.
+    History(Vec<Record>),
+    Record(Record),
     Sample {
         reading: Reading,
         apps: Vec<App>,
@@ -61,30 +93,91 @@ fn next(inbox: &Receiver<Command>, due: Instant) -> Result<Option<Command>, ()> 
 }
 
 fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
-    let _ = events.unbounded_send(Event::Gpu(Some("GeForce GTX 1080 Ti".to_owned())));
+    let send = |e| events.unbounded_send(e).is_ok();
+    send(Event::Gpu(Some("GeForce GTX 1080 Ti".to_owned())));
     // A full minute of past readings, so the graphs start filled.
     for tick in 0..60 {
         let (reading, apps) = crate::demo::sample(tick);
-        let _ = events.unbounded_send(Event::Sample { reading, apps });
+        send(Event::Sample { reading, apps });
+        send(Event::Machine(crate::demo::machine(tick)));
     }
+    send(Event::History(crate::demo::history(now())));
+    let mut services = crate::demo::services();
+    let mut startup = crate::demo::startup();
+    let mut connections = crate::demo::connections();
+    let mut watch = Watch::Nothing;
     let mut tick = 60;
     let mut due = Instant::now() + Duration::from_secs(1);
     loop {
         match next(inbox, due) {
             Err(()) => return,
+            Ok(Some(Command::Watch(w))) => {
+                watch = w;
+                match watch {
+                    Watch::Services => send(Event::Services(Ok(services.clone()))),
+                    Watch::Startup => send(Event::Startup(startup.clone())),
+                    Watch::Network => send(Event::Connections(connections.clone())),
+                    Watch::Machine | Watch::Nothing => true,
+                };
+            }
+            // Sample mode changes its own lists and nothing on the PC.
+            Ok(Some(Command::Service { name, action })) => {
+                crate::demo::act(&mut services, &name, action);
+                send(Event::Services(Ok(services.clone())));
+            }
+            Ok(Some(Command::Startup { place, name, on })) => {
+                for item in &mut startup {
+                    if item.place == place && item.name == name {
+                        item.enabled = on;
+                    }
+                }
+                send(Event::Startup(startup.clone()));
+            }
+            Ok(Some(Command::Close(gone))) => {
+                connections.retain(|c| *c != gone);
+                send(Event::Connections(connections.clone()));
+            }
             Ok(Some(_)) => {}
             Ok(None) => {
                 due += Duration::from_secs(1);
                 let (reading, apps) = crate::demo::sample(tick);
+                if tick % history::EVERY == 0 {
+                    send(Event::Record(record(now(), &reading, &apps)));
+                }
+                if watch == Watch::Machine {
+                    send(Event::Machine(crate::demo::machine(tick)));
+                }
                 tick += 1;
-                if events
-                    .unbounded_send(Event::Sample { reading, apps })
-                    .is_err()
-                {
+                if !send(Event::Sample { reading, apps }) {
                     return;
                 }
             }
         }
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn record(time: u64, reading: &Reading, apps: &[App]) -> Record {
+    let mut busiest: Vec<&App> = apps.iter().filter(|a| a.cpu >= 0.1).collect();
+    busiest.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+    Record {
+        time,
+        cpu: reading.cpu,
+        gpu: reading.gpu.unwrap_or(0.0),
+        ram: reading.ram,
+        vram: reading.vram.unwrap_or(0),
+        disk: reading.disk,
+        net: reading.net,
+        top: busiest
+            .iter()
+            .take(5)
+            .map(|a| (a.name.clone(), a.cpu))
+            .collect(),
     }
 }
 
@@ -94,7 +187,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
 
     use conn_core::Sampler;
     use conn_core::journal::Journal;
-    use conn_core::win::{engine, icon};
+    use conn_core::win::{self, engine, icon};
 
     let send = |e| events.unbounded_send(e).is_ok();
     let journal = Journal::default_location();
@@ -117,6 +210,17 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             "The hang guard did not start. Controls still work.".to_owned(),
         ));
     }
+
+    // Keep one day of records, and drop older lines from the file.
+    let history_file = history::default_location();
+    let kept = history::load(&history_file, now());
+    if history::rewrite(&history_file, &kept).is_err() && !kept.is_empty() {
+        send(Event::Notice("History could not be saved.".to_owned()));
+    }
+    send(Event::History(kept));
+    let mut recorded = 0;
+    let mut watch = Watch::Nothing;
+    let mut ticks = 0u64;
 
     let mut sampler = Sampler::new();
     send(Event::Gpu(sampler.gpu_name()));
@@ -154,6 +258,47 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     .collect();
                 send(Event::Refused(failed));
             }
+            Ok(Some(Command::Watch(w))) => {
+                watch = w;
+                match watch {
+                    Watch::Machine => {
+                        send(Event::Machine(sampler.machine()));
+                    }
+                    Watch::Services => {
+                        send(Event::Services(win::services::list()));
+                    }
+                    Watch::Startup => {
+                        send(Event::Startup(win::startup::list()));
+                    }
+                    Watch::Network => {
+                        send(Event::Connections(win::net::list()));
+                    }
+                    Watch::Nothing => {}
+                }
+            }
+            // A service can take seconds to stop, and the guard must keep
+            // hearing from this thread, so it gets its own.
+            Ok(Some(Command::Service { name, action })) => {
+                let events = events.clone();
+                std::thread::spawn(move || {
+                    if let Err(e) = win::services::act(&name, action) {
+                        let _ = events.unbounded_send(Event::Refused(vec![format!("{name}: {e}")]));
+                    }
+                    let _ = events.unbounded_send(Event::Services(win::services::list()));
+                });
+            }
+            Ok(Some(Command::Startup { place, name, on })) => {
+                if let Err(e) = win::startup::set_enabled(place, &name, on) {
+                    send(Event::Refused(vec![format!("{name}: {e}")]));
+                }
+                send(Event::Startup(win::startup::list()));
+            }
+            Ok(Some(Command::Close(connection))) => {
+                if let Err(e) = win::net::close(&connection) {
+                    send(Event::Refused(vec![e]));
+                }
+                send(Event::Connections(win::net::list()));
+            }
             Ok(Some(Command::Released(why))) => {
                 wanted.clear();
                 chosen.clear();
@@ -164,6 +309,27 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 due = Instant::now() + Duration::from_secs(1);
                 let (reading, fresh) = sampler.sample();
                 apps = fresh;
+                ticks += 1;
+                let time = now();
+                if time >= recorded + history::EVERY {
+                    recorded = time;
+                    let line = record(time, &reading, &apps);
+                    // A full disk only means a gap in the history.
+                    let _ = history::append(&history_file, &line);
+                    send(Event::Record(line));
+                }
+                match watch {
+                    Watch::Machine => {
+                        send(Event::Machine(sampler.machine()));
+                    }
+                    Watch::Network => {
+                        send(Event::Connections(win::net::list()));
+                    }
+                    Watch::Services if ticks.is_multiple_of(5) => {
+                        send(Event::Services(win::services::list()));
+                    }
+                    _ => {}
+                }
                 // New processes of a limited app get the limits too.
                 if !wanted.is_empty() {
                     send(Event::Refused(engine.sync(&apps, &wanted, &chosen)));

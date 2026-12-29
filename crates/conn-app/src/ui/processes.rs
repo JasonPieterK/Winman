@@ -181,7 +181,7 @@ impl Conn {
                         el.cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.selected.clone_from(&pick);
-                                this.page = Page::Controls;
+                                this.open(Page::Controls);
                                 cx.notify();
                             }))
                     })

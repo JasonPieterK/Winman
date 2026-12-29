@@ -48,6 +48,7 @@ fn limits_go_on_and_come_off() {
         priority: 0,
         efficiency: true,
         ram_low: true,
+        gpu: 0,
         disk_low: true,
         ram_total: Some(512 * 1024 * 1024),
         upload: Some(1_000_000),
@@ -63,6 +64,11 @@ fn limits_go_on_and_come_off() {
         assert_eq!(apps::affinity(handle.as_handle()).map(|a| a.0), Some(1));
         assert!(apps::efficiency(handle.as_handle()));
         assert_eq!(apps::io_priority(handle.as_handle()), Some(apps::IO_LOW));
+        // Windows refuses this for a program that never touched the GPU on
+        // some machines, so only a change it accepted is checked.
+        if !failed.iter().any(|f| f.contains("GPU priority")) {
+            assert_eq!(apps::gpu_class(handle.as_handle()), Some(0));
+        }
         assert!(!Journal::load(&path).unwrap().is_empty());
 
         engine.release_all();
