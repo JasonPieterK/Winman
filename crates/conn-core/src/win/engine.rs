@@ -336,8 +336,10 @@ impl Engine {
         Ok(())
     }
 
-    /// Give one process a Windows priority class.
-    pub fn set_process_priority(&mut self, pid: u32, class: usize) -> Result<(), String> {
+    /// Give one process a Windows priority class: 0 is Low and 4 is High.
+    /// Realtime is not offered here.
+    pub fn set_process_priority(&mut self, pid: u32, level: usize) -> Result<(), String> {
+        let level = level.min(4);
         self.change(
             pid,
             |h, o| {
@@ -345,7 +347,7 @@ impl Engine {
                     o.class = apps::class(h.as_handle());
                 }
             },
-            |h| apps::set_class(h.as_handle(), class),
+            |h| apps::set_class(h.as_handle(), level),
         )
     }
 

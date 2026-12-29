@@ -85,10 +85,10 @@ pub enum Tool {
         pid: u32,
         on: bool,
     },
-    /// A Windows priority class.
+    /// 0 is Low and 4 is High.
     Priority {
         pid: u32,
-        class: usize,
+        level: usize,
     },
 }
 
@@ -507,9 +507,9 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 send(Event::Suspended(engine.suspended()));
             }
-            Ok(Some(Command::Tool(Tool::Priority { pid, class }))) => {
+            Ok(Some(Command::Tool(Tool::Priority { pid, level }))) => {
                 if ordinary(&apps, pid)
-                    && let Err(e) = engine.set_process_priority(pid, class)
+                    && let Err(e) = engine.set_process_priority(pid, level)
                 {
                     send(Event::Refused(vec![e]));
                 }

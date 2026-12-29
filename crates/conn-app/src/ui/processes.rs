@@ -1132,12 +1132,13 @@ impl Conn {
 
         // One process's Windows priority. ALL OFF puts it back.
         let priority = changeable.then(|| {
+            // What Windows calls each, the button's word and the level.
             const CLASSES: [(&str, &str, usize); 5] = [
-                ("Low", "Low", 0x40),
-                ("Below normal", "Below", 0x4000),
-                ("Normal", "Normal", 0x20),
-                ("Above normal", "Above", 0x8000),
-                ("High", "High", 0x80),
+                ("Low", "Low", 0),
+                ("Below normal", "Below", 1),
+                ("Normal", "Normal", 2),
+                ("Above normal", "Above", 3),
+                ("High", "High", 4),
             ];
             let now = info.get(&lead).map_or("", |i| i.priority);
             div()
@@ -1149,7 +1150,7 @@ impl Conn {
                     CLASSES
                         .iter()
                         .enumerate()
-                        .map(|(i, &(name, short, class))| {
+                        .map(|(i, &(name, short, level))| {
                             let on = now == name;
                             div()
                                 .id(("priority", i))
@@ -1161,7 +1162,7 @@ impl Conn {
                                 .cursor_pointer()
                                 .child(text(short, 11.5, if on { t.t1 } else { t.t3 }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.send(Command::Tool(Tool::Priority { pid: lead, class }));
+                                    this.send(Command::Tool(Tool::Priority { pid: lead, level }));
                                     cx.notify();
                                 }))
                         }),

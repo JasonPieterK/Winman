@@ -90,6 +90,8 @@ small monitor, the shortcut and the tray icon.
 
 Sample mode (changes nothing): run conn.exe --demo
 
+conn-arm64.exe is the same program for ARM PCs. It has not been run.
+
 Not in this build: the privileged service, network use of each program, a
 taskbar monitor, languages other than English, health of SATA and USB disks,
 a GPU power limit, choosing between two graphics cards, AI access, a winget

@@ -201,7 +201,10 @@ fn a_child_process_can_be_read_dumped_suspended_and_put_back() {
 
     let journal = std::env::temp_dir().join(format!("conn-journal-{pid}.txt"));
     let mut engine = engine::Engine::new(journal.clone());
-    engine.set_process_priority(pid, 0x40).unwrap();
+    // A level out of range must not reach Realtime.
+    engine.set_process_priority(pid, 99).unwrap();
+    assert_eq!(sampler.details(&apps)[&pid].priority, "High");
+    engine.set_process_priority(pid, 0).unwrap();
     engine.set_suspended(pid, true).unwrap();
     assert_eq!(engine.suspended(), [pid]);
     let written = Journal::load(&journal).unwrap();
