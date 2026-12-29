@@ -110,6 +110,10 @@ pub enum Tool {
     SignOut(u32),
     RestartExplorer,
     Modules(u32),
+    /// Wait a moment, then choose the program under the pointer.
+    PickWindow,
+    /// Open the debugger on a process.
+    Debug(u32),
     /// Open files, registry keys and everything else it holds.
     Handles(u32),
     Dump {
@@ -181,6 +185,8 @@ pub enum Event {
     Cleared(String),
     Notice(String),
     Gpu(Option<String>),
+    /// The program the user pointed at.
+    Pointed(u32),
     /// The neural processor's name, on PCs that have one.
     Npu(Option<String>),
     /// The power plans and the one that is on.
@@ -589,6 +595,14 @@ fn run_tool(tool: Tool, shells: Vec<u32>) -> Event {
             },
             Err(e) => Event::Refused(vec![e]),
         },
+        Tool::PickWindow => {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            match tools::under_pointer() {
+                Some(pid) => Event::Pointed(pid),
+                None => Event::Refused(vec!["Nothing was under the pointer.".to_owned()]),
+            }
+        }
+        Tool::Debug(pid) => done(tools::debug(pid), "Opened the debugger."),
         Tool::Dump { pid, name } => {
             let folder = conn_core::journal::data_dir().join("dumps");
             match tools::dump(pid, &name, &folder) {
@@ -856,9 +870,10 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             // These can take seconds, so they have their own threads.
             Ok(Some(Command::Tool(tool))) => {
                 let allowed = match &tool {
-                    Tool::Modules(pid) | Tool::Handles(pid) | Tool::Dump { pid, .. } => {
-                        ordinary(&apps, *pid)
-                    }
+                    Tool::Modules(pid)
+                    | Tool::Handles(pid)
+                    | Tool::Debug(pid)
+                    | Tool::Dump { pid, .. } => ordinary(&apps, *pid),
                     _ => true,
                 };
                 if allowed {

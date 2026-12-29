@@ -133,6 +133,7 @@ pub fn matches(query: &str, fields: &Fields) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowAction {
     Front,
+    Restore,
     Minimize,
     Maximize,
     Close,

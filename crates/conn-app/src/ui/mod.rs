@@ -200,6 +200,13 @@ pub struct Point {
     pub total: [f64; 6],
 }
 
+/// Which setting a typed line goes to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Words {
+    HideRules,
+    FileManager,
+}
+
 enum Dialog {
     Change {
         key: String,
@@ -226,6 +233,8 @@ enum Dialog {
     Cut(Connection),
     GetDriver,
     GuardOff,
+    /// A list or a path the user types.
+    Words(Words),
     /// Waiting for the new key combination.
     Hotkey,
     End {
@@ -654,6 +663,22 @@ impl Conn {
 
     fn take(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::Pointed(pid) => {
+                let found = self
+                    .apps
+                    .iter()
+                    .find(|a| a.procs.iter().any(|p| p.pid == pid))
+                    .map(|a| a.key.clone());
+                if let Some(key) = found {
+                    self.notice = Some(format!("That window belongs to {}.", self.name_of(&key)));
+                    self.expanded.insert(key.clone());
+                    self.marked.clear();
+                    self.picked = Some(processes::Picked {
+                        key,
+                        pid: Some(pid),
+                    });
+                }
+            }
             Event::Details(info) => {
                 self.info = info;
                 self.watch_leaks();
@@ -1238,6 +1263,14 @@ impl Conn {
                 self.picked = None;
                 self.send(Command::Tool(Tool::SignOut(session)));
             }
+            Some(Dialog::Words(which)) => {
+                let typed = self.input.trim().trim_matches('"').to_owned();
+                match which {
+                    Words::HideRules => self.settings.hide_rules = typed,
+                    Words::FileManager => self.settings.file_manager = typed,
+                }
+                self.store_settings();
+            }
             Some(Dialog::Note { key, .. }) => {
                 let note = self.input.clone();
                 self.set_note(&key, &note);
@@ -1446,7 +1479,13 @@ impl Conn {
         }
         if matches!(
             self.dialog,
-            Some(Dialog::Run { .. } | Dialog::RunOther | Dialog::FindLock | Dialog::Note { .. })
+            Some(
+                Dialog::Run { .. }
+                    | Dialog::RunOther
+                    | Dialog::FindLock
+                    | Dialog::Note { .. }
+                    | Dialog::Words(_)
+            )
         ) {
             self.type_input(event, cx);
             return;
@@ -1873,7 +1912,7 @@ impl Conn {
         }
         match dialog {
             Dialog::Run { who, all } => return Some(self.input_sheet(Some((*who, *all)), cx)),
-            Dialog::RunOther | Dialog::FindLock | Dialog::Note { .. } => {
+            Dialog::RunOther | Dialog::FindLock | Dialog::Note { .. } | Dialog::Words(_) => {
                 return Some(self.input_sheet(None, cx));
             }
             Dialog::Found { title, lines } => return Some(self.found_sheet(title, lines, cx)),
@@ -2053,6 +2092,7 @@ impl Conn {
             | Dialog::RunOther
             | Dialog::FindLock
             | Dialog::Note { .. }
+            | Dialog::Words(_)
             | Dialog::Found { .. }
             | Dialog::Hotkey => {
                 return None;
@@ -2148,6 +2188,16 @@ impl Conn {
                 "Run a program",
                 "A program, folder, document or command",
                 "Run",
+            ),
+            (None, Some(Dialog::Words(Words::HideRules))) => (
+                "Hidden programs",
+                "File names to keep out of the list, with commas. Empty shows all.",
+                "Save",
+            ),
+            (None, Some(Dialog::Words(Words::FileManager))) => (
+                "File manager",
+                "The full path of a program that opens folders. Empty is Explorer.",
+                "Save",
             ),
             (None, Some(Dialog::Note { .. })) => (
                 "Your note",

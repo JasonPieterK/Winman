@@ -6,7 +6,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LPARAM, WPARAM,
+    CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LPARAM, POINT, WPARAM,
 };
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
@@ -33,8 +33,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE,
+    EnumWindows, GA_ROOT, GetAncestor, GetCursorPos, GetWindowThreadProcessId, IsWindowVisible,
+    PostMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow, WM_CLOSE, WindowFromPoint,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
@@ -343,6 +344,39 @@ pub fn sign_out(session: u32) -> Result<(), String> {
     })
 }
 
+/// The process whose window is under the pointer.
+pub fn under_pointer() -> Option<u32> {
+    let mut at = POINT::default();
+    // SAFETY: a valid output.
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    // SAFETY: any point is allowed; no window there gives null.
+    let window = unsafe { WindowFromPoint(at) };
+    if window.is_invalid() {
+        return None;
+    }
+    // The window the user means, not a control inside it.
+    // SAFETY: the window was just found.
+    let top = unsafe { GetAncestor(window, GA_ROOT) };
+    let mut pid = 0;
+    // SAFETY: a closed window only gives 0.
+    unsafe { GetWindowThreadProcessId(top, Some(&mut pid)) };
+    (pid != 0).then_some(pid)
+}
+
+/// Open Windows' just-in-time debugger on a process, where one is set up.
+pub fn debug(pid: u32) -> Result<(), String> {
+    let system = std::env::var_os("SystemRoot").ok_or("Windows' folder is unknown.")?;
+    let tool = PathBuf::from(system).join(r"System32\vsjitdebugger.exe");
+    if !tool.is_file() {
+        return Err("No debugger is installed. Visual Studio brings one.".to_owned());
+    }
+    std::process::Command::new(tool)
+        .args(["-p", &pid.to_string()])
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 /// The libraries a process has loaded.
 pub fn modules(pid: u32) -> Result<Vec<String>, String> {
     // SAFETY: a snapshot, closed below.
@@ -461,6 +495,9 @@ pub fn window_action(pid: u32, action: WindowAction) -> Result<(), String> {
                 WindowAction::Front => {
                     let _ = ShowWindow(window, SW_RESTORE);
                     let _ = SetForegroundWindow(window);
+                }
+                WindowAction::Restore => {
+                    let _ = ShowWindow(window, SW_RESTORE);
                 }
                 WindowAction::Minimize => {
                     let _ = ShowWindow(window, SW_MINIMIZE);

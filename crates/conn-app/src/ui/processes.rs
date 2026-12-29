@@ -13,8 +13,8 @@ use gpui::{
 };
 
 use super::theme::Theme;
-use super::widgets::{Look, button, card, gigabytes, icon, rate, strong, text};
-use super::{Conn, Dialog, Page};
+use super::widgets::{Look, area, button, card, gigabytes, icon, rate, spaced, strong, text};
+use super::{Conn, Dialog, Page, Words};
 use crate::worker::{Command, Tool};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -187,6 +187,52 @@ const COLUMNS: [(Col, &str, f32); 59] = [
 ];
 
 pub const DEFAULT_COLUMNS: &str = "Processes,CPU,GPU,Memory,Disk,Controls";
+
+/// The marks that can be switched off.
+const MARKS: [&str; 8] = [
+    "Not responding",
+    "Unsigned",
+    "Bad signature",
+    "Growing",
+    "Efficiency",
+    "Suspended",
+    "Admin",
+    "32-bit",
+];
+
+/// A comma separated list with `item` put in or taken out.
+pub(super) fn toggled(list: &str, item: &str, add: bool) -> String {
+    let mut items: Vec<&str> = list
+        .split(',')
+        .filter(|i| !i.is_empty() && *i != item)
+        .collect();
+    if add {
+        items.push(item);
+    }
+    items.join(",")
+}
+
+/// A small switch that says what it is.
+fn chip(
+    t: &Theme,
+    id: (&'static str, usize),
+    label: &'static str,
+    on: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex_rtl()
+        .items_center()
+        .gap(px(6.))
+        .h(px(28.))
+        .px(px(10.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(if on { t.acc } else { t.line })
+        .cursor_pointer()
+        .when(on, |el| el.child(icon("check", 12., t.acct)))
+        .child(text(label, 12.5, if on { t.t1 } else { t.t3 }))
+}
 
 /// The rows' height and the narrowest the name may get.
 const ROW: f32 = 40.0;
@@ -1334,6 +1380,68 @@ impl Conn {
                                 .child(text("Order < > and width - +", 12., t.t3)),
                         )
                         .children(arranged)
+                        .child(div().w_full().flex_rtl().gap(px(6.)).children([
+                            small("fit", "layers", "Fit widths").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.fit_columns();
+                                    cx.notify();
+                                },
+                            )),
+                            small("reset-columns", "undo", "Reset").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.settings.columns.clear();
+                                    this.settings.widths.clear();
+                                    this.settings.sort.clear();
+                                    this.store_settings();
+                                    cx.notify();
+                                },
+                            )),
+                        ]))
+                        .child(div().w_full().child(text("Marks", 12., t.t3)))
+                        .children(MARKS.iter().enumerate().map(|(i, &mark)| {
+                            let on = self.marks_on(mark);
+                            chip(&t, ("mark", i), mark, on).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.settings.marks_off =
+                                        toggled(&this.settings.marks_off, mark, !on);
+                                    this.store_settings();
+                                    cx.notify();
+                                },
+                            ))
+                        }))
+                        .child(div().w_full().child(text("Show", 12., t.t3)))
+                        .child(
+                            chip(
+                                &t,
+                                ("show-as", 0),
+                                "Memory as a share",
+                                self.settings.percent,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.percent = !this.settings.percent;
+                                this.store_settings();
+                                cx.notify();
+                            })),
+                        )
+                        .children(
+                            [
+                                ("", "Details when picked"),
+                                ("always", "Details always"),
+                                ("hidden", "No details"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (value, label))| {
+                                let on = self.settings.details_mode == value;
+                                chip(&t, ("pane", i), label, on).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.settings.details_mode = value.to_owned();
+                                        this.store_settings();
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                        )
                         .into_any_element(),
                 )
             }
@@ -1408,6 +1516,73 @@ impl Conn {
                             )),
                         )
                         .child(
+                            small(
+                                "only-pinned",
+                                if self.settings.only_pinned {
+                                    "check"
+                                } else {
+                                    "upload"
+                                },
+                                "Only pinned",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.only_pinned = !this.settings.only_pinned;
+                                this.store_settings();
+                                cx.notify();
+                            })),
+                        )
+                        .child(small("hide-list", "x_box", "Hidden programs").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.input = this.settings.hide_rules.clone();
+                                this.dialog = Some(Dialog::Words(Words::HideRules));
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            small(
+                                "ask-end",
+                                if self.settings.no_ask_end {
+                                    "x_box"
+                                } else {
+                                    "check"
+                                },
+                                "Ask before ending",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.no_ask_end = !this.settings.no_ask_end;
+                                this.store_settings();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            small("pick-window", "window", "Point at a window").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.notice = Some(
+                                        "Hold the pointer over a window. Conn looks in 3 seconds."
+                                            .to_owned(),
+                                    );
+                                    this.send(Command::Tool(Tool::PickWindow));
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(small("file-manager", "folder", "File manager").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.input = this.settings.file_manager.clone();
+                                this.dialog = Some(Dialog::Words(Words::FileManager));
+                                cx.notify();
+                            }),
+                        ))
+                        .child(small("accounts", "shield", "Manage accounts").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.send(Command::Tool(Tool::Run {
+                                    line: "ms-settings:otherusers".to_owned(),
+                                    admin: false,
+                                }));
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
                             small("export", "download", "Export CSV").on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.export();
@@ -1424,8 +1599,23 @@ impl Conn {
     /// The pane for the picked row: its facts and what can be done with it.
     fn details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
-        let picked = self.picked.clone()?;
+        if self.settings.details_mode == "hidden" {
+            return None;
+        }
+        if self.marked.len() > 1 {
+            return Some(self.many(cx));
+        }
         let (apps, info) = self.source();
+        // "Always" shows the first app until another is picked.
+        let picked = self.picked.clone().or_else(|| {
+            (self.settings.details_mode == "always")
+                .then(|| apps.first())
+                .flatten()
+                .map(|a| Picked {
+                    key: a.key.clone(),
+                    pid: None,
+                })
+        })?;
         let app = apps.iter().find(|a| a.key == picked.key)?;
         let row = match picked.pid {
             Some(pid) => self.process_line(app, app.procs.iter().find(|p| p.pid == pid)?, info),
@@ -1507,6 +1697,38 @@ impl Conn {
             fact(label, value(&row, column));
         }
 
+        // The last half minute of the whole app.
+        let history = self.app_history.get(&app.key);
+        let trace = |of: &dyn Fn(&(f32, f32, u64)) -> f32, top: f32| {
+            let values: Vec<f32> = history
+                .map(|h| h.iter().map(|p| of(p) / top).collect())
+                .unwrap_or_default();
+            spaced(&values, 1.0, self.glide())
+        };
+        let top = |of: &dyn Fn(&(f32, f32, u64)) -> f32, least: f32| {
+            history.map_or(least, |h| h.iter().map(of).fold(least, f32::max)) * 1.15
+        };
+        let chart = |label: &'static str, line: Vec<(f32, f32)>| {
+            div()
+                .flex_rtl()
+                .flex_col()
+                .flex_1()
+                .gap(px(2.))
+                .child(text(label, 11.5, t.t3))
+                .child(
+                    div()
+                        .h(px(36.))
+                        .child(area(line, 29.0, Theme::alpha(t.acc, 0.18), t.acc)),
+                )
+        };
+        let cpu_top = top(&|p| p.0, 5.0);
+        let ram_top = top(&|p| p.2 as f32, 1.0);
+        let charts = div()
+            .flex_rtl()
+            .gap(px(8.))
+            .child(chart("CPU", trace(&|p| p.0, cpu_top)))
+            .child(chart("Memory", trace(&|p| p.2 as f32, ram_top)));
+
         let small = |id: &'static str, glyph: &str, label: &'static str| {
             button(&t, id, glyph, label, Look::Quiet)
                 .h(px(32.))
@@ -1520,8 +1742,15 @@ impl Conn {
             let key = app.key.clone();
             let pid = picked.pid;
             actions = actions.child(small("end", "x", "End task").on_click(cx.listener(
-                move |this, _, _, cx| {
+                move |this, event: &ClickEvent, _, cx| {
+                    // Shift skips the question, as does switching it off.
+                    let skip = this.settings.no_ask_end || event.modifiers().shift;
                     match pid {
+                        Some(pid) if skip => {
+                            this.note(&format!("Ended {name}"));
+                            this.send(Command::End(vec![pid]));
+                            this.picked = None;
+                        }
                         Some(pid) => {
                             this.dialog = Some(Dialog::End {
                                 pids: vec![pid],
@@ -1631,6 +1860,7 @@ impl Conn {
             };
             actions = actions
                 .child(window("front", "window", "Show", WindowAction::Front))
+                .child(window("restore", "undo", "Restore", WindowAction::Restore))
                 .child(window("min", "down", "Minimize", WindowAction::Minimize))
                 .child(window("max", "upload", "Maximize", WindowAction::Maximize));
             if changeable {
@@ -1707,6 +1937,25 @@ impl Conn {
         // Another user's Windows session can be signed out.
         let own = info.get(&std::process::id()).map(|i| i.session);
         let session = info.get(&lead).map_or(0, |i| i.session);
+        if app.kind == Kind::App {
+            actions = actions.child(small("debug", "gear", "Attach debugger").on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.send(Command::Tool(Tool::Debug(lead)));
+                    cx.notify();
+                }),
+            ));
+            if self.growth_of(&app.key).is_some() {
+                let key = app.key.clone();
+                actions = actions.child(small("ignore", "x_box", "Ignore growth").on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.settings.ignore_growth =
+                            toggled(&this.settings.ignore_growth, &key, true);
+                        this.store_settings();
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
         if session != 0 && own.is_some_and(|own| own != session) {
             let user = row.info.user.clone();
             actions = actions.child(small("sign-out", "power", "Sign out user").on_click(
@@ -1820,6 +2069,7 @@ impl Conn {
                         .min_h_0()
                         .gap(px(10.))
                         .overflow_y_scroll()
+                        .child(charts.flex_none())
                         .child(actions.flex_none())
                         .children(priority.map(|p| p.flex_none()))
                         .child(div().flex_rtl().flex_col().flex_none().children(lines)),
@@ -1996,41 +2246,220 @@ impl Conn {
         pids
     }
 
-    /// Boxes whose areas follow each app's memory, brighter when busier.
+    /// The pane for several picked rows: what they use together, and what can
+    /// be done to all of them.
+    fn many(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let (apps, _) = self.source();
+        let pids = self.marked_pids();
+        let procs: Vec<&conn_core::Proc> = apps
+            .iter()
+            .flat_map(|a| &a.procs)
+            .filter(|p| pids.contains(&p.pid))
+            .collect();
+        let small = |id: &'static str, glyph: &str, label: &'static str| {
+            button(&t, id, glyph, label, Look::Quiet)
+                .h(px(32.))
+                .px(px(11.))
+        };
+        let act =
+            |id: &'static str, glyph: &'static str, label: &'static str, tool: fn(u32) -> Tool| {
+                let pids = pids.clone();
+                small(id, glyph, label).on_click(cx.listener(move |this, _, _, cx| {
+                    for pid in &pids {
+                        this.send(Command::Tool(tool(*pid)));
+                    }
+                    cx.notify();
+                }))
+            };
+        card(&t)
+            .w(px(340.))
+            .flex_none()
+            .p(px(16.))
+            .gap(px(10.))
+            .child(strong(
+                format!("{} rows picked", self.marked.len()),
+                17.,
+                t.t1,
+            ))
+            .child(text(
+                format!(
+                    "{} processes, {:.1}% CPU, {}",
+                    procs.len(),
+                    procs.iter().map(|p| p.cpu).sum::<f32>(),
+                    gigabytes(procs.iter().map(|p| p.ram).sum()),
+                ),
+                13.,
+                t.t2,
+            ))
+            .child(
+                div()
+                    .flex_rtl()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(act("suspend-many", "pause", "Suspend", |pid| {
+                        Tool::Suspend { pid, on: true }
+                    }))
+                    .child(act("resume-many", "play", "Resume", |pid| Tool::Suspend {
+                        pid,
+                        on: false,
+                    }))
+                    .child(act("low-many", "down", "Low priority", |pid| {
+                        Tool::Priority { pid, level: 0 }
+                    }))
+                    .child(act("normal-many", "check", "Normal priority", |pid| {
+                        Tool::Priority { pid, level: 2 }
+                    }))
+                    .child(act("high-many", "upload", "High priority", |pid| {
+                        Tool::Priority { pid, level: 4 }
+                    })),
+            )
+            .child(text(
+                "End picked is above the list. ALL OFF undoes suspending and priority.",
+                11.5,
+                t.t3,
+            ))
+            .into_any_element()
+    }
+
+    /// Make every column as wide as its longest words.
+    fn fit_columns(&mut self) {
+        let rows = self.rows();
+        let widths: Vec<String> = self
+            .shown_columns()
+            .into_iter()
+            .map(|(column, label, _)| {
+                let longest = rows
+                    .iter()
+                    .filter(|r| !r.section)
+                    .map(|r| value(r, column).chars().count())
+                    .chain([label.chars().count() + 2])
+                    .max()
+                    .unwrap_or(8);
+                let width = (longest as f32 * 7.2 + 28.0).clamp(WIDTHS.0, WIDTHS.1);
+                format!("{label}:{width:.0}")
+            })
+            .collect();
+        self.settings.widths = widths.join("|");
+        self.store_settings();
+    }
+
+    /// Boxes whose areas follow each app's memory or processor use.
     fn map(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let by = self.settings.map_by.as_str();
+        let chosen = match by {
+            "cpu" => 1,
+            "both" => 2,
+            _ => 0,
+        };
+        let mut column = div()
+            .flex_rtl()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap(px(8.))
+            .child(self.segments(
+                "map-by",
+                &["Memory", "CPU", "Both"],
+                chosen,
+                76.,
+                true,
+                |this, i| {
+                    this.settings.map_by = ["", "cpu", "both"][i.min(2)].to_owned();
+                    this.store_settings();
+                },
+                cx,
+            ));
+        let mut maps = div().flex_rtl().flex_1().min_h_0().gap(px(10.));
+        if by != "cpu" {
+            maps = maps.child(self.boxes(false, cx));
+        }
+        if by == "cpu" || by == "both" {
+            maps = maps.child(self.boxes(true, cx));
+        }
+        column = column.child(maps);
+        card(&t)
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .p(px(10.))
+            .child(column)
+    }
+
+    /// One area chart, with what is not used and the small apps together.
+    fn boxes(&self, by_cpu: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let (apps, _) = self.source();
         let mut shown: Vec<&PcApp> = apps
             .iter()
-            .filter(|a| !(self.settings.hide_windows && a.kind == Kind::Windows))
+            .filter(|a| !self.left_out(a))
             .filter(|a| {
                 self.filter.is_empty()
                     || a.name.to_lowercase().contains(&self.filter.to_lowercase())
             })
             .collect();
-        shown.sort_by_key(|a| std::cmp::Reverse(a.ram));
-        shown.truncate(60);
-        let sizes: Vec<f32> = shown.iter().map(|a| a.ram as f32).collect();
+        let size = |a: &PcApp| if by_cpu { a.cpu } else { a.ram as f32 };
+        shown.sort_by(|a, b| size(b).total_cmp(&size(a)));
+        let rest: f32 = shown.iter().skip(40).map(|a| size(a)).sum();
+        shown.truncate(40);
+        // What is left of the PC, shown only when nothing is filtered out.
+        let free = if !self.filter.is_empty() {
+            0.0
+        } else if by_cpu {
+            (100.0 - self.reading.cpu).max(0.0)
+        } else {
+            self.reading.ram_total.saturating_sub(self.reading.ram) as f32
+        };
+        let amount = |v: f32| {
+            if by_cpu {
+                format!("{v:.1}% CPU")
+            } else {
+                gigabytes(v as u64)
+            }
+        };
+        let mut blocks: Vec<(f32, String, Option<&PcApp>)> = shown
+            .iter()
+            .map(|a| (size(a), a.name.clone(), Some(*a)))
+            .collect();
+        if rest > 0.0 {
+            blocks.push((rest, "Other".to_owned(), None));
+        }
+        if free > 0.0 {
+            let name = if by_cpu { "Idle" } else { "Free" };
+            blocks.push((free, name.to_owned(), None));
+        }
+        blocks.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let sizes: Vec<f32> = blocks.iter().map(|b| b.0).collect();
         // Laid out in a box of this shape, then stretched to the space there is.
         let (width, height) = (1600.0, 800.0);
         let boxes = conn_core::treemap::layout(&sizes, width, height)
             .into_iter()
             .map(|tile| {
-                let app = shown[tile.index];
-                let picked = Picked {
+                let (value, name, app) = &blocks[tile.index];
+                let roomy = tile.w > 120.0 && tile.h > 60.0;
+                let shade = match app {
+                    Some(app) => 0.10 + (app.cpu / 40.0).min(1.0) * 0.45,
+                    None => 0.0,
+                };
+                let detail = match app {
+                    Some(app) if by_cpu => gigabytes(app.ram),
+                    Some(app) => format!("{:.1}% CPU", app.cpu),
+                    None => String::new(),
+                };
+                let picked = app.map(|app| Picked {
                     key: app.key.clone(),
                     pid: None,
-                };
-                let roomy = tile.w > 120.0 && tile.h > 60.0;
+                });
                 div()
-                    .id(("box", tile.index))
+                    .id(("box", tile.index + usize::from(by_cpu) * 100))
                     .absolute()
                     .left(relative(tile.x / width))
                     .top(relative(tile.y / height))
                     .w(relative(tile.w / width))
                     .h(relative(tile.h / height))
                     .p(px(1.))
-                    .cursor_pointer()
                     .child(
                         div()
                             .flex_rtl()
@@ -2039,26 +2468,35 @@ impl Conn {
                             .overflow_hidden()
                             .p(px(6.))
                             .rounded(px(8.))
-                            .bg(Theme::alpha(t.acc, 0.10 + (app.cpu / 40.0).min(1.0) * 0.45))
+                            .bg(Theme::alpha(t.acc, shade))
+                            .when(app.is_none(), |el| el.border_1().border_color(t.line))
                             .when(roomy, |el| {
-                                el.child(strong(app.name.clone(), 12.5, t.t1).truncate())
-                                    .child(text(gigabytes(app.ram), 11.5, t.t2))
-                                    .child(text(format!("{:.1}% CPU", app.cpu), 11.5, t.t3))
+                                el.child(strong(name.clone(), 12.5, t.t1).truncate())
+                                    .child(text(amount(*value), 11.5, t.t2))
+                                    .child(text(detail, 11.5, t.t3))
                             }),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.picked = Some(picked.clone());
-                        cx.notify();
-                    }))
+                    .when_some(picked, |el, picked| {
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.picked = Some(picked.clone());
+                                cx.notify();
+                            }))
+                    })
             });
-        card(&t)
+        div()
+            .flex_rtl()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .p(px(10.))
-            .gap(px(8.))
+            .gap(px(6.))
             .child(text(
-                "Each box is an app: its size is memory, its colour is CPU.",
+                if by_cpu {
+                    "Area is processor use, colour is how busy."
+                } else {
+                    "Area is memory, colour is processor use."
+                },
                 12.,
                 t.t3,
             ))
