@@ -210,6 +210,47 @@ pub fn set_frame_cap(profile_name: &str, exe: &str, fps: u32) -> Result<(), NvEr
         (session.handle, handle, &mut *app)
     )?;
 
+    write_cap(&session, handle, fps)?;
+    session.save()
+}
+
+/// What a program's own driver profile says about its frame rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Existing {
+    /// The limit set by the user or a program, not the driver's own.
+    pub fps: Option<u32>,
+}
+
+fn find_app(session: &Session, exe: &str) -> Option<Handle> {
+    let name = text(exe);
+    let mut profile: Handle = std::ptr::null_mut();
+    let mut app: Box<Application> = zeroed();
+    app.version = version::<Application>(1);
+    let found = nv!(
+        session.query,
+        0xeee5_66b2,
+        (Handle, *const u16, *mut Handle, *mut Application),
+        (session.handle, name.as_ptr(), &mut profile, &mut *app)
+    );
+    found.is_ok().then_some(profile)
+}
+
+/// The frame rate limit set in this profile by a user, if any.
+fn user_cap(session: &Session, profile: Handle) -> Option<u32> {
+    let mut setting: Box<Setting> = zeroed();
+    setting.version = version::<Setting>(1);
+    let read = nv!(
+        session.query,
+        0x73bf_8338,
+        (Handle, Handle, u32, *mut Setting),
+        (session.handle, profile, FRL_FPS_ID, &mut *setting)
+    );
+    // Location 0 is the profile itself; the rest is inherited or built in.
+    (read.is_ok() && setting.location == 0 && setting.is_current_predefined == 0)
+        .then_some(setting.current[0])
+}
+
+fn write_cap(session: &Session, profile: Handle, fps: u32) -> Result<(), NvError> {
     let mut setting: Box<Setting> = zeroed();
     setting.version = version::<Setting>(1);
     setting.id = FRL_FPS_ID;
@@ -219,10 +260,53 @@ pub fn set_frame_cap(profile_name: &str, exe: &str, fps: u32) -> Result<(), NvEr
         session.query,
         0x577d_d202,
         (Handle, Handle, *mut Setting),
-        (session.handle, handle, &mut *setting)
-    )?;
+        (session.handle, profile, &mut *setting)
+    )
+}
 
+/// Most games and browsers already have a profile from NVIDIA, and a program
+/// can be in one profile only. `Some` when `exe` has one, other than `ours`,
+/// which is removed here.
+pub fn existing(ours: &str, exe: &str) -> Result<Option<Existing>, NvError> {
+    remove_profile(ours)?;
+    let session = Session::open()?;
+    Ok(find_app(&session, exe).map(|profile| Existing {
+        fps: user_cap(&session, profile),
+    }))
+}
+
+/// Set the limit in the profile `exe` already has.
+pub fn set_cap_in_existing(exe: &str, fps: u32) -> Result<(), NvError> {
+    let session = Session::open()?;
+    let profile = find_app(&session, exe).ok_or(NvError::Code(0))?;
+    write_cap(&session, profile, fps)?;
     session.save()
+}
+
+/// Put back what `exe`'s own profile had before.
+pub fn restore_existing(exe: &str, before: Option<u32>) -> Result<(), NvError> {
+    let session = Session::open()?;
+    let Some(profile) = find_app(&session, exe) else {
+        return Ok(());
+    };
+    match before {
+        Some(fps) => write_cap(&session, profile, fps)?,
+        None if user_cap(&session, profile).is_none() => return Ok(()),
+        None => nv!(
+            session.query,
+            0xe4a2_6362,
+            (Handle, Handle, u32),
+            (session.handle, profile, FRL_FPS_ID)
+        )?,
+    }
+    session.save()
+}
+
+/// The limit the driver has stored for `exe`, read back.
+pub fn stored_cap(exe: &str) -> Option<u32> {
+    let session = Session::open().ok()?;
+    let profile = find_app(&session, exe)?;
+    user_cap(&session, profile)
 }
 
 /// Delete a profile made by [`set_frame_cap`]. Fine if it is already gone.

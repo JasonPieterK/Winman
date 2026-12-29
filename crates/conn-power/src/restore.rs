@@ -12,21 +12,46 @@ use std::path::PathBuf;
 pub enum Entry {
     /// A frame cap held in an NVIDIA driver profile with this name.
     FrameCapProfile(String),
+    /// A frame cap written into the profile a program already had, and the
+    /// limit that was there before.
+    FrameCapSetting { exe: String, before: Option<u32> },
 }
 
 impl Entry {
     fn to_line(&self) -> String {
         match self {
             Self::FrameCapProfile(name) => format!("framecap\t{name}"),
+            Self::FrameCapSetting { exe, before } => {
+                let before = before.map_or_else(|| "-".to_owned(), |fps| fps.to_string());
+                format!("fpsset\t{before}\t{exe}")
+            }
         }
     }
 
     fn parse(line: &str) -> Option<Self> {
         match line.split_once('\t')? {
             ("framecap", name) if !name.is_empty() => Some(Self::FrameCapProfile(name.to_owned())),
+            ("fpsset", rest) => {
+                let (before, exe) = rest.split_once('\t')?;
+                (!exe.is_empty()).then(|| Self::FrameCapSetting {
+                    exe: exe.to_owned(),
+                    before: before.parse().ok(),
+                })
+            }
             _ => None,
         }
     }
+}
+
+/// Where Conn keeps its files. `CONN_DATA` moves it, so that the self test
+/// cannot touch the real app's lists.
+pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("CONN_DATA") {
+        return PathBuf::from(dir);
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("Conn")
 }
 
 /// The restore list, one entry per line in a small text file.
@@ -42,8 +67,7 @@ impl RestoreList {
 
     /// The list in the user's local app data folder.
     pub fn default_location() -> Self {
-        let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-        Self::new(base.join("Conn").join("restore.txt"))
+        Self::new(data_dir().join("restore.txt"))
     }
 
     pub fn entries(&self) -> io::Result<Vec<Entry>> {
@@ -80,6 +104,17 @@ impl RestoreList {
         fs::rename(&tmp, &self.path)
     }
 
+    /// Undo one saved change. It stays on the list until [`Self::remove`].
+    #[cfg(windows)]
+    pub fn undo(&self, entry: &Entry) -> Result<(), String> {
+        match entry {
+            Entry::FrameCapProfile(name) => crate::nvapi::remove_profile(name)
+                .map_err(|e| format!("frame cap profile '{name}': {e}")),
+            Entry::FrameCapSetting { exe, before } => crate::nvapi::restore_existing(exe, *before)
+                .map_err(|e| format!("frame cap of {exe}: {e}")),
+        }
+    }
+
     /// Undo every saved change. Returns what could not be undone.
     #[cfg(windows)]
     pub fn restore_all(&self) -> Vec<String> {
@@ -89,14 +124,13 @@ impl RestoreList {
         };
         let mut failed = Vec::new();
         for entry in entries {
-            let Entry::FrameCapProfile(name) = &entry;
-            match crate::nvapi::remove_profile(name) {
+            match self.undo(&entry) {
                 Ok(()) => {
                     if let Err(e) = self.remove(&entry) {
                         failed.push(format!("restore list not updated: {e}"));
                     }
                 }
-                Err(e) => failed.push(format!("frame cap profile '{name}': {e}")),
+                Err(e) => failed.push(e),
             }
         }
         failed

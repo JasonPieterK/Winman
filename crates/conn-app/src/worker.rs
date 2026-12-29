@@ -162,6 +162,8 @@ pub enum Event {
     Refused(Vec<String>),
     /// Per app, what is not happening that was asked of Windows.
     Blocked(BTreeMap<String, Vec<String>>),
+    /// Per app, whether its graphics limits took, in words.
+    GpuStatus(BTreeMap<String, Vec<(bool, String)>>),
     /// Limits are gone and the window should show neutral again.
     Cleared(String),
     Notice(String),
@@ -429,6 +431,9 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                     Sensor::Off
                 }));
             }
+            Ok(Some(Command::Want { wanted, .. })) => {
+                send(Event::GpuStatus(crate::demo::gpu_status(&wanted)));
+            }
             Ok(Some(Command::Close(gone))) => {
                 connections.retain(|c| *c != gone);
                 send(Event::Connections(connections.clone()));
@@ -561,8 +566,9 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let journal = Journal::default_location();
 
     // Something was left changed, so the last run did not end cleanly.
+    // A frame cap alone is only on the restore list.
     if let Ok(left) = Journal::load(&journal)
-        && !left.is_empty()
+        && (!left.is_empty() || engine::has_saved_caps())
     {
         let failed = engine::restore_from(&left, &HashMap::new());
         let _ = Journal::default().save(&journal);
@@ -626,12 +632,14 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 chosen = c;
                 send(Event::Refused(engine.sync(&apps, &wanted, &chosen)));
                 send(Event::Blocked(engine.notes().clone()));
+                send(Event::GpuStatus(engine.gpu_status(&apps, &wanted)));
             }
             Ok(Some(Command::AllOff)) => {
                 wanted.clear();
                 chosen.clear();
                 send(Event::Refused(engine.release_all()));
                 send(Event::Blocked(BTreeMap::new()));
+                send(Event::GpuStatus(BTreeMap::new()));
                 send(Event::Suspended(Vec::new()));
                 send(Event::CardPower(engine::Engine::gpu_power()));
                 send(Event::CpuCeiling(engine::Engine::cpu_ceiling()));
@@ -892,6 +900,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 if !wanted.is_empty() {
                     send(Event::Refused(engine.sync(&apps, &wanted, &chosen)));
                     send(Event::Blocked(engine.notes().clone()));
+                    send(Event::GpuStatus(engine.gpu_status(&apps, &wanted)));
                 }
                 let mut icons = HashMap::new();
                 for app in &apps {

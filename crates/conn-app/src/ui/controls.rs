@@ -898,6 +898,29 @@ impl Conn {
                     .child(text(words.clone(), 13., t.t1).flex_1().min_w_0()),
             );
         }
+        // Whether each graphics limit took, as Windows and NVIDIA report it.
+        for (took, words) in self.gpu_status.get(&key).into_iter().flatten() {
+            let (ink, fill, glyph) = if *took {
+                (t.acct, t.well, "check")
+            } else {
+                (t.bad, t.badbg, "alert")
+            };
+            center = center.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_start()
+                    .gap(px(10.))
+                    .py(px(10.))
+                    .px(px(16.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(ink)
+                    .bg(fill)
+                    .child(icon(glyph, 17., ink))
+                    .child(text(words.clone(), 13., t.t1).flex_1().min_w_0()),
+            );
+        }
         let levers = [
             Lever::Cpu,
             Lever::RamLoaded,

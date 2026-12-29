@@ -693,10 +693,15 @@ impl Conn {
                     ))
             })
             .when_some(steps, |el, steps| {
+                // Read back from the card, so a refused change shows as none.
+                let watts = self.card_power.map_or(0, |c| c.now / 1000);
                 el.child(heading("Graphics card power"))
                     .child(div().flex().flex_wrap().gap(px(8.)).children(steps))
                     .child(text(
-                        "Caps the watts of an NVIDIA card, never above its default. Needs administrator.",
+                        format!(
+                            "Caps the watts of an NVIDIA card, never above its default. Needs \
+                             administrator. The card says its limit is now {watts} W."
+                        ),
                         12.,
                         t.t3,
                     ))

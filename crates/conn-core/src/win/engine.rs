@@ -12,7 +12,7 @@ use conn_power::restore::{Entry, RestoreList};
 use conn_power::{apps, nvapi, nvml, process};
 
 use crate::journal::{Journal, Original};
-use crate::limits::{GPU_CLASSES, GPU_NORMAL, Limits, NORMAL};
+use crate::limits::{GPU_CLASSES, GPU_NORMAL, GPU_PRIORITIES, Limits, NORMAL};
 use crate::power::CardPower;
 use crate::sample::App;
 
@@ -68,7 +68,7 @@ pub struct Engine {
     trouble: HashMap<String, Trouble>,
     /// Per app, what is not as asked, in words.
     notes: BTreeMap<String, Vec<String>>,
-    frame_caps: HashMap<String, u32>,
+    frame_caps: HashMap<String, Cap>,
     /// Single processes suspended or re-prioritised from their details.
     manual: Manual,
     /// The graphics power limit to go back to, while Conn holds a lower one.
@@ -78,8 +78,20 @@ pub struct Engine {
 
 type Manual = HashMap<u32, (OwnedHandle, Original)>;
 
+/// A frame cap Conn wrote.
+struct Cap {
+    fps: u32,
+    /// How to undo it.
+    entry: Option<Entry>,
+    error: Option<String>,
+    /// The app's processes from before, which do not have it yet.
+    running: HashSet<u32>,
+}
+
 impl Engine {
     pub fn new(journal: PathBuf) -> Self {
+        // Needed for High GPU priority; without administrator it does nothing.
+        let _ = process::enable_priority_privilege();
         Self {
             journal,
             restore: RestoreList::default_location(),
@@ -435,33 +447,139 @@ impl Engine {
             .cloned()
             .collect();
         for key in gone {
-            let profile = profile_name(&key);
-            match nvapi::remove_profile(&profile) {
+            let Some(cap) = self.frame_caps.remove(&key) else {
+                continue;
+            };
+            let Some(entry) = cap.entry else {
+                continue;
+            };
+            match self.restore.undo(&entry) {
                 Ok(()) => {
-                    self.frame_caps.remove(&key);
-                    let _ = self.restore.remove(&Entry::FrameCapProfile(profile));
+                    let _ = self.restore.remove(&entry);
                 }
                 Err(e) => failed.push(format!("{key}: frame cap not removed, {e}")),
             }
         }
         for (key, fps) in now {
-            if self.frame_caps.get(key) == Some(&fps) {
+            if self.frame_caps.get(key).is_some_and(|c| c.fps == fps) {
                 continue;
             }
             let Some(app) = running.iter().find(|a| a.key == key) else {
                 continue;
             };
-            let profile = profile_name(key);
-            if let Err(e) = self.restore.add(Entry::FrameCapProfile(profile.clone())) {
-                failed.push(format!("{}: cannot save the restore list, {e}", app.name));
-                continue;
-            }
-            // Remembered even when it fails, so it is not retried every second.
-            self.frame_caps.insert(key.to_owned(), fps);
-            if let Err(e) = nvapi::set_frame_cap(&profile, key, fps) {
+            let before = self.frame_caps.get(key).and_then(|c| c.entry.clone());
+            let written = self.write_frame_cap(key, fps, before);
+            if let Err(e) = &written.1 {
                 failed.push(format!("{}: frame cap refused, {e}", app.name));
             }
+            // Remembered even when it fails, so it is not retried every second.
+            let cap = Cap {
+                fps,
+                entry: written.0,
+                error: written.1.err(),
+                running: app.procs.iter().map(|p| p.pid).collect(),
+            };
+            self.frame_caps.insert(key.to_owned(), cap);
         }
+    }
+
+    /// Write one program's frame cap and read it back. The restore list is
+    /// written first. `entry` is how to undo a cap already on it.
+    fn write_frame_cap(
+        &self,
+        exe: &str,
+        fps: u32,
+        entry: Option<Entry>,
+    ) -> (Option<Entry>, Result<(), String>) {
+        let profile = profile_name(exe);
+        let entry = match entry {
+            Some(entry) => entry,
+            None => match nvapi::existing(&profile, exe) {
+                Ok(Some(had)) => Entry::FrameCapSetting {
+                    exe: exe.to_owned(),
+                    before: had.fps,
+                },
+                Ok(None) => Entry::FrameCapProfile(profile.clone()),
+                Err(e) => return (None, Err(e.to_string())),
+            },
+        };
+        if let Err(e) = self.restore.add(entry.clone()) {
+            return (None, Err(format!("cannot save the restore list, {e}")));
+        }
+        let written = match &entry {
+            Entry::FrameCapSetting { .. } => nvapi::set_cap_in_existing(exe, fps),
+            Entry::FrameCapProfile(_) => nvapi::set_frame_cap(&profile, exe, fps),
+        };
+        let checked = written.map_err(|e| e.to_string()).and_then(|()| {
+            (nvapi::stored_cap(exe) == Some(fps.min(1023)))
+                .then_some(())
+                .ok_or_else(|| "NVIDIA did not keep the setting".to_owned())
+        });
+        (Some(entry), checked)
+    }
+
+    /// For each app with a graphics limit: whether it took, in words.
+    pub fn gpu_status(
+        &self,
+        running: &[App],
+        wanted: &BTreeMap<String, Limits>,
+    ) -> BTreeMap<String, Vec<(bool, String)>> {
+        let mut status = BTreeMap::new();
+        for (key, limits) in wanted {
+            let Some(app) = running.iter().find(|a| a.key == *key) else {
+                continue;
+            };
+            let mut lines = Vec::new();
+            if limits.gpu != GPU_NORMAL {
+                let level = GPU_PRIORITIES[limits.gpu];
+                let confirmed = app
+                    .procs
+                    .iter()
+                    .filter_map(|p| self.held.get(&p.pid))
+                    .filter(|h| {
+                        apps::gpu_class(h.handle.as_handle()) == Some(GPU_CLASSES[limits.gpu])
+                    })
+                    .count();
+                lines.push(match confirmed {
+                    0 => (
+                        false,
+                        format!(
+                            "GPU priority {level} did not take. Windows refused it; try Run as \
+                             administrator."
+                        ),
+                    ),
+                    n => (
+                        true,
+                        format!(
+                            "GPU priority {level}: Windows confirms it on {n} of {} processes. It \
+                             only matters while the card is full.",
+                            app.procs.len()
+                        ),
+                    ),
+                });
+            }
+            if let Some(cap) = self.frame_caps.get(key) {
+                let fps = cap.fps;
+                lines.push(match &cap.error {
+                    Some(e) => (false, format!("Frame cap did not take: {e}.")),
+                    None if app.procs.iter().any(|p| cap.running.contains(&p.pid)) => (
+                        false,
+                        format!(
+                            "Frame cap {fps} is saved in NVIDIA's settings. Restart {} to apply it.",
+                            app.name
+                        ),
+                    ),
+                    None => (
+                        true,
+                        format!("Frame cap {fps}: in force, {} started after it was set.", app.name),
+                    ),
+                });
+            }
+            if !lines.is_empty() {
+                status.insert(key.clone(), lines);
+            }
+        }
+        status
     }
 
     /// ALL OFF: every changed value goes back.
@@ -947,6 +1065,13 @@ fn put_back(
             }
         }
     }
+}
+
+/// Whether a frame cap is still waiting to be removed.
+pub fn has_saved_caps() -> bool {
+    RestoreList::default_location()
+        .entries()
+        .is_ok_and(|e| !e.is_empty())
 }
 
 /// Undo a journal left on disk. Used by the hang guard and after a crash.

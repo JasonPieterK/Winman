@@ -192,7 +192,7 @@ pub fn run(journal: PathBuf) {
             low_seconds = 0;
         }
 
-        if (closed || why.is_some()) && !current.is_empty() {
+        if (closed || why.is_some()) && (!current.is_empty() || engine::has_saved_caps()) {
             engine::restore_from(&current, &jobs);
             // Only when asked for, and only for trouble the PC is in: the
             // programs that were limited are the ones that caused it.

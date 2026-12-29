@@ -140,6 +140,11 @@ pub fn range() -> Option<PowerRange> {
     Card::open()?.range()
 }
 
+/// What the card draws right now, in milliwatts.
+pub fn draw() -> Option<u32> {
+    Card::open()?.read(s!("nvmlDeviceGetPowerUsage"))
+}
+
 /// Lower the limit, or put it back to the default.
 pub fn set(wanted: u32) -> Result<(), String> {
     let card = Card::open().ok_or("No NVIDIA card answered")?;

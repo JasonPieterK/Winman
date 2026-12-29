@@ -152,6 +152,10 @@ impl Journal {
 
 /// Where Conn keeps its files.
 pub fn data_dir() -> PathBuf {
+    // Moved by the self test, so that it cannot touch the real app's files.
+    if let Some(dir) = std::env::var_os("CONN_DATA") {
+        return PathBuf::from(dir);
+    }
     std::env::var_os("LOCALAPPDATA")
         .map_or_else(std::env::temp_dir, PathBuf::from)
         .join("Conn")

@@ -12,8 +12,8 @@ use windows::Wdk::Graphics::Direct3D::{
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, LUID, NTSTATUS};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
-    SE_INC_WORKING_SET_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION,
-    TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
+    SE_INC_BASE_PRIORITY_NAME, SE_INC_WORKING_SET_NAME, SE_PRIVILEGE_ENABLED,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{
@@ -33,7 +33,7 @@ use windows::Win32::System::Threading::{
     SetPriorityClass, SetProcessInformation, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
     TerminateProcess,
 };
-use windows::core::{Error, PWSTR, Result, s, w};
+use windows::core::{Error, PCWSTR, PWSTR, Result, s, w};
 
 fn raw(process: BorrowedHandle<'_>) -> HANDLE {
     HANDLE(process.as_raw_handle())
@@ -287,23 +287,32 @@ pub fn is_elevated() -> bool {
 
 /// Every user has this right, but it starts switched off.
 pub fn enable_working_set_privilege() -> Result<()> {
+    enable(SE_INC_WORKING_SET_NAME)
+}
+
+/// Windows asks for this right before it gives a program High GPU priority.
+/// Administrators have it, switched off; without it this does nothing.
+pub fn enable_priority_privilege() -> Result<()> {
+    enable(SE_INC_BASE_PRIORITY_NAME)
+}
+
+fn enable(name: PCWSTR) -> Result<()> {
     let Some(token) = own_token() else {
         return Err(Error::from_thread());
     };
     let mut luid = LUID::default();
     // SAFETY: the name is a constant wide string and `luid` is a valid output.
-    let result = unsafe { LookupPrivilegeValueW(None, SE_INC_WORKING_SET_NAME, &mut luid) }
-        .and_then(|()| {
-            let privileges = TOKEN_PRIVILEGES {
-                PrivilegeCount: 1,
-                Privileges: [LUID_AND_ATTRIBUTES {
-                    Luid: luid,
-                    Attributes: SE_PRIVILEGE_ENABLED,
-                }],
-            };
-            // SAFETY: the token is open and `privileges` holds one entry.
-            unsafe { AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None) }
-        });
+    let result = unsafe { LookupPrivilegeValueW(None, name, &mut luid) }.and_then(|()| {
+        let privileges = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: luid,
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        // SAFETY: the token is open and `privileges` holds one entry.
+        unsafe { AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None) }
+    });
     // SAFETY: we opened the token above.
     let _ = unsafe { CloseHandle(token) };
     result

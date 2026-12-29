@@ -353,6 +353,8 @@ pub struct Conn {
     trend: conn_core::marks::Trend,
     /// The program whose share the history's processor graph shows.
     follow: Option<String>,
+    /// Per app, whether its graphics limits took.
+    gpu_status: std::collections::BTreeMap<String, Vec<(bool, String)>>,
     /// Apps whose memory has grown steadily.
     growing: std::collections::HashSet<String>,
     /// Graphics cards in this PC, and the card chosen per program path.
@@ -480,6 +482,7 @@ impl Conn {
             held: None,
             trend: conn_core::marks::Trend::default(),
             follow: None,
+            gpu_status: std::collections::BTreeMap::new(),
             growing: std::collections::HashSet::new(),
             cards: 0,
             card_choices: HashMap::new(),
@@ -631,6 +634,7 @@ impl Conn {
             Event::Found { title, lines } => self.dialog = Some(Dialog::Found { title, lines }),
             Event::CardPower(card) => self.card_power = card,
             Event::CpuCeiling(percent) => self.cpu_ceiling = percent,
+            Event::GpuStatus(status) => self.gpu_status = status,
             Event::Facts(facts) => self.facts = *facts,
             Event::GpuChoices { cards, choices } => {
                 self.cards = cards;

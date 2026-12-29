@@ -610,3 +610,32 @@ pub fn facts() -> conn_core::detail::Facts {
         ],
     }
 }
+
+/// What the graphics status looks like, with made-up answers.
+pub fn gpu_status(
+    wanted: &std::collections::BTreeMap<String, conn_core::Limits>,
+) -> std::collections::BTreeMap<String, Vec<(bool, String)>> {
+    use conn_core::limits::{GPU_NORMAL, GPU_PRIORITIES};
+
+    let mut status = std::collections::BTreeMap::new();
+    for (key, limits) in wanted {
+        let mut lines = Vec::new();
+        if limits.gpu != GPU_NORMAL {
+            let level = GPU_PRIORITIES[limits.gpu];
+            lines.push((
+                true,
+                format!("GPU priority {level}: Windows confirms it (sample)."),
+            ));
+        }
+        if let Some(fps) = limits.fps {
+            lines.push((
+                false,
+                format!("Frame cap {fps} is saved. Restart the app to apply it (sample)."),
+            ));
+        }
+        if !lines.is_empty() {
+            status.insert(key.clone(), lines);
+        }
+    }
+    status
+}
