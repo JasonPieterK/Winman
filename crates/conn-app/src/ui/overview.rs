@@ -2,11 +2,13 @@
 
 use gpui::{
     AnyElement, App, Bounds, Context, IntoElement, ParentElement, Pixels, Rgba, Styled, Window,
-    canvas, div, fill, point, prelude::*, px, relative, size,
+    canvas, div, fill, prelude::*, px, relative,
 };
 
 use super::theme::Theme;
-use super::widgets::{Look, button, card, icon, net_rate, rate, spark, strong, text, tile};
+use super::widgets::{
+    Look, area, button, card, icon, net_rate, paint_area, rate, strong, text, tile,
+};
 use super::{Conn, HISTORY, Metric, Page};
 
 struct Head {
@@ -50,32 +52,11 @@ impl Conn {
         Head { big, unit, known }
     }
 
-    /// The history of one metric, each value 0..1 of its top.
-    fn line(&self, metric: Metric) -> Vec<f32> {
-        let m = metric as usize;
-        let top = match metric {
-            Metric::Cpu | Metric::Gpu => 100.0,
-            Metric::Ram => self.reading.ram_total as f64,
-            Metric::Vram => self.reading.vram_total.unwrap_or(0) as f64,
-            // Rates have no top, so the busiest second sets it.
-            Metric::Disk | Metric::Net => self
-                .history
-                .iter()
-                .map(|p| p.total[m])
-                .fold(1_000_000.0, f64::max),
-        };
-        self.history
-            .iter()
-            .map(|p| (p.total[m] / top.max(1.0)) as f32)
-            .collect()
-    }
-
     fn metric_card(&self, metric: Metric, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let head = self.head(metric);
         let on = metric == self.metric;
-        let line = self.line(metric);
-        let tail = line[line.len().saturating_sub(18)..].to_vec();
+        let tail = self.trace(metric);
         card(&t)
             .id(("metric", metric as usize))
             .flex_1()
@@ -117,7 +98,7 @@ impl Conn {
             )
             .child(div().flex_1().min_h_0().map(|el| {
                 if head.known {
-                    el.child(spark(tail, t.c3, t.acc, 4))
+                    el.child(area(tail, 20.0, Theme::alpha(t.acc, 0.18), t.acc))
                 } else {
                     el.child(text("Not reported by Windows", 12., t.t3))
                 }
@@ -129,53 +110,30 @@ impl Conn {
         let t = self.theme;
         let metric = self.metric;
         let split = matches!(metric, Metric::Cpu | Metric::Gpu | Metric::Ram);
-        let columns: Vec<[f32; 3]> = if split {
-            self.history
-                .iter()
-                .map(|p| p.split[metric as usize])
-                .collect()
+        let (parts, line) = if split {
+            (Some(self.stack(metric)), Vec::new())
         } else {
-            self.line(metric).iter().map(|v| [0.0, *v, 0.0]).collect()
+            (None, self.trace(metric))
         };
-        let progress = self.progress();
+        // Windows on top of the others on top of the chosen: drawn largest
+        // first, each a flat colour.
         let colors: [Rgba; 3] = [t.acc, t.c2, t.c3];
-        let track = t.well;
+        let soft = Theme::alpha(t.acc, 0.22);
+        let (track, edge) = (t.well, t.acc);
         let plot = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
-                let step = bounds.size.width / HISTORY as f32;
-                let empty = HISTORY.saturating_sub(columns.len());
-                for i in 0..HISTORY {
-                    let x = bounds.origin.x + step * i as f32;
-                    let width = step - px(3.);
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(point(x, bounds.origin.y), size(width, bounds.size.height)),
-                            track,
-                        )
-                        .corner_radii(px(5.)),
-                    );
-                    let Some(k) = i.checked_sub(empty) else {
-                        continue;
-                    };
-                    // Each column eases from the value its neighbour held.
-                    let from = columns[k.saturating_sub(1)];
-                    let to = columns[k];
-                    let mut floor = bounds.origin.y + bounds.size.height;
-                    for part in 0..3 {
-                        let value = from[part] + (to[part] - from[part]) * progress;
-                        let height = bounds.size.height * value.clamp(0.0, 1.0);
-                        if height < px(1.5) {
-                            continue;
+                window.paint_quad(fill(bounds, track).corner_radii(px(10.)));
+                match &parts {
+                    Some(parts) => {
+                        for i in (0..3).rev() {
+                            let ink = colors[i].into();
+                            paint_area(window, bounds, &parts[i], HISTORY as f32, ink, None);
                         }
-                        floor -= height;
-                        window.paint_quad(
-                            fill(
-                                Bounds::new(point(x, floor), size(width, height - px(1.))),
-                                colors[part],
-                            )
-                            .corner_radii(px(3.)),
-                        );
+                    }
+                    None => {
+                        let edge = Some(edge.into());
+                        paint_area(window, bounds, &line, HISTORY as f32, soft, edge);
                     }
                 }
             },
@@ -200,10 +158,11 @@ impl Conn {
                 );
             }
         }
+        let drift = self.glide().clamp(-1.0, 0.0) + 1.0;
         let marks = self.marks.iter().rev().take(3).filter_map(|(at, what)| {
-            let age = (self.samples - at) as usize;
-            (age < HISTORY).then(|| {
-                let x = (HISTORY - 1 - age) as f32 / HISTORY as f32;
+            let age = (self.samples - at) as f32 + drift;
+            (age < HISTORY as f32).then(|| {
+                let x = 1.0 - age / HISTORY as f32;
                 div()
                     .absolute()
                     .top_0()
@@ -394,13 +353,19 @@ impl Conn {
                 this.open(Page::Safety);
                 cx.notify();
             }))
-            .child(icon("shield", 24., t.ok))
+            .child(if self.settings.guard_off {
+                icon("alert", 24., t.bad)
+            } else {
+                icon("shield", 24., t.ok)
+            })
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .child(strong(
-                        if self.demo {
+                        if self.settings.guard_off {
+                            "Hang guard is off"
+                        } else if self.demo {
                             "Hang guard"
                         } else {
                             "Hang guard is watching"
@@ -419,7 +384,10 @@ impl Conn {
             .enumerate()
             .map(|(i, app)| {
                 let key = app.key.clone();
-                let summary = self.limits(&app.key).summary();
+                let mut summary = self.limits(&app.key).summary();
+                if self.blocked.contains_key(&app.key) {
+                    summary = format!("Partly blocked. {summary}");
+                }
                 let cell = |name: &'static str, value: String| {
                     div()
                         .flex()

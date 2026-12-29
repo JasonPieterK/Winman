@@ -22,6 +22,26 @@ struct Held {
     handle: OwnedHandle,
     applied: Limits,
     original: Original,
+    /// What Conn itself has set, so it knows what to set back.
+    set_priority: bool,
+    set_cores: bool,
+    set_efficiency: bool,
+    /// The share of a RAM cap last put on this process.
+    ram_share: Option<u64>,
+    /// Windows refused to put it under the app's shared limit.
+    outside_job: bool,
+}
+
+/// Seconds a limit may be missed before Conn says so or tries another way.
+const PATIENCE: u32 = 5;
+
+/// What Conn has found out about one app's limits.
+#[derive(Default)]
+struct Trouble {
+    /// A CPU percentage does not reach it, so cores stand in.
+    use_cores: bool,
+    cpu_over: u32,
+    ram_over: u32,
 }
 
 /// The job of one app. It is never shared, so a limit can always be changed
@@ -40,6 +60,10 @@ pub struct Engine {
     /// Programs already inside their job: id and start time. Windows never
     /// lets a program leave, so this outlives ALL OFF.
     members: HashSet<(u32, u64)>,
+    cores: usize,
+    trouble: HashMap<String, Trouble>,
+    /// Per app, what is not as asked, in words.
+    notes: BTreeMap<String, Vec<String>>,
     frame_caps: HashMap<String, u32>,
     /// Single processes suspended or re-prioritised from their details.
     manual: Manual,
@@ -55,6 +79,9 @@ impl Engine {
             jobs: HashMap::new(),
             held: HashMap::new(),
             members: HashSet::new(),
+            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            trouble: HashMap::new(),
+            notes: BTreeMap::new(),
             frame_caps: HashMap::new(),
             manual: HashMap::new(),
         }
@@ -103,92 +130,26 @@ impl Engine {
 
         // A job whose app wants nothing any more is lifted.
         for (key, app_job) in &mut self.jobs {
-            let now = apps_wanted
-                .get(key.as_str())
-                .map(|(_, l)| l.clone())
-                .unwrap_or_default();
+            if apps_wanted.contains_key(key.as_str()) {
+                continue;
+            }
+            let now = Limits::default();
             if app_job.applied != now {
                 set_job(&app_job.job, &app_job.applied, &now, key, &mut failed);
                 app_job.applied = now;
             }
         }
 
-        for (pid, (app, limits)) in target {
-            if let Entry_::Vacant(slot) = self.held.entry(pid) {
-                let Ok(handle) = apps::open(pid) else {
-                    failed.push(format!("{}: Windows refused access", app.name));
-                    continue;
-                };
-                if apps::is_critical(handle.as_handle()) {
-                    continue;
-                }
-                let original = Original {
-                    pid,
-                    started: apps::started_at(handle.as_handle()).unwrap_or(0),
-                    ..Original::default()
-                };
-                slot.insert(Held {
-                    handle,
-                    applied: Limits::default(),
-                    original,
-                });
-            }
-
-            if limits.needs_job() && !self.jobs.contains_key(&app.key) {
-                let name = format!("Local\\Conn-{}-{}", std::process::id(), app.key);
-                match Job::create(Some(&name)) {
-                    Ok(job) => {
-                        set_job(&job, &Limits::default(), limits, &app.key, &mut failed);
-                        self.jobs.insert(
-                            app.key.clone(),
-                            AppJob {
-                                job,
-                                name,
-                                applied: limits.clone(),
-                            },
-                        );
-                    }
-                    Err(e) => failed.push(format!("{}: {}", app.name, e.message())),
-                }
-            }
-
-            let Some(held) = self.held.get_mut(&pid) else {
-                continue;
-            };
-            if held.applied != *limits {
-                record(held.handle.as_handle(), limits, &mut held.original);
-                // Saved before the change, so a crash can still be undone.
-                save_journal(
-                    &self.journal,
-                    &self.jobs,
-                    &self.held,
-                    &self.manual,
-                    &mut failed,
-                );
-                let Some(held) = self.held.get_mut(&pid) else {
-                    continue;
-                };
-                apply(
-                    held.handle.as_handle(),
-                    &held.applied,
-                    limits,
-                    &held.original,
-                    &app.name,
-                    &mut failed,
-                );
-                held.applied = limits.clone();
-            }
-            if let (Some(app_job), Some(held)) = (self.jobs.get(&app.key), self.held.get(&pid))
-                && self.members.insert((pid, held.original.started))
-                && let Err(e) = app_job.job.assign(held.handle.as_handle())
-            {
-                failed.push(format!(
-                    "{}: shared limit refused, {}",
-                    app.name,
-                    e.message()
-                ));
+        self.trouble
+            .retain(|key, _| apps_wanted.contains_key(key.as_str()));
+        let mut notes = BTreeMap::new();
+        for (app, limits) in apps_wanted.values() {
+            let found = self.apply_app(app, limits, &mut failed);
+            if !found.is_empty() {
+                notes.insert(app.key.clone(), found);
             }
         }
+        self.notes = notes;
 
         self.sync_frame_caps(running, wanted, &mut failed);
         save_journal(
@@ -201,6 +162,222 @@ impl Engine {
         failed.sort();
         failed.dedup();
         failed
+    }
+
+    /// Per app, what Windows is not doing that was asked of it.
+    pub fn notes(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.notes
+    }
+
+    /// Put one app's limits on all its processes and say what did not take.
+    fn apply_app(&mut self, app: &App, limits: &Limits, failed: &mut Vec<String>) -> Vec<String> {
+        let mut notes = Vec::new();
+        let mut closed = 0;
+        for proc in &app.procs {
+            if self.held.contains_key(&proc.pid) {
+                continue;
+            }
+            let Ok(handle) = apps::open(proc.pid) else {
+                closed += 1;
+                continue;
+            };
+            if apps::is_critical(handle.as_handle()) {
+                continue;
+            }
+            let original = Original {
+                pid: proc.pid,
+                started: apps::started_at(handle.as_handle()).unwrap_or(0),
+                ..Original::default()
+            };
+            self.held.insert(
+                proc.pid,
+                Held {
+                    handle,
+                    applied: Limits::default(),
+                    original,
+                    set_priority: false,
+                    set_cores: false,
+                    set_efficiency: false,
+                    ram_share: None,
+                    outside_job: false,
+                },
+            );
+        }
+        if closed > 0 {
+            notes.push(format!(
+                "Windows refuses access to {closed} of {} processes, so nothing applies to them. Run Conn as administrator; a protected program still refuses.",
+                app.procs.len()
+            ));
+        }
+
+        if limits.needs_job() && !self.jobs.contains_key(&app.key) {
+            let name = format!("Local\\Conn-{}-{}", std::process::id(), app.key);
+            match Job::create(Some(&name)) {
+                Ok(job) => {
+                    self.jobs.insert(
+                        app.key.clone(),
+                        AppJob {
+                            job,
+                            name,
+                            applied: Limits::default(),
+                        },
+                    );
+                }
+                Err(e) => failed.push(format!("{}: {}", app.name, e.message())),
+            }
+        }
+
+        let trouble = self.trouble.entry(app.key.clone()).or_default();
+        // Put each process under the shared limits.
+        let mut outside = 0;
+        for proc in &app.procs {
+            let Some(held) = self.held.get_mut(&proc.pid) else {
+                continue;
+            };
+            if let Some(app_job) = self.jobs.get(&app.key)
+                && limits.needs_job()
+                && self.members.insert((proc.pid, held.original.started))
+            {
+                held.outside_job = app_job.job.assign(held.handle.as_handle()).is_err();
+            }
+            outside += u32::from(held.outside_job);
+        }
+        if outside > 0 && limits.cpu < 100 {
+            trouble.use_cores = true;
+        }
+
+        // A job that does not reach the whole app must not cap CPU as well as
+        // the cores that stand in for it.
+        if let Some(app_job) = self.jobs.get_mut(&app.key) {
+            let mut wanted = limits.clone();
+            if trouble.use_cores {
+                wanted.cpu = 100;
+            }
+            set_job(&app_job.job, &app_job.applied, &wanted, &app.name, failed);
+            app_job.applied = wanted;
+        }
+
+        let stand_in = (limits.cpu < 100 && trouble.use_cores).then(|| {
+            let mask = crate::plan::cores_for(limits.cpu, self.cores);
+            match mask & limits.cores {
+                // The chosen cores and the stand-in ones do not overlap.
+                0 => mask,
+                both => both,
+            }
+        });
+        let shares = limits.ram_loaded.map(|cap| {
+            let used: Vec<u64> = app.procs.iter().map(|p| p.ram).collect();
+            crate::plan::shares(cap, &used)
+        });
+        if shares.is_some() {
+            let _ = process::enable_working_set_privilege();
+        }
+
+        for (index, proc) in app.procs.iter().enumerate() {
+            let Some(held) = self.held.get_mut(&proc.pid) else {
+                continue;
+            };
+            let share = shares.as_ref().map(|s| s[index]);
+            record(held.handle.as_handle(), limits, &mut held.original);
+            if stand_in.is_some() && held.original.affinity.is_none() {
+                held.original.affinity =
+                    apps::affinity(held.handle.as_handle()).map(|(own, _)| own as u64);
+            }
+            if share.is_some() {
+                held.original.ram_loaded = true;
+            }
+        }
+        // Saved before any change, so a crash can still be undone.
+        save_journal(&self.journal, &self.jobs, &self.held, &self.manual, failed);
+
+        let mut refused: BTreeMap<&str, u32> = BTreeMap::new();
+        for (index, proc) in app.procs.iter().enumerate() {
+            let Some(held) = self.held.get_mut(&proc.pid) else {
+                continue;
+            };
+            if held.applied != *limits {
+                apply(
+                    held.handle.as_handle(),
+                    &held.applied,
+                    limits,
+                    &held.original,
+                    &app.name,
+                    failed,
+                );
+                held.applied = limits.clone();
+            }
+            enforce(
+                held,
+                limits,
+                stand_in,
+                shares.as_ref().map(|s| s[index]),
+                &mut refused,
+            );
+        }
+        for (what, count) in refused {
+            notes.push(format!(
+                "Windows refused the {what} for {count} of {} processes.",
+                app.procs.len()
+            ));
+        }
+
+        // Look at what the app really does, whatever Windows answered.
+        let trouble = self.trouble.entry(app.key.clone()).or_default();
+        if limits.cpu < 100 {
+            let allowed = match stand_in {
+                Some(mask) => mask.count_ones() as f32 / self.cores as f32 * 100.0,
+                None => limits.cpu as f32,
+            };
+            trouble.cpu_over = if app.cpu > allowed + 8.0 {
+                trouble.cpu_over + 1
+            } else {
+                0
+            };
+            if trouble.cpu_over >= PATIENCE && !trouble.use_cores {
+                trouble.use_cores = true;
+                trouble.cpu_over = 0;
+            }
+            if let Some(mask) = stand_in {
+                notes.push(format!(
+                    "Windows will not hold this app to a CPU percentage (it walls off its own processes), so Conn holds it to {} of {} cores instead, about {:.0}%.",
+                    mask.count_ones(),
+                    self.cores,
+                    allowed
+                ));
+            }
+            if trouble.cpu_over >= PATIENCE {
+                notes.push(format!(
+                    "The CPU limit is not holding: it uses {:.0}%.",
+                    app.cpu
+                ));
+            }
+        }
+        if let Some(cap) = limits.ram_loaded {
+            trouble.ram_over = if app.ram > cap + cap / 4 {
+                trouble.ram_over + 1
+            } else {
+                0
+            };
+            if trouble.ram_over >= PATIENCE {
+                notes.push(format!(
+                    "Windows is not holding the RAM cap: it still has {} MB in RAM.",
+                    app.ram / (1024 * 1024)
+                ));
+            }
+        }
+        if outside > 0 && limits.ram_total.is_some() {
+            notes.push(format!(
+                "The RAM total cap cannot reach {outside} of {} processes.",
+                app.procs.len()
+            ));
+        }
+        if outside > 0 && limits.upload.is_some() {
+            notes.push(format!(
+                "The upload cap cannot reach {outside} of {} processes.",
+                app.procs.len()
+            ));
+        }
+        notes
     }
 
     fn sync_frame_caps(
@@ -260,6 +437,8 @@ impl Engine {
             put_back(held.handle.as_handle(), &held.original, &mut failed);
         }
         self.frame_caps.clear();
+        self.trouble.clear();
+        self.notes.clear();
         for (_, (handle, original)) in self.manual.drain() {
             put_back(handle.as_handle(), &original, &mut failed);
         }
@@ -421,24 +600,6 @@ fn apply(
             failed.push(format!("{name}: {what} refused, {}", e.message()));
         }
     };
-    if old.priority != new.priority {
-        let level = if new.priority == NORMAL {
-            original.class.unwrap_or(NORMAL)
-        } else {
-            new.priority
-        };
-        check("priority", apps::set_class(process, level));
-    }
-    if old.cores != new.cores {
-        let mask = if new.cores == 0 {
-            original.affinity
-        } else {
-            Some(new.cores)
-        };
-        if let Some(mask) = mask {
-            check("cores", apps::set_affinity(process, mask as usize));
-        }
-    }
     if old.gpu != new.gpu {
         let class = if new.gpu == GPU_NORMAL {
             original.gpu.unwrap_or(GPU_CLASSES[GPU_NORMAL])
@@ -446,10 +607,6 @@ fn apply(
             GPU_CLASSES[new.gpu]
         };
         check("GPU priority", apps::set_gpu_class(process, class));
-    }
-    if old.efficiency != new.efficiency {
-        let on = new.efficiency || original.efficiency.unwrap_or(false);
-        check("efficiency mode", apps::set_efficiency(process, on));
     }
     if old.ram_low != new.ram_low {
         check(
@@ -465,15 +622,83 @@ fn apply(
         };
         check("disk priority", apps::set_io_priority(process, level));
     }
-    if old.ram_loaded != new.ram_loaded {
-        let _ = process::enable_working_set_privilege();
-        match new.ram_loaded {
-            Some(max) => check("RAM cap", process::cap_loaded_memory(process, max as usize)),
-            None => check("RAM cap", process::release_loaded_memory(process)),
-        }
-    }
     if old.paused != new.paused {
         check("pause", process::set_paused(process, new.paused));
+    }
+}
+
+/// The settings a program may undo by itself, checked every time and put back.
+fn enforce(
+    held: &mut Held,
+    limits: &Limits,
+    stand_in: Option<u64>,
+    share: Option<u64>,
+    refused: &mut BTreeMap<&str, u32>,
+) {
+    let handle = held.handle.as_handle();
+    let mut check = |what: &'static str, r: windows::core::Result<()>| {
+        if r.is_err() {
+            *refused.entry(what).or_default() += 1;
+        }
+        r.is_ok()
+    };
+
+    if limits.priority != NORMAL {
+        if apps::class(handle) != Some(limits.priority) {
+            held.set_priority |= check("CPU priority", apps::set_class(handle, limits.priority));
+        }
+    } else if held.set_priority {
+        let back = held.original.class.unwrap_or(NORMAL);
+        held.set_priority = !check("CPU priority", apps::set_class(handle, back));
+    }
+
+    let cores = stand_in.or((limits.cores != 0).then_some(limits.cores));
+    let now = apps::affinity(handle).map(|(own, _)| own as u64);
+    match cores {
+        Some(mask) => {
+            if now != Some(mask) {
+                held.set_cores |= check("cores", apps::set_affinity(handle, mask as usize));
+            }
+        }
+        None => {
+            if held.set_cores
+                && let Some(back) = held.original.affinity
+            {
+                held.set_cores = !check("cores", apps::set_affinity(handle, back as usize));
+            }
+        }
+    }
+
+    if limits.efficiency {
+        if !apps::efficiency(handle) {
+            held.set_efficiency |= check("efficiency mode", apps::set_efficiency(handle, true));
+        }
+    } else if held.set_efficiency {
+        let back = held.original.efficiency.unwrap_or(false);
+        held.set_efficiency = !check("efficiency mode", apps::set_efficiency(handle, back));
+    }
+
+    match share {
+        Some(share) => {
+            // Windows is told again only when the share moved by a tenth.
+            let moved = held
+                .ram_share
+                .is_none_or(|old| old.abs_diff(share) > old / 10);
+            if moved
+                && check(
+                    "RAM cap",
+                    process::cap_loaded_memory(handle, share as usize),
+                )
+            {
+                held.ram_share = Some(share);
+            }
+        }
+        None => {
+            if held.ram_share.is_some() && check("RAM cap", process::release_loaded_memory(handle))
+            {
+                held.ram_share = None;
+            }
+        }
     }
 }
 
@@ -490,7 +715,7 @@ fn set_job(job: &Job, old: &Limits, new: &Limits, group: &str, failed: &mut Vec<
     if old.ram_total != new.ram_total {
         check(
             "memory cap",
-            job.memory_cap(new.ram_total.map(|b| b as usize)),
+            job.group_memory_cap(new.ram_total.map(|b| b as usize)),
         );
     }
     if old.upload != new.upload {

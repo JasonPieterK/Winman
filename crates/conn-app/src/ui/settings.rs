@@ -176,6 +176,12 @@ impl Conn {
             },
             cx,
         );
+        let guard = self.on_off(
+            "set-guard",
+            !self.settings.guard_off,
+            |this, on| this.ask_guard(on),
+            cx,
+        );
         let monitor = button(&t, "set-mini", "window", "Open", Look::Quiet)
             .h(px(36.))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -216,6 +222,12 @@ impl Conn {
                 "Warn when nearly full",
                 "A Windows notice after 30 seconds over 90% CPU or memory.",
                 alerts,
+            ))
+            .child(self.setting(
+                "shield",
+                "Hang guard",
+                "Lets go by itself if the PC hangs or runs out of memory.",
+                guard,
             ))
             .child(self.setting(
                 "bolt",
@@ -609,7 +621,10 @@ impl Conn {
         if settings.light != self.theme.light {
             self.switch_theme();
         }
+        // A backup never switches the hang guard off without the warning.
+        let guard_off = self.settings.guard_off;
         self.settings = settings;
+        self.settings.guard_off = guard_off;
         self.saved = apps;
         // Imported values wait for the next start, or for Use.
         self.applied = self.saved.keys().cloned().collect();

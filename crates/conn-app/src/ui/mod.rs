@@ -4,6 +4,7 @@ mod check;
 mod controls;
 mod history;
 mod keep;
+mod live;
 mod mini;
 mod network;
 mod overview;
@@ -36,8 +37,8 @@ use conn_core::{App as PcApp, Connection, Kind, Limits, Machine, Reading};
 use futures::StreamExt;
 use gpui::{
     AnimationExt as _, AnyElement, App, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent,
-    ObjectFit, RenderImage, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    div, img, prelude::*, px, size,
+    RenderImage, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
+    prelude::*, px, size,
 };
 
 use self::theme::Theme;
@@ -50,8 +51,9 @@ use crate::worker::{self, Command, Event, Tool, Tray, Watch};
 /// The key under which all other apps share limits. Matches the engine.
 pub const OTHERS: &str = "*others";
 const HISTORY: usize = 60;
+/// How often the graphs are redrawn while the window is in front.
+const FRAME: Duration = Duration::from_millis(33);
 const KEEP_FOR: Duration = Duration::from_secs(15);
-const TWEEN: Duration = Duration::from_millis(320);
 /// The official releases of the sensor driver.
 const DRIVER_PAGE: &str = "https://github.com/namazso/PawnIO.Setup/releases";
 
@@ -219,6 +221,7 @@ enum Dialog {
     },
     Cut(Connection),
     GetDriver,
+    GuardOff,
     End {
         pids: Vec<u32>,
         name: String,
@@ -243,7 +246,6 @@ type Plan = (BTreeMap<String, Limits>, Vec<String>);
 
 pub struct Conn {
     pub theme: Theme,
-    background: Arc<RenderImage>,
     commands: Sender<Command>,
     pub demo: bool,
     pub elevated: bool,
@@ -253,6 +255,11 @@ pub struct Conn {
     pub apps: Vec<PcApp>,
     pub icons: HashMap<String, Arc<RenderImage>>,
     pub history: VecDeque<Point>,
+    live: live::Frames,
+    /// Per app, the controls Windows is blocking right now.
+    pub blocked: BTreeMap<String, Vec<String>>,
+    /// The window is in front and shows a graph, so it redraws all the time.
+    gliding: bool,
     /// Per app: CPU %, GPU %, RAM bytes.
     pub app_history: HashMap<String, VecDeque<(f32, f32, u64)>>,
     /// Control changes and guard actions, by sample number.
@@ -362,7 +369,6 @@ impl Conn {
         let elevated = true;
         let mut this = Self {
             theme,
-            background: theme::background(&theme),
             commands,
             demo: options.demo,
             elevated,
@@ -372,6 +378,9 @@ impl Conn {
             apps: Vec::new(),
             icons: HashMap::new(),
             history: VecDeque::new(),
+            live: VecDeque::new(),
+            blocked: BTreeMap::new(),
+            gliding: false,
             app_history: HashMap::new(),
             marks: Vec::new(),
             samples: 0,
@@ -467,6 +476,9 @@ impl Conn {
             crate::tray::hotkey(true);
         }
         this.send(Command::Watch(this.page.watch()));
+        if this.settings.guard_off {
+            this.send(Command::Guard(false));
+        }
         if !this.demo && SOURCE.configured() && !this.settings.no_update_check {
             this.update = updater::State::Checking;
             this.send(Command::CheckUpdate {
@@ -476,6 +488,21 @@ impl Conn {
         if this.settings.cpu_sensor {
             this.send(Command::CpuSensor(true));
         }
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(FRAME).await;
+                let redraw = this.update(cx, |this, cx| {
+                    if this.gliding {
+                        cx.notify();
+                    }
+                });
+                if redraw.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         // Tell the guard the window still answers, and run the undo countdown.
         cx.spawn(async move |this, cx| {
@@ -555,6 +582,7 @@ impl Conn {
                 }
             }
             Event::Sample { reading, apps } => self.sample(reading, apps),
+            Event::Pulse { pulse, at } => self.take_pulse(pulse, at),
             Event::Icons(icons) => self.icons.extend(icons),
             Event::Refused(list) => {
                 if let Some(first) = list.first() {
@@ -569,6 +597,18 @@ impl Conn {
                         }
                     }
                 }
+            }
+            Event::Blocked(blocked) => {
+                for (key, lines) in &blocked {
+                    for line in lines {
+                        if !self.blocked.get(key).is_some_and(|l| l.contains(line)) {
+                            let name = self.app(key).map_or(key.as_str(), |a| &a.name);
+                            let line = format!("{name}: {line}");
+                            self.note(&line);
+                        }
+                    }
+                }
+                self.blocked = blocked;
             }
             Event::Cleared(why) => {
                 self.wanted.clear();
@@ -736,13 +776,24 @@ impl Conn {
         }
     }
 
-    pub fn progress(&self) -> f32 {
-        let p = (self.tween_from.elapsed().as_secs_f32() / TWEEN.as_secs_f32()).min(1.0);
-        1.0 - (1.0 - p).powi(3)
+    /// Turning it off asks first.
+    pub fn ask_guard(&mut self, on: bool) {
+        if on {
+            self.set_guard(true);
+        } else if !self.settings.guard_off {
+            self.dialog = Some(Dialog::GuardOff);
+        }
     }
 
-    pub fn tweening(&self) -> bool {
-        self.tween_from.elapsed() < TWEEN
+    fn set_guard(&mut self, on: bool) {
+        self.settings.guard_off = !on;
+        self.send(Command::Guard(on));
+        self.note(if on {
+            "Hang guard turned on"
+        } else {
+            "Hang guard turned off"
+        });
+        self.store_settings();
     }
 
     /// True while something that can crash or freeze is on.
@@ -847,6 +898,7 @@ impl Conn {
                 self.keep = Some((Instant::now() + KEEP_FOR, before));
             }
             Some(Dialog::Service { name, action }) => self.do_service(&name, action),
+            Some(Dialog::GuardOff) => self.set_guard(false),
             Some(Dialog::DeleteStartup { place, name, title }) => {
                 self.note(&format!("Deleted the startup entry {title}"));
                 self.send(Command::DeleteStartup { place, name });
@@ -976,7 +1028,6 @@ impl Conn {
         } else {
             theme::light()
         };
-        self.background = theme::background(&self.theme);
         self.settings.light = self.theme.light;
         self.store_settings();
     }
@@ -1227,6 +1278,29 @@ impl Conn {
                         .border_color(t.line)
                         .child(icon("flask", 14., t.t3))
                         .child(text("Sample data, nothing changes", 12., t.t3)),
+                )
+            })
+            .when(self.settings.guard_off, |el| {
+                el.child(
+                    div()
+                        .id("guard-off")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(30.))
+                        .px(px(12.))
+                        .rounded(px(15.))
+                        .border_1()
+                        .border_color(t.bad)
+                        .bg(t.badbg)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open(Page::Safety);
+                            cx.notify();
+                        }))
+                        .child(icon("alert", 14., t.bad))
+                        .child(strong("Hang guard off", 12., t.t1)),
                 )
             })
             .when(!self.demo && !self.elevated, |el| {
@@ -1523,6 +1597,19 @@ impl Conn {
                 "Anti-cheat may object. FACEIT has blocked older PawnIO versions, and Conn could not confirm that Fortnite's Easy Anti-Cheat accepts it. Remove it from Windows' list of apps if a game complains.",
                 "Open the page",
             ),
+            Dialog::GuardOff => (
+                "Turn the hang guard off?".to_owned(),
+                vec![
+                    row(
+                        "hourglass",
+                        "Stops letting go by itself",
+                        "Hang or full memory",
+                    ),
+                    row("power", "Still works", "Ctrl+Alt+0, ALL OFF"),
+                ],
+                "A limit that is too hard can freeze the PC and nothing will lift it for you. You may have to hold the power button and lose unsaved work.",
+                "Turn it off",
+            ),
             Dialog::Cut(connection) => (
                 "Cut this connection?".to_owned(),
                 vec![row(
@@ -1568,6 +1655,8 @@ impl Conn {
         // Only control changes come back by themselves.
         let footer = if matches!(dialog, Dialog::GameCheck { .. }) {
             "Everything goes back when the check ends. ALL OFF stops it."
+        } else if matches!(dialog, Dialog::GuardOff) {
+            "It stays off until you turn it on again."
         } else if matches!(dialog, Dialog::GetDriver) {
             "You install it yourself. Conn never installs a driver."
         } else if !matches!(dialog, Dialog::Change { .. } | Dialog::GiveAll { .. }) {
@@ -1854,9 +1943,11 @@ impl Conn {
 
 impl Render for Conn {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.page == Page::Overview && self.tweening() {
-            window.request_animation_frame();
-        }
+        self.gliding = window.is_window_active()
+            && matches!(
+                self.page,
+                Page::Overview | Page::Controls | Page::Performance
+            );
         let t = self.theme;
         let body = match self.page {
             Page::Overview => self.overview(window.viewport_size().height, cx),
@@ -1898,14 +1989,6 @@ impl Render for Conn {
                     }
                 },
             ))
-            .child(
-                img(self.background.clone())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Fill),
-            )
             .child(
                 div()
                     .relative()

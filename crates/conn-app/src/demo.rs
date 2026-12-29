@@ -2,6 +2,7 @@
 
 use conn_core::power::Plan;
 use conn_core::procs::Info;
+use conn_core::pulse::Pulse;
 use conn_core::{App, Kind, Proc, Reading};
 
 const GB: u64 = 1024 * 1024 * 1024;
@@ -51,6 +52,26 @@ const ROWS: &[Row] = &[
     ("system", "System", Kind::Windows, 1, 2.6, 20, 0.0, 3),
     ("msmpeng.exe", "MsMpEng", Kind::Shield, 1, 0.7, 260, 0.0, 1),
 ];
+
+pub fn pulse(second: f32) -> Pulse {
+    let tick = (second + 60.0).max(0.0);
+    let (a, _) = sample(tick as u64);
+    let (b, _) = sample(tick as u64 + 1);
+    let part = tick.fract();
+    let mix = |from: f32, to: f32| from + (to - from) * part;
+    // A little quick movement on top, as a real PC has.
+    let shake = 1.0 + 0.06 * (second * 5.3).sin() * (second * 1.9).cos();
+    Pulse {
+        cpu: (mix(a.cpu, b.cpu) * shake).clamp(0.0, 100.0),
+        ram: a.ram,
+        gpu: a
+            .gpu
+            .map(|g| (mix(g, b.gpu.unwrap_or(g)) * shake).clamp(0.0, 100.0)),
+        vram: a.vram,
+        disk: (mix(a.disk as f32, b.disk as f32) * shake) as u64,
+        net: (mix(a.net as f32, b.net as f32) * shake) as u64,
+    }
+}
 
 pub fn sample(tick: u64) -> (Reading, Vec<App>) {
     let wave = |phase: f32| 1.0 + 0.18 * ((tick as f32 * 0.23 + phase).sin());

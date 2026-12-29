@@ -7,11 +7,13 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL,
     JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_NET_RATE_CONTROL_ENABLE,
-    JOB_OBJECT_NET_RATE_CONTROL_FLAGS, JOB_OBJECT_NET_RATE_CONTROL_MAX_BANDWIDTH,
-    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOBOBJECT_NET_RATE_CONTROL_INFORMATION,
-    JOBOBJECTINFOCLASS, JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+    JOB_OBJECT_NET_RATE_CONTROL_ENABLE, JOB_OBJECT_NET_RATE_CONTROL_FLAGS,
+    JOB_OBJECT_NET_RATE_CONTROL_MAX_BANDWIDTH, JOB_OBJECT_UILIMIT_READCLIPBOARD,
+    JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOBOBJECT_NET_RATE_CONTROL_INFORMATION, JOBOBJECTINFOCLASS, JobObjectBasicUIRestrictions,
+    JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation,
     JobObjectNetRateControlInformation, OpenJobObjectW, SetInformationJobObject,
     TerminateJobObject,
 };
@@ -94,6 +96,27 @@ impl Job {
             info.ProcessMemoryLimit = limit;
         }
         self.set(JobObjectExtendedLimitInformation, &info)
+    }
+
+    /// Most memory all programs in the job may reserve together. `None` lifts
+    /// it. What they already hold stays.
+    pub fn group_memory_cap(&self, bytes: Option<usize>) -> Result<()> {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        if let Some(limit) = bytes {
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.JobMemoryLimit = limit;
+        }
+        self.set(JobObjectExtendedLimitInformation, &info)
+    }
+
+    /// Keep programs in the job from reading the clipboard. A job with such a
+    /// limit cannot be nested under another, which the tests use to act like a
+    /// program that walls itself off.
+    pub fn restrict_windows(&self) -> Result<()> {
+        let info = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+            UIRestrictionsClass: JOB_OBJECT_UILIMIT_READCLIPBOARD,
+        };
+        self.set(JobObjectBasicUIRestrictions, &info)
     }
 
     /// Cap on outgoing network bytes per second. `None` lifts it.

@@ -6,7 +6,7 @@ use conn_core::Machine;
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
 use super::theme::Theme;
-use super::widgets::{card, gigabytes, icon, net_rate, rate, spark, strong, text};
+use super::widgets::{area, card, gigabytes, icon, net_rate, rate, spaced, strong, text};
 use super::{Conn, Metric};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -48,23 +48,19 @@ impl Conn {
         self.machine = machine;
     }
 
-    /// A device's last minute, 0..1.
-    fn device_line(&self, device: &Device) -> Vec<f32> {
-        let metric = |m: Metric, top: f64| -> Vec<f32> {
-            self.history
-                .iter()
-                .map(|p| (p.total[m as usize] / top.max(1.0)) as f32)
-                .collect()
-        };
+    /// A device's last minute, as (age in seconds, 0..1 of its top).
+    fn device_line(&self, device: &Device) -> Vec<(f32, f32)> {
         match device {
-            Device::Cpu => metric(Metric::Cpu, 100.0),
-            Device::Gpu => metric(Metric::Gpu, 100.0),
-            Device::Memory => metric(Metric::Ram, self.reading.ram_total as f64),
+            Device::Cpu => self.trace(Metric::Cpu),
+            Device::Gpu => self.trace(Metric::Gpu),
+            Device::Memory => self.trace(Metric::Ram),
+            // One disk or adapter is read once a second.
             Device::Disk(key) | Device::Net(key) => {
                 self.device_lines.get(key).map_or_else(Vec::new, |line| {
                     // Rates have no top, so the busiest second sets it.
                     let top = line.iter().copied().fold(1_000_000.0, f32::max);
-                    line.iter().map(|v| v / top).collect()
+                    let shares: Vec<f32> = line.iter().map(|v| v / top).collect();
+                    spaced(&shares, 1.0, self.glide())
                 })
             }
         }
@@ -81,8 +77,7 @@ impl Conn {
     ) -> AnyElement {
         let t = self.theme;
         let on = self.device == device;
-        let line = self.device_line(&device);
-        let tail = line[line.len().saturating_sub(24)..].to_vec();
+        let tail = self.device_line(&device);
         div()
             .id(("device", i))
             .flex()
@@ -111,13 +106,12 @@ impl Conn {
                     .child(strong(name, 13.5, t.t1).truncate())
                     .child(text(value, 12., t.t3).truncate()),
             )
-            .child(
-                div()
-                    .w(px(74.))
-                    .h(px(34.))
-                    .flex_none()
-                    .child(spark(tail, t.c3, t.acc, 4)),
-            )
+            .child(div().w(px(74.)).h(px(34.)).flex_none().child(area(
+                tail,
+                24.0,
+                Theme::alpha(t.acc, 0.18),
+                t.acc,
+            )))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.device = device.clone();
                 cx.notify();
@@ -378,11 +372,11 @@ impl Conn {
                     .child(text(sub, 13., t.t3).flex_1().min_w_0().truncate())
                     .child(text("last 60 seconds", 12., t.t3)),
             )
-            .child(div().flex_1().min_h_0().child(spark(
+            .child(div().flex_1().min_h_0().child(area(
                 self.device_line(&device),
-                t.c3,
+                60.0,
+                Theme::alpha(t.acc, 0.18),
                 t.acc,
-                6,
             )));
 
         let mut right = div()
@@ -424,7 +418,12 @@ impl Conn {
                             ))
                             .child(strong(format!("{now:.0}%"), 11.5, t.t1)),
                     )
-                    .child(div().h(px(26.)).child(spark(tail, t.c3, t.acc, 3)))
+                    .child(div().h(px(26.)).child(area(
+                        spaced(&tail, 1.0, self.glide()),
+                        19.0,
+                        Theme::alpha(t.acc, 0.18),
+                        t.acc,
+                    )))
             });
             right = right.child(
                 card(&t)

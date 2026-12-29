@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::theme::{self, Theme};
-use super::widgets::{Look, button, card, gigabytes, icon, net_rate, spark, strong, text};
+use super::widgets::{Look, area, button, card, gigabytes, icon, net_rate, spaced, strong, text};
 use super::{Conn, Dialog, Lever, OTHERS};
 
 const TRACK: f32 = 120.0;
@@ -122,17 +122,12 @@ impl Conn {
                 "Caution",
                 "Share of the whole PC. Low values stutter.",
             ),
-            Lever::RamLoaded => (
-                "RAM in use",
-                "ram",
-                "Danger",
-                "Cap per process. The app gets slower.",
-            ),
+            Lever::RamLoaded => ("RAM in use", "ram", "Danger", "Whole app. It gets slower."),
             Lever::RamTotal => (
                 "RAM total",
                 "layers",
                 "Danger",
-                "Hard cap per process. It can crash.",
+                "Whole app stops growing. It can crash.",
             ),
             Lever::Frames => (
                 "Frame cap",
@@ -631,7 +626,12 @@ impl Conn {
                         .child(strong(name, 13.5, t.t2).flex_1())
                         .child(strong(value, 21., t.t1)),
                 )
-                .child(div().flex_1().min_h_0().child(spark(line, t.c3, t.acc, 4)))
+                .child(div().flex_1().min_h_0().child(area(
+                    spaced(&line, 1.0, self.glide()),
+                    29.0,
+                    Theme::alpha(t.acc, 0.18),
+                    t.acc,
+                )))
         };
         let mut column = div()
             .flex()
@@ -846,6 +846,23 @@ impl Conn {
                     .bg(t.well)
                     .child(icon(glyph, 17., t.acct))
                     .child(text(words, 13., t.t1).min_w_0().truncate()),
+            );
+        }
+        for words in self.blocked.get(&key).into_iter().flatten() {
+            center = center.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_start()
+                    .gap(px(10.))
+                    .py(px(10.))
+                    .px(px(16.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(t.bad)
+                    .bg(t.badbg)
+                    .child(icon("lock", 17., t.bad))
+                    .child(text(words.clone(), 13., t.t1).flex_1().min_w_0()),
             );
         }
         let levers = [

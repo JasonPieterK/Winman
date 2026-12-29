@@ -3,11 +3,11 @@
 
 use std::net::{TcpListener, TcpStream};
 
-use conn_core::Sampler;
 use conn_core::journal::Journal;
 use conn_core::services::{Action, State};
 use conn_core::startup::Place;
 use conn_core::win::{engine, machine, net, services, startup, tools};
+use conn_core::{App, Kind, Limits, Sampler};
 
 #[test]
 fn services_are_listed_and_locks_hold() {
@@ -247,4 +247,118 @@ fn memory_and_disk_readings_make_sense() {
     // Only checked for not failing: virtual drives report neither.
     machine::efficiency_cores();
     machine::drive_health(r"C:\");
+}
+
+/// A process that writes into this many megabytes and then waits.
+fn memory_user(megabytes: u32) -> std::process::Child {
+    let script = format!(
+        "$a = New-Object byte[] ({megabytes}MB); \
+         for ($i = 0; $i -lt $a.Length; $i += 4096) {{ $a[$i] = 1 }}; \
+         Start-Sleep -Seconds 120"
+    );
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", &script])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// The sample's entry for these processes, as one app.
+fn app_of(sampler: &mut Sampler, pids: &[u32]) -> App {
+    let (_, apps) = sampler.sample();
+    let procs: Vec<_> = apps
+        .iter()
+        .flat_map(|a| a.procs.iter())
+        .filter(|p| pids.contains(&p.pid))
+        .cloned()
+        .collect();
+    assert_eq!(procs.len(), pids.len());
+    App {
+        key: "conn-test-memory".to_owned(),
+        name: "Test".to_owned(),
+        exe: None,
+        kind: Kind::App,
+        cpu: procs.iter().map(|p| p.cpu).sum(),
+        ram: procs.iter().map(|p| p.ram).sum(),
+        disk: 0,
+        gpu: None,
+        procs,
+    }
+}
+
+#[test]
+fn a_ram_cap_is_on_the_whole_app_and_lowers_what_it_shows() {
+    const MB: u64 = 1024 * 1024;
+    let mut children = [memory_user(300), memory_user(300)];
+    let pids: Vec<u32> = children.iter().map(std::process::Child::id).collect();
+    let mut sampler = Sampler::new();
+    let mut before = app_of(&mut sampler, &pids);
+    for _ in 0..60 {
+        if before.ram > 600 * MB {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        before = app_of(&mut sampler, &pids);
+    }
+    assert!(before.ram > 600 * MB, "{}", before.ram / MB);
+
+    let journal = std::env::temp_dir().join(format!("conn-ram-{}.txt", std::process::id()));
+    let mut engine = engine::Engine::new(journal.clone());
+    let limits = Limits {
+        ram_loaded: Some(256 * MB),
+        ..Limits::default()
+    };
+    let wanted = std::collections::BTreeMap::from([(before.key.clone(), limits)]);
+    let failed = engine.sync(std::slice::from_ref(&before), &wanted, &[]);
+    assert!(failed.is_empty(), "{failed:?}");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let after = app_of(&mut sampler, &pids);
+    assert!(after.ram < 320 * MB, "{}", after.ram / MB);
+    assert!(engine.release_all().is_empty());
+
+    for child in &mut children {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    let _ = std::fs::remove_file(journal);
+}
+
+#[test]
+fn a_cpu_limit_falls_back_to_cores_where_a_percentage_cannot_reach() {
+    let cores = std::thread::available_parallelism().unwrap().get();
+    let mut child = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 120"])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    // A program already in a job that limits its windows cannot join Conn's,
+    // which is what browsers do to their own processes.
+    let wall = conn_power::job::Job::create(None).unwrap();
+    wall.restrict_windows().unwrap();
+    let handle = conn_power::apps::open(pid).unwrap();
+    wall.assign(std::os::windows::io::AsHandle::as_handle(&handle))
+        .unwrap();
+
+    let mut sampler = Sampler::new();
+    let app = app_of(&mut sampler, &[pid]);
+    let journal = std::env::temp_dir().join(format!("conn-cpu-{}.txt", std::process::id()));
+    let mut engine = engine::Engine::new(journal.clone());
+    let limits = Limits {
+        cpu: 50,
+        ..Limits::default()
+    };
+    let wanted = std::collections::BTreeMap::from([(app.key.clone(), limits)]);
+    engine.sync(std::slice::from_ref(&app), &wanted, &[]);
+    let (mask, _) =
+        conn_power::apps::affinity(std::os::windows::io::AsHandle::as_handle(&handle)).unwrap();
+    assert_eq!(mask.count_ones() as usize, (cores * 50 + 50) / 100);
+    assert!(engine.notes()[&app.key][0].contains("cores"));
+
+    assert!(engine.release_all().is_empty());
+    let (mask, _) =
+        conn_power::apps::affinity(std::os::windows::io::AsHandle::as_handle(&handle)).unwrap();
+    assert_eq!(mask.count_ones() as usize, cores);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let _ = std::fs::remove_file(journal);
 }

@@ -546,7 +546,10 @@ impl Conn {
         });
         let tile = self.app_tile(&row.key, 24.);
         let indent = f32::from(row.depth.min(12)) * 18.0;
-        let summary = self.limits(&row.key).summary();
+        let mut summary = self.limits(&row.key).summary();
+        if self.blocked.contains_key(&row.key) {
+            summary = format!("Partly blocked. {summary}");
+        }
         let locked = match row.kind {
             Kind::Windows => Some("Windows"),
             Kind::Shield => Some("Security"),

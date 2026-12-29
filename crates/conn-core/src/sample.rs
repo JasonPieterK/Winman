@@ -256,6 +256,41 @@ impl Sampler {
         self.reader.read(known)
     }
 
+    /// Which processes are helpers of another app.
+    fn owners(&self) -> HashMap<u32, u32> {
+        let facts: Vec<(u32, u32, u64, String, String, bool)> = self
+            .system
+            .processes()
+            .iter()
+            .filter(|(_, p)| p.thread_kind().is_none())
+            .map(|(pid, p)| {
+                let name = p.name().to_string_lossy().to_ascii_lowercase();
+                let exe = p.exe();
+                let folder = exe
+                    .and_then(|e| e.parent())
+                    .map(|f| f.display().to_string().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let ordinary = classify::kind(&name, exe) == Kind::App;
+                let parent = p.parent().map_or(0, |p| p.as_u32());
+                (pid.as_u32(), parent, p.start_time(), name, folder, ordinary)
+            })
+            .collect();
+        let members: Vec<crate::plan::Member> = facts
+            .iter()
+            .map(
+                |(pid, parent, started, name, folder, ordinary)| crate::plan::Member {
+                    pid: *pid,
+                    parent: *parent,
+                    started: *started,
+                    name,
+                    folder,
+                    ordinary: *ordinary,
+                },
+            )
+            .collect();
+        crate::plan::owners(&members)
+    }
+
     pub fn sample(&mut self) -> (Reading, Vec<App>) {
         let seconds = self.last.elapsed().as_secs_f64().max(0.001);
         self.last = Instant::now();
@@ -315,6 +350,7 @@ impl Sampler {
         }
 
         let cores = self.logical_cores() as f32;
+        let owners = self.owners();
         let mut apps: BTreeMap<String, App> = BTreeMap::new();
         for (pid, process) in self.system.processes() {
             // Linux lists threads as processes; Windows does not.
@@ -337,6 +373,14 @@ impl Sampler {
                     .map(|_| gpu_by_pid.get(&pid).copied().unwrap_or(0.0)),
             };
             reading.disk += proc.disk;
+            // A helper is counted with the app that started it.
+            let owner = owners
+                .get(&pid)
+                .and_then(|o| self.system.process(sysinfo::Pid::from_u32(*o)));
+            let (file, process) = match owner {
+                Some(owner) => (owner.name().to_string_lossy().into_owned(), owner),
+                None => (file, process),
+            };
             let exe = process.exe().map(PathBuf::from);
             let key = file.to_ascii_lowercase();
             let app = apps.entry(key.clone()).or_insert_with(|| App {

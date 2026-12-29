@@ -30,8 +30,36 @@ impl Conn {
         };
         let panel = || card(&t).p(px(20.)).gap(px(10.)).min_w_0();
 
+        let off = self.settings.guard_off;
         let guard = panel()
-            .child(title("shield", "Hang guard"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(title("shield", "Hang guard"))
+                    .child(
+                        button(
+                            &t,
+                            "guard-switch",
+                            if off { "shield" } else { "x" },
+                            if off { "Turn on" } else { "Turn off" },
+                            if off { Look::Main } else { Look::Quiet },
+                        )
+                        .h(px(36.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ask_guard(off);
+                            cx.notify();
+                        })),
+                    ),
+            )
+            .when(off, |el| {
+                el.child(text(
+                    "Off. Nothing lets go by itself. Ctrl+Alt+0 and ALL OFF still work.",
+                    13.5,
+                    t.bad,
+                ))
+            })
             .child(text(
                 "A second small program. It puts everything back when:",
                 13.5,

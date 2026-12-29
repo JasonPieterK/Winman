@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use conn_core::history::{self, Record};
 use conn_core::power::Plan;
 use conn_core::procs::{Info, WindowAction};
+use conn_core::pulse::{Pulse, Pulser};
 use conn_core::services::{Action, Service};
 use conn_core::startup::{Item, Place};
 use conn_core::thermal::Sensor;
@@ -25,6 +26,8 @@ pub enum Command {
     },
     AllOff,
     Heartbeat,
+    /// Whether the hang guard lets go by itself.
+    Guard(bool),
     End(Vec<u32>),
     /// Which extra readings the visible page needs.
     Watch(Watch),
@@ -122,9 +125,16 @@ pub enum Event {
         reading: Reading,
         apps: Vec<App>,
     },
+    /// The totals alone, several times a second, and when they were read.
+    Pulse {
+        pulse: Pulse,
+        at: Instant,
+    },
     Icons(HashMap<String, Arc<RenderImage>>),
     /// What Windows refused, in words.
     Refused(Vec<String>),
+    /// Per app, what is not happening that was asked of Windows.
+    Blocked(BTreeMap<String, Vec<String>>),
     /// Limits are gone and the window should show neutral again.
     Cleared(String),
     Notice(String),
@@ -140,6 +150,8 @@ pub enum Event {
 pub fn start(demo: bool, events: UnboundedSender<Event>) -> Sender<Command> {
     let (commands, inbox) = std::sync::mpsc::channel();
     let again = commands.clone();
+    let fast = events.clone();
+    std::thread::spawn(move || pulses(demo, &fast));
     std::thread::spawn(move || {
         if demo {
             run_demo(&inbox, &events);
@@ -150,6 +162,38 @@ pub fn start(demo: bool, events: UnboundedSender<Event>) -> Sender<Command> {
         drop(again);
     });
     commands
+}
+
+/// How often the graphs get a new point.
+const PULSE: Duration = Duration::from_millis(250);
+
+/// A thread of its own, so a slow full reading never makes the graphs stutter.
+fn pulses(demo: bool, events: &UnboundedSender<Event>) {
+    // Stamped here, so readings keep their spacing if the window is busy.
+    let send = |pulse, ago| {
+        let now = Instant::now();
+        let at = now.checked_sub(ago).unwrap_or(now);
+        events.unbounded_send(Event::Pulse { pulse, at }).is_ok()
+    };
+    if demo {
+        // Let the first full readings arrive, then draw a minute of past.
+        std::thread::sleep(PULSE);
+        for i in (1..=240).rev() {
+            send(crate::demo::pulse(-(i as f32) * 0.25), PULSE * i);
+        }
+    }
+    let started = Instant::now();
+    let mut pulser = (!demo).then(Pulser::new);
+    loop {
+        let pulse = match &mut pulser {
+            Some(pulser) => pulser.read(),
+            None => crate::demo::pulse(started.elapsed().as_secs_f32()),
+        };
+        if !send(pulse, Duration::ZERO) {
+            return;
+        }
+        std::thread::sleep(PULSE);
+    }
 }
 
 /// Wait for the next command, or return `None` when the next reading is due.
@@ -428,11 +472,13 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 wanted = w;
                 chosen = c;
                 send(Event::Refused(engine.sync(&apps, &wanted, &chosen)));
+                send(Event::Blocked(engine.notes().clone()));
             }
             Ok(Some(Command::AllOff)) => {
                 wanted.clear();
                 chosen.clear();
                 send(Event::Refused(engine.release_all()));
+                send(Event::Blocked(BTreeMap::new()));
                 send(Event::Suspended(Vec::new()));
                 if let Some(id) = plan_before.take() {
                     let _ = win::power::set(id);
@@ -442,6 +488,11 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             Ok(Some(Command::Heartbeat)) => {
                 if let Some(g) = &mut guard {
                     g.beat();
+                }
+            }
+            Ok(Some(Command::Guard(on))) => {
+                if let Some(g) = &mut guard {
+                    g.arm(on);
                 }
             }
             Ok(Some(Command::End(pids))) => {
@@ -567,6 +618,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 wanted.clear();
                 chosen.clear();
                 engine.forget();
+                send(Event::Blocked(BTreeMap::new()));
                 send(Event::Cleared(why));
             }
             Ok(None) => {
@@ -606,6 +658,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 // New processes of a limited app get the limits too.
                 if !wanted.is_empty() {
                     send(Event::Refused(engine.sync(&apps, &wanted, &chosen)));
+                    send(Event::Blocked(engine.notes().clone()));
                 }
                 let mut icons = HashMap::new();
                 for app in &apps {

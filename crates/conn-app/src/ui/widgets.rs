@@ -3,8 +3,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
-    Rgba, SharedString, Stateful, Styled, canvas, div, fill, point, prelude::*, px, size, svg,
+    AnyElement, App, Bounds, ContentMask, Div, ElementId, FontWeight, Hsla, IntoElement,
+    ParentElement, PathBuilder, Pixels, Rgba, SharedString, Stateful, Styled, Window, canvas, div,
+    fill, point, prelude::*, px, size, svg,
 };
 
 use super::theme::Theme;
@@ -97,6 +98,95 @@ pub fn button(
         .active(|s| s.opacity(0.75))
         .child(icon(icon_name, 17., ink))
         .child(strong(label, 14., ink))
+}
+
+/// A filled line that fills its box. Each point is its age in seconds and a
+/// value from 0 to 1; `span` seconds fill the width, the newest on the right.
+pub fn area(
+    points: Vec<(f32, f32)>,
+    span: f32,
+    under: impl Into<Hsla>,
+    line: impl Into<Hsla>,
+) -> impl IntoElement {
+    let (under, line) = (under.into(), line.into());
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, (), window, _: &mut App| {
+            paint_area(window, bounds, &points, span, under, Some(line));
+        },
+    )
+    .size_full()
+}
+
+/// Evenly spaced values, `every` seconds apart, the last one `lag` old.
+pub fn spaced(values: &[f32], every: f32, lag: f32) -> Vec<(f32, f32)> {
+    let last = values.len().saturating_sub(1);
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| ((last - i) as f32 * every + lag, *v))
+        .collect()
+}
+
+pub fn paint_area(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    points: &[(f32, f32)],
+    span: f32,
+    under: Hsla,
+    line: Option<Hsla>,
+) {
+    if points.len() < 2 || bounds.size.width <= px(0.) {
+        return;
+    }
+    let right = bounds.origin.x + bounds.size.width;
+    let bottom = bounds.origin.y + bounds.size.height;
+    let at = |age: f32, value: f32| {
+        point(
+            right - bounds.size.width * (age / span),
+            bottom - (bounds.size.height - px(2.)) * value.clamp(0.0, 1.0) - px(1.),
+        )
+    };
+    // One point older than the box is kept, so the line runs off the left edge.
+    let first = points
+        .iter()
+        .rposition(|(age, _)| *age >= span)
+        .unwrap_or(0);
+    let shown = &points[first..];
+    // Held level up to the right edge when the next reading is late.
+    let (age, newest) = shown[shown.len() - 1];
+    let end = at(age, newest);
+    let late = end.x < right;
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        let start = at(shown[0].0, shown[0].1);
+        let mut body = PathBuilder::fill();
+        body.move_to(point(start.x, bottom));
+        for &(age, value) in shown {
+            body.line_to(at(age, value));
+        }
+        if late {
+            body.line_to(at(0.0, newest));
+        }
+        body.line_to(point(end.x.max(right), bottom));
+        body.close();
+        if let Ok(path) = body.build() {
+            window.paint_path(path, under);
+        }
+        let Some(line) = line else {
+            return;
+        };
+        let mut stroke = PathBuilder::stroke(px(1.6));
+        stroke.move_to(start);
+        for &(age, value) in &shown[1..] {
+            stroke.line_to(at(age, value));
+        }
+        if late {
+            stroke.line_to(at(0.0, newest));
+        }
+        if let Ok(path) = stroke.build() {
+            window.paint_path(path, line);
+        }
+    });
 }
 
 /// Bars that fill their box. The newest `bright` bars use the accent.

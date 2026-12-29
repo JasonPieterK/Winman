@@ -6,7 +6,8 @@ use gpui::{
     WindowOptions, div, prelude::*, px, size,
 };
 
-use super::widgets::{icon, net_rate, rate, spark, strong, text};
+use super::theme::Theme;
+use super::widgets::{area, icon, net_rate, rate, strong, text};
 use super::{Conn, Metric};
 
 pub struct Mini {
@@ -19,21 +20,7 @@ impl Render for Mini {
         let t = main.theme;
         let r = &main.reading;
         let line = |metric: Metric, value: String| {
-            let top = match metric {
-                Metric::Cpu | Metric::Gpu => 100.0,
-                Metric::Ram => r.ram_total as f64,
-                _ => main
-                    .history
-                    .iter()
-                    .map(|p| p.total[metric as usize])
-                    .fold(1_000_000.0, f64::max),
-            };
-            let past: Vec<f32> = main
-                .history
-                .iter()
-                .skip(main.history.len().saturating_sub(30))
-                .map(|p| (p.total[metric as usize] / top.max(1.0)) as f32)
-                .collect();
+            let past = main.trace(metric);
             div()
                 .flex()
                 .items_center()
@@ -41,7 +28,12 @@ impl Render for Mini {
                 .h(px(28.))
                 .child(icon(metric.icon(), 14., t.acct))
                 .child(text(metric.name(), 12., t.t3).w(px(52.)))
-                .child(div().flex_1().h(px(20.)).child(spark(past, t.c3, t.acc, 2)))
+                .child(div().flex_1().h(px(20.)).child(area(
+                    past,
+                    30.0,
+                    Theme::alpha(t.acc, 0.18),
+                    t.acc,
+                )))
                 .child(
                     div()
                         .flex()

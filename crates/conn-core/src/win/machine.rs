@@ -61,19 +61,34 @@ pub fn battery() -> Option<Battery> {
 #[derive(Default)]
 pub struct Kernel {
     before: Option<(u64, u64, u64)>,
+    busy: Option<(u64, u64, u64)>,
+}
+
+/// Idle, kernel and user time of all processors together.
+fn system_times() -> Option<(u64, u64, u64)> {
+    let (mut idle, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: three valid outputs.
+    unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Some((ticks(idle), ticks(kernel), ticks(user)))
 }
 
 impl Kernel {
+    /// The share of the last interval any processor was busy.
+    pub fn busy(&mut self) -> Option<f32> {
+        let now = system_times()?;
+        let before = self.busy.replace(now)?;
+        let total = (now.1 - before.1) + (now.2 - before.2);
+        let idle = now.0 - before.0;
+        (total > 0).then(|| (total.saturating_sub(idle) as f32 / total as f32 * 100.0).min(100.0))
+    }
+
     pub fn read(&mut self) -> Option<f32> {
-        let (mut idle, mut kernel, mut user) = (
-            FILETIME::default(),
-            FILETIME::default(),
-            FILETIME::default(),
-        );
-        // SAFETY: three valid outputs.
-        unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
-        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-        let now = (ticks(idle), ticks(kernel), ticks(user));
+        let now = system_times()?;
         let before = self.before.replace(now)?;
         // Windows counts idle time as kernel time too.
         let total = (now.1 - before.1) + (now.2 - before.2);
@@ -137,6 +152,58 @@ pub fn efficiency_cores() -> Vec<bool> {
     }
     threads.truncate(highest);
     threads
+}
+
+/// Bytes each second to and from all disks together.
+pub struct Total {
+    query: PDH_HQUERY,
+    bytes: PDH_HCOUNTER,
+}
+
+// SAFETY: the handles are only used by the thread that owns this value at the time.
+unsafe impl Send for Total {}
+
+impl Total {
+    pub fn open() -> Option<Self> {
+        let mut query = PDH_HQUERY::default();
+        // SAFETY: `query` is a valid output.
+        if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        let mut bytes = PDH_HCOUNTER::default();
+        // SAFETY: the query is open and the path is a constant wide string.
+        let added = unsafe {
+            let added = PdhAddEnglishCounterW(
+                query,
+                w!(r"\PhysicalDisk(_Total)\Disk Bytes/sec"),
+                0,
+                &mut bytes,
+            );
+            PdhCollectQueryData(query);
+            added
+        };
+        let total = Self { query, bytes };
+        (added == 0).then_some(total)
+    }
+
+    pub fn read(&mut self) -> u64 {
+        // SAFETY: the query is open.
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return 0;
+        }
+        super::gpu::values(self.bytes)
+            .into_iter()
+            .flatten()
+            .map(|(_, v)| v.max(0.0) as u64)
+            .sum()
+    }
+}
+
+impl Drop for Total {
+    fn drop(&mut self) {
+        // SAFETY: the query is open and closed once.
+        unsafe { PdhCloseQuery(self.query) };
+    }
 }
 
 /// How busy each disk is and how long it takes to answer.

@@ -58,6 +58,13 @@ impl Link {
         Some(Self { child, pipe })
     }
 
+    /// Off: the guard no longer lets go by itself. Ctrl+Alt+0 and putting
+    /// things back when Conn closes or crashes stay.
+    pub fn arm(&mut self, on: bool) {
+        let word = if on { "on" } else { "off" };
+        let _ = writeln!(self.pipe, "{word}").and_then(|()| self.pipe.flush());
+    }
+
     pub fn beat(&mut self) {
         // A guard that has gone is noticed at the next start of Conn.
         let _ = writeln!(self.pipe, "b").and_then(|()| self.pipe.flush());
@@ -70,6 +77,7 @@ struct Signals {
     closed: AtomicBool,
     hotkey: AtomicBool,
     ticks: AtomicU32,
+    off: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -86,13 +94,17 @@ pub fn run(journal: PathBuf) {
         closed: AtomicBool::new(false),
         hotkey: AtomicBool::new(false),
         ticks: AtomicU32::new(0),
+        off: AtomicBool::new(false),
     });
 
     let s = signals.clone();
     thread::spawn(move || {
         for line in io::stdin().lock().lines() {
-            if line.is_err() {
-                break;
+            let Ok(line) = line else { break };
+            match line.as_str() {
+                "off" => s.off.store(true, Ordering::Release),
+                "on" => s.off.store(false, Ordering::Release),
+                _ => {}
             }
             *lock(&s.last_beat) = Some(Instant::now());
         }
@@ -162,6 +174,12 @@ pub fn run(journal: PathBuf) {
             if low_seconds >= 3 {
                 why = Some("Memory ran out.");
             }
+        }
+
+        // Switched off, only the keys you press still let go.
+        if signals.off.load(Ordering::Acquire) && why != Some("You pressed Ctrl+Alt+0.") {
+            why = None;
+            low_seconds = 0;
         }
 
         if (closed || why.is_some()) && !current.is_empty() {
