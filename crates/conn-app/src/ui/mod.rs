@@ -1910,7 +1910,7 @@ impl Conn {
             Dialog::SelfTest => (
                 "Test my controls?".to_owned(),
                 vec![
-                    row("gauge", "Takes", "About 3 minutes"),
+                    row("gauge", "Takes", "3 to 6 minutes"),
                     row("save", "Report", "Documents, Conn self test.txt"),
                 ],
                 "Puts ALL OFF, then loads the processor, memory and graphics card hard. Small windows open. Close games and browsers first and do not use the PC. Run as administrator to include the power limit.",
