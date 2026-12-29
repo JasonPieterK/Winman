@@ -9,14 +9,16 @@ use gpui::{
 };
 
 use super::table::{Column, cell, empty, frame, row};
-use super::widgets::{icon, strong, text};
+use super::widgets::{icon, net_rate, strong, text};
 use super::{Conn, Dialog};
 
-const BY_APP: [Column; 4] = [
+const BY_APP: [Column; 6] = [
     ("App", 0.),
-    ("Connections", 150.),
-    ("Waiting", 120.),
-    ("Other computers", 170.),
+    ("Receiving", 130.),
+    ("Sending", 130.),
+    ("Connections", 120.),
+    ("Waiting", 90.),
+    ("Other computers", 140.),
 ];
 
 const COLUMNS: [Column; 6] = [
@@ -106,12 +108,25 @@ impl Conn {
             .into_iter()
             .filter(|((name, _), _)| name.to_lowercase().contains(&needle))
             .collect();
-        apps.sort_by_key(|(_, (live, waiting, _))| std::cmp::Reverse((*live, *waiting)));
+        apps.sort_by_key(|((_, key), (live, waiting, _))| {
+            let moved = self.net_use.get(key).map_or(0, |t| t.received + t.sent);
+            std::cmp::Reverse((moved, *live, *waiting))
+        });
         let rows = apps
             .into_iter()
             .enumerate()
             .map(|(i, ((name, key), found))| {
                 let wanted = name.clone();
+                let used = self.net_use.get(&key).copied().unwrap_or_default();
+                let speed = |bytes: u64| {
+                    if self.net_note.is_some() {
+                        "n/a".to_owned()
+                    } else {
+                        let (value, unit) = net_rate(bytes);
+                        format!("{value} {unit}")
+                    }
+                };
+                let (down, up) = (speed(used.received), speed(used.sent));
                 row(&t)
                     .id(("by-app", i))
                     .flex_none()
@@ -122,9 +137,11 @@ impl Conn {
                             .child(self.app_tile(&key, 28.))
                             .child(strong(name, 13.5, t.t1).truncate()),
                     )
-                    .child(cell(BY_APP[1]).child(text(found.0.to_string(), 13., t.t2)))
-                    .child(cell(BY_APP[2]).child(text(found.1.to_string(), 13., t.t2)))
-                    .child(cell(BY_APP[3]).child(text(found.2.len().to_string(), 13., t.t2)))
+                    .child(cell(BY_APP[1]).child(text(down, 13., t.t1)))
+                    .child(cell(BY_APP[2]).child(text(up, 13., t.t1)))
+                    .child(cell(BY_APP[3]).child(text(found.0.to_string(), 13., t.t2)))
+                    .child(cell(BY_APP[4]).child(text(found.1.to_string(), 13., t.t2)))
+                    .child(cell(BY_APP[5]).child(text(found.2.len().to_string(), 13., t.t2)))
                     // Its own connections.
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.filter.clone_from(&wanted);
@@ -210,6 +227,10 @@ impl Conn {
                         |this, i| this.group_network = i == 1,
                         cx,
                     )),
+            )
+            .when_some(
+                self.net_note.clone().filter(|_| self.group_network),
+                |el, note| el.child(text(note, 13., t.t3)),
             )
             .child(if self.group_network {
                 self.by_app(cx)

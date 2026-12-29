@@ -6,6 +6,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use conn_core::history::{self, Record};
+use conn_core::netuse::Traffic;
 use conn_core::power::{CardPower, Plan};
 use conn_core::procs::{Info, WindowAction};
 use conn_core::pulse::{Pulse, Pulser};
@@ -52,6 +53,8 @@ pub enum Command {
         path: String,
         choice: usize,
     },
+    /// The background service: look (`None`), install or repair, or remove.
+    Helper(Option<bool>),
     CpuSensor(bool),
     Tool(Tool),
     CheckUpdate {
@@ -150,6 +153,11 @@ pub enum Event {
     Plans(Vec<Plan>, Option<u128>),
     /// The graphics card's power limit, if it can be set.
     CardPower(Option<CardPower>),
+    /// `None` when the service is not installed, else whether it runs, and
+    /// what went wrong with the last change.
+    Helper(Option<bool>, Option<String>),
+    /// Per app network bytes in the last second, or why there are none.
+    NetUse(Result<HashMap<String, Traffic>, String>),
     /// How many graphics cards there are, and the choice per program path.
     GpuChoices {
         cards: usize,
@@ -210,6 +218,58 @@ fn pulses(demo: bool, events: &UnboundedSender<Event>) {
     }
 }
 
+/// Where per app network numbers come from: Conn's own trace when it runs as
+/// administrator, otherwise the background service.
+#[cfg(windows)]
+enum NetSource {
+    Off,
+    Own(conn_core::win::nettrace::NetTrace, HashMap<u32, Traffic>),
+    Service(conn_core::win::helper::Client, HashMap<u32, Traffic>),
+}
+
+#[cfg(windows)]
+impl NetSource {
+    fn read(&mut self, elevated: bool, apps: &[App]) -> Result<HashMap<String, Traffic>, String> {
+        use conn_core::win::{helper, nettrace};
+        if matches!(self, Self::Off) {
+            *self = if elevated {
+                Self::Own(nettrace::NetTrace::start("ConnNetwork")?, HashMap::new())
+            } else {
+                let client = helper::Client::connect().ok_or(
+                    "Per app network use needs administrator, or Conn's background service (Settings).",
+                )?;
+                Self::Service(client, HashMap::new())
+            };
+        }
+        let (now, before) = match self {
+            Self::Own(trace, before) => (trace.totals(), before),
+            Self::Service(client, before) => match client.network() {
+                Some(now) => (now, before),
+                None => {
+                    *self = Self::Off;
+                    return Err("Conn's background service stopped answering.".to_owned());
+                }
+            },
+            Self::Off => return Ok(HashMap::new()),
+        };
+        // The first answer has nothing to compare with.
+        let first = before.is_empty();
+        let mut by_app: HashMap<String, Traffic> = HashMap::new();
+        if !first {
+            for app in apps {
+                for proc in &app.procs {
+                    if let Some(total) = now.get(&proc.pid) {
+                        let used = total.since(before.get(&proc.pid).copied().unwrap_or_default());
+                        by_app.entry(app.key.clone()).or_default().add(used);
+                    }
+                }
+            }
+        }
+        *before = now;
+        Ok(by_app)
+    }
+}
+
 /// Wait for the next command, or return `None` when the next reading is due.
 /// `Err` means the window is gone.
 fn next(inbox: &Receiver<Command>, due: Instant) -> Result<Option<Command>, ()> {
@@ -258,7 +318,10 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                 match watch {
                     Watch::Services => send(Event::Services(Ok(services.clone()))),
                     Watch::Startup => send(Event::Startup(startup.clone())),
-                    Watch::Network => send(Event::Connections(connections.clone())),
+                    Watch::Network => {
+                        send(Event::NetUse(Ok(crate::demo::net_use())));
+                        send(Event::Connections(connections.clone()))
+                    }
                     Watch::Processes => {
                         send(Event::Services(Ok(services.clone())));
                         send(Event::Details(crate::demo::details(
@@ -291,6 +354,9 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             Ok(Some(Command::GpuPower(wanted))) => {
                 card.now = wanted.unwrap_or(card.default);
                 send(Event::CardPower(Some(card)));
+            }
+            Ok(Some(Command::Helper(change))) => {
+                send(Event::Helper(change.filter(|on| *on), None));
             }
             Ok(Some(Command::GpuChoice { path, choice })) => {
                 choices.insert(path.to_lowercase(), choice);
@@ -504,6 +570,11 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let mut apps: Vec<App> = Vec::new();
     let mut seen_icons: HashSet<String> = HashSet::new();
     let mut due = Instant::now();
+    let elevated = conn_power::process::is_elevated();
+    let mut network = NetSource::Off;
+    // Drive health through the service, asked seldom.
+    let mut health: HashMap<String, Option<conn_core::health::Health>> = HashMap::new();
+    let mut health_read: Option<Instant> = None;
     loop {
         match next(inbox, due) {
             Err(()) => break,
@@ -565,6 +636,10 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                         send(Event::Connections(win::net::list()));
                     }
                     Watch::Nothing => {}
+                }
+                // The trace runs only while a page shows it.
+                if !matches!(watch, Watch::Network | Watch::Processes) {
+                    network = NetSource::Off;
                 }
             }
             // A service can take seconds to stop, and the guard must keep
@@ -657,6 +732,22 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 send(Event::CardPower(engine::Engine::gpu_power()));
             }
+            // Stopping and starting a service takes seconds.
+            Ok(Some(Command::Helper(change))) => {
+                use conn_core::win::helper;
+                let events = events.clone();
+                let keep_copy = crate::taskmgr::is_on();
+                std::thread::spawn(move || {
+                    let done = match change {
+                        Some(true) => helper::my_sid()
+                            .ok_or_else(|| "Windows did not say who you are.".to_owned())
+                            .and_then(|sid| helper::install(&sid)),
+                        Some(false) => helper::remove(keep_copy),
+                        None => Ok(()),
+                    };
+                    let _ = events.unbounded_send(Event::Helper(helper::state(), done.err()));
+                });
+            }
             Ok(Some(Command::GpuChoice { path, choice })) => {
                 if let Err(e) = win::gpupref::set(&path, choice) {
                     send(Event::Refused(vec![e]));
@@ -701,11 +792,30 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 match watch {
                     Watch::Processes => {
                         send(Event::Details(sampler.details(&apps)));
+                        send(Event::NetUse(network.read(elevated, &apps)));
                     }
                     Watch::Machine => {
-                        send(Event::Machine(sampler.machine()));
+                        let mut machine = sampler.machine();
+                        if !elevated {
+                            if health_read.is_none_or(|at| at.elapsed().as_secs() >= 30) {
+                                health_read = Some(Instant::now());
+                                if let Some(mut service) = win::helper::Client::connect() {
+                                    for disk in &machine.disks {
+                                        let found = service.health(&disk.mount).flatten();
+                                        health.insert(disk.mount.clone(), found);
+                                    }
+                                }
+                            }
+                            for disk in &mut machine.disks {
+                                disk.health = disk
+                                    .health
+                                    .or_else(|| health.get(&disk.mount).copied().flatten());
+                            }
+                        }
+                        send(Event::Machine(machine));
                     }
                     Watch::Network => {
+                        send(Event::NetUse(network.read(elevated, &apps)));
                         send(Event::Connections(win::net::list()));
                     }
                     Watch::Services if ticks.is_multiple_of(5) => {

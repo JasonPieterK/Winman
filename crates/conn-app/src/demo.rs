@@ -53,6 +53,26 @@ const ROWS: &[Row] = &[
     ("msmpeng.exe", "MsMpEng", Kind::Shield, 1, 0.7, 260, 0.0, 1),
 ];
 
+pub fn net_use() -> std::collections::HashMap<String, conn_core::netuse::Traffic> {
+    let traffic = |received: u64, sent: u64| conn_core::netuse::Traffic {
+        received,
+        sent,
+        loopback: 0,
+    };
+    [
+        ("chrome.exe", traffic(820_000, 61_000)),
+        ("discord.exe", traffic(48_000, 39_000)),
+        (
+            "fortniteclient-win64-shipping.exe",
+            traffic(310_000, 120_000),
+        ),
+        ("steam.exe", traffic(2_100_000, 14_000)),
+    ]
+    .into_iter()
+    .map(|(key, t)| (key.to_owned(), t))
+    .collect()
+}
+
 pub fn pulse(second: f32) -> Pulse {
     let tick = (second + 60.0).max(0.0);
     let (a, _) = sample(tick as u64);

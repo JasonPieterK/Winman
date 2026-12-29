@@ -4,8 +4,6 @@
 //! copy of itself under Program Files, which only an administrator can change,
 //! so that no other program can swap in its own file there.
 
-use std::path::PathBuf;
-
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY,
@@ -18,10 +16,7 @@ const KEY: PCWSTR =
     w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe");
 const NAME: PCWSTR = w!("Debugger");
 
-fn copy_path() -> Option<PathBuf> {
-    let folder = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles"))?;
-    Some(PathBuf::from(folder).join(r"Conn\conn.exe"))
-}
+use conn_core::win::helper::{self, copy_path};
 
 fn command() -> Option<String> {
     Some(format!("\"{}\" --taskmgr", copy_path()?.display()))
@@ -124,7 +119,8 @@ pub fn replace() -> Result<(), String> {
         return Err("Windows does not say where Program Files is.".to_owned());
     };
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
-    if own != copy {
+    // The background service keeps the same copy up to date, and holds it.
+    if own != copy && helper::state().is_none() {
         copy.parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::copy(&own, &copy).map(drop))
@@ -143,8 +139,10 @@ pub fn restore() -> Result<(), String> {
         return Ok(());
     }
     write(None)?;
-    // The copy stays if it is the one running now.
-    if let Some(copy) = copy_path() {
+    // The copy stays while the background service runs from it.
+    if helper::state().is_none()
+        && let Some(copy) = copy_path()
+    {
         for extra in crate::install::EXTRAS {
             let _ = std::fs::remove_file(copy.with_file_name(extra));
         }

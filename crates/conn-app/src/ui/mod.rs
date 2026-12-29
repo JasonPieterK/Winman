@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use conn_core::history::Record;
 use conn_core::limits::REALTIME;
+use conn_core::netuse::Traffic;
 use conn_core::power::{CardPower, Plan as PowerPlan};
 use conn_core::procs::Info;
 use conn_core::saved::{self, Saved, Settings};
@@ -304,6 +305,12 @@ pub struct Conn {
     pub service: String,
     pub startup: Vec<Item>,
     pub connections: Vec<Connection>,
+    /// Per app, bytes in the last second.
+    pub net_use: HashMap<String, Traffic>,
+    /// Why there are no per app network numbers, if there are none.
+    pub net_note: Option<String>,
+    /// The background service: not installed, or whether it runs.
+    pub helper: Option<bool>,
     group_network: bool,
     service_filter: usize,
     /// History, oldest first.
@@ -420,6 +427,9 @@ impl Conn {
             service: String::new(),
             startup: Vec::new(),
             connections: Vec::new(),
+            net_use: HashMap::new(),
+            net_note: None,
+            helper: None,
             group_network: false,
             service_filter: 0,
             records: Vec::new(),
@@ -483,6 +493,7 @@ impl Conn {
             crate::tray::hotkey(true);
         }
         this.send(Command::Watch(this.page.watch()));
+        this.send(Command::Helper(None));
         if this.settings.guard_off {
             this.send(Command::Guard(false));
         }
@@ -646,6 +657,21 @@ impl Conn {
             Event::Services(Err(e)) => self.services_error = Some(e),
             Event::Startup(list) => self.startup = list,
             Event::Connections(list) => self.connections = list,
+            Event::Helper(state, problem) => {
+                self.helper = state;
+                if let Some(problem) = problem {
+                    self.note(&format!("Background service: {problem}"));
+                    self.notice = Some(problem);
+                }
+            }
+            Event::NetUse(Ok(by_app)) => {
+                self.net_note = None;
+                self.net_use = by_app;
+            }
+            Event::NetUse(Err(note)) => {
+                self.net_note = Some(note);
+                self.net_use.clear();
+            }
             Event::History(records) => self.records = records,
             Event::Record(record) => {
                 let time = record.time;

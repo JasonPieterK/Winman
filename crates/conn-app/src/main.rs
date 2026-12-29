@@ -57,6 +57,11 @@ fn main() {
         return;
     }
 
+    #[cfg(windows)]
+    if let Some(code) = service(&args) {
+        std::process::exit(code);
+    }
+
     if args.first().is_some_and(|a| a == "--mcp") {
         mcp::serve();
         return;
@@ -95,6 +100,33 @@ fn main() {
     }
     updater::tidy();
     ui::run(options);
+}
+
+/// The background service's own start and its setup. `None` for anything else.
+#[cfg(windows)]
+fn service(args: &[String]) -> Option<i32> {
+    use conn_core::win::helper;
+
+    let done = |result: Result<(), String>| i32::from(result.is_err());
+    match args.first()?.as_str() {
+        "--service" => {
+            helper::run(args.get(1)?);
+            Some(0)
+        }
+        "--service-install" => Some(done(
+            helper::my_sid()
+                .ok_or_else(|| "no account id".to_owned())
+                .and_then(|sid| helper::install(&sid)),
+        )),
+        "--service-remove" => Some(done(helper::remove(taskmgr::is_on()))),
+        // Used by the build's test: does the service answer this program?
+        "--service-check" => Some(i32::from(
+            helper::Client::connect()
+                .and_then(|mut c| c.network())
+                .is_none(),
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(windows)]

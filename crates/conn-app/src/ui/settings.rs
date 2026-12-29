@@ -210,6 +210,52 @@ impl Conn {
             ))
             .child(self.setting("file", "Set it up", "For assistants that use MCP.", copy));
 
+        let part = |id: &'static str, glyph: &str, label: &'static str, on: bool| {
+            button(&t, id, glyph, label, Look::Quiet)
+                .h(px(36.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.send(Command::Helper(Some(on)));
+                    cx.notify();
+                }))
+        };
+        let service = card(&t)
+            .p(px(18.))
+            .gap(px(10.))
+            .child(heading("Background service"))
+            .child(text(
+                "Shows each app's network use and drive health without running Conn as administrator. It only reads, answers only you and only this Conn.",
+                12.5,
+                t.t2,
+            ))
+            .child(text(
+                match self.helper {
+                    Some(true) => "Installed and running.",
+                    Some(false) => "Installed, not running.",
+                    None => "Not installed.",
+                },
+                12.,
+                t.t3,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(part(
+                        "helper-on",
+                        "download",
+                        if self.helper.is_some() {
+                            "Repair or update"
+                        } else {
+                            "Install"
+                        },
+                        true,
+                    ))
+                    .when(self.helper.is_some(), |el| {
+                        el.child(part("helper-off", "trash", "Remove", false))
+                    }),
+            );
+
         let monitor = button(&t, "set-mini", "window", "Open", Look::Quiet)
             .h(px(36.))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -587,6 +633,7 @@ impl Conn {
                     .gap(px(12.))
                     .child(sensor)
                     .child(assistant)
+                    .child(service)
                     .child(power)
                     .child(install)
                     .child(taskmgr)

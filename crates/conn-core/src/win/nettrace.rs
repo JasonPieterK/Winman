@@ -159,6 +159,11 @@ impl NetTrace {
     }
 }
 
+/// Stop a trace left running under this name.
+pub fn end(name: &str) {
+    stop(CONTROLTRACE_HANDLE::default(), &HSTRING::from(name));
+}
+
 fn stop(session: CONTROLTRACE_HANDLE, name: &HSTRING) {
     let mut properties = Properties::new();
     // SAFETY: the structure has room for what Windows writes back.

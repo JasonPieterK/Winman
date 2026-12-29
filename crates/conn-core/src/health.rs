@@ -102,9 +102,69 @@ pub fn parse_ata(data: &[u8], thresholds: &[u8]) -> Option<Health> {
     })
 }
 
+/// The one line form used between Conn and its background service.
+pub fn to_line(h: &Health) -> String {
+    let maybe = |v: Option<u8>| v.map_or_else(|| "-".to_owned(), |v| v.to_string());
+    format!(
+        "{} {} {} {} {} {} {} {} {}",
+        maybe(h.used),
+        maybe(h.spare),
+        u8::from(h.warning),
+        h.written_bytes,
+        h.read_bytes,
+        h.power_on_hours,
+        h.power_cycles,
+        h.unsafe_shutdowns,
+        h.media_errors
+    )
+}
+
+pub fn from_line(line: &str) -> Option<Health> {
+    let f: Vec<&str> = line.split(' ').collect();
+    let [used, spare, warning, rest @ ..] = f.as_slice() else {
+        return None;
+    };
+    let n: Vec<u64> = rest.iter().map(|v| v.parse().ok()).collect::<Option<_>>()?;
+    let [
+        written_bytes,
+        read_bytes,
+        power_on_hours,
+        power_cycles,
+        unsafe_shutdowns,
+        media_errors,
+    ] = n[..]
+    else {
+        return None;
+    };
+    Some(Health {
+        used: used.parse().ok(),
+        spare: spare.parse().ok(),
+        warning: *warning == "1",
+        written_bytes,
+        read_bytes,
+        power_on_hours,
+        power_cycles,
+        unsafe_shutdowns,
+        media_errors,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_comes_back() {
+        let health = Health {
+            used: Some(7),
+            warning: true,
+            written_bytes: 5,
+            media_errors: 2,
+            ..Health::default()
+        };
+        assert_eq!(from_line(&to_line(&health)), Some(health));
+        assert_eq!(from_line("none"), None);
+    }
 
     #[test]
     fn reads_the_log_page() {

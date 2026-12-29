@@ -98,6 +98,17 @@ jobs:
           $first.CloseMainWindow() | Out-Null
           if (-not $first.WaitForExit(15000)) { Write-Output "::error::Conn did not close"; $first.Kill(); exit 1 }
           Write-Output "::notice::started, single window, closed"
+      - name: Background service
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/conn.exe).Path
+          function Invoke-Conn($what) { (Start-Process $exe -ArgumentList $what -Wait -PassThru).ExitCode }
+          if ((Invoke-Conn '--service-install') -ne 0) { Write-Output "::error::the service did not install"; exit 1 }
+          Start-Sleep -Seconds 3
+          if ((Invoke-Conn '--service-check') -ne 0) { Write-Output "::error::the service did not answer"; exit 1 }
+          if ((Invoke-Conn '--service-remove') -ne 0) { Write-Output "::error::the service was not removed"; exit 1 }
+          if (Get-Service ConnService -ErrorAction SilentlyContinue) { Write-Output "::error::the service is still there"; exit 1 }
+          Write-Output "::notice::service installed, answered and removed"
       - name: Sensor modules
         # Signed by their author and only run by his signed driver. LGPL-2.1,
         # shipped as separate files with the licence.
