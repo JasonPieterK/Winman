@@ -44,18 +44,36 @@ jobs:
             $p = Start-Process $exe -ArgumentList $args -PassThru
             if (-not $p.WaitForExit(40000)) { $p.Kill() }
           }
-          Get-ChildItem shots
+          # A crashed or blank window must fail the build.
+          Add-Type -AssemblyName System.Drawing
+          $bad = 0
+          foreach ($run in $runs) {
+            $file = "shots\$($run[0]).bmp"
+            if (-not (Test-Path $file)) { Write-Output "::error::$($run[0]): no picture"; $bad++; continue }
+            $picture = [System.Drawing.Bitmap]::new((Resolve-Path $file).Path)
+            $colors = @{}
+            for ($x = 0; $x -lt $picture.Width; $x += 9) {
+              for ($y = 0; $y -lt $picture.Height; $y += 9) { $colors[$picture.GetPixel($x, $y).ToArgb()] = 1 }
+            }
+            Write-Output "::notice::$($run[0]): $($picture.Width)x$($picture.Height), $($colors.Count) colours"
+            if ($colors.Count -lt 50) { Write-Output "::error::$($run[0]): the window looks blank"; $bad++ }
+            $picture.Dispose()
+          }
+          if ($bad -gt 0) { exit 1 }
       - name: Collect the app
+        if: always()
         shell: bash
         run: |
           mkdir app
           cp target/release/conn.exe docs/CONN-APP.txt LICENSE app/
           cp crates/conn-app/assets/fonts/OFL.txt app/FONT-LICENSE.txt
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: conn-app
           path: app
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: conn-screenshots
           path: shots
