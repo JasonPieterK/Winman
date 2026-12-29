@@ -432,14 +432,24 @@ fn limits_hold_a_whole_browser() {
             .expect("the browser is listed")
     };
     let rest = || std::thread::sleep(std::time::Duration::from_secs(1));
-    std::thread::sleep(std::time::Duration::from_secs(8));
-    find(&mut sampler);
-    rest();
-    let before = find(&mut sampler);
+    let began = std::time::Instant::now();
+    // Wait until the page's workers are really burning the processor.
+    let mut before = None;
+    for _ in 0..40 {
+        rest();
+        let app = find(&mut sampler);
+        let busy = app.cpu > 45.0;
+        before = Some(app);
+        if busy {
+            break;
+        }
+    }
+    let before = before.unwrap();
+    let warmed = began.elapsed().as_secs();
 
     let journal = folder.join("journal.txt");
     let mut engine = engine::Engine::new(journal);
-    let cap = 400 * 1024 * 1024;
+    let cap = 200 * 1024 * 1024;
     let limits = Limits {
         cpu: 25,
         ram_loaded: Some(cap),
@@ -454,7 +464,8 @@ fn limits_hold_a_whole_browser() {
     }
     let after = find(&mut sampler);
     let story = format!(
-        "before {:.0}% CPU, {} MB, {} processes; after {:.0}% CPU, {} MB, {} processes; notes {:?}; refused {:?}",
+        "warm up {warmed} s, all {} s; before {:.0}% CPU, {} MB, {} processes; after {:.0}% CPU, {} MB, {} processes; notes {:?}; refused {:?}",
+        began.elapsed().as_secs(),
         before.cpu,
         before.ram >> 20,
         before.procs.len(),
@@ -475,6 +486,6 @@ fn limits_hold_a_whole_browser() {
     assert!(before.procs.len() >= 3, "{story}");
     assert!(before.cpu > 45.0, "{story}");
     assert!(after.cpu < 40.0, "{story}");
-    assert!(after.ram < cap * 3 / 2, "{story}");
+    assert!(after.ram < before.ram && after.ram < cap * 3 / 2, "{story}");
     assert!(failed.is_empty(), "{failed:?}");
 }
