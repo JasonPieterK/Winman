@@ -8,6 +8,8 @@ pub struct Slot {
     pub size: u64,
     /// Millions of transfers a second, 0 when not said.
     pub speed: u32,
+    /// SMBIOS memory type: 26 is DDR4, 34 is DDR5.
+    pub kind: u8,
     pub maker: String,
     pub part: String,
 }
@@ -64,6 +66,7 @@ pub fn memory_slots(table: &[u8]) -> Vec<Slot> {
                 } else {
                     u32::from(speed)
                 },
+                kind: byte(0x12),
                 maker: string(&strings, byte(0x17)),
                 part: string(&strings, byte(0x1a)),
             });
