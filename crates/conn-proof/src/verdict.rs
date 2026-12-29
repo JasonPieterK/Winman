@@ -23,17 +23,49 @@ pub fn frame_cap(before: f64, capped: f64, after: f64) -> Outcome {
     pass_if(limited && restored)
 }
 
-/// How much the first program gained over the second.
-pub fn gpu_gain(first: (f64, f64), second: (f64, f64)) -> f64 {
-    let (a0, b0) = first;
-    let (a1, b1) = second;
-    let before = a0 / b0.max(0.1);
-    let after = a1 / b1.max(0.1);
-    after / before.max(0.001)
+/// The first program's part of all the frames drawn.
+pub fn share(first: f64, second: f64) -> f64 {
+    first / (first + second).max(0.1)
 }
 
-/// A gain below this is noise.
-pub const USEFUL_GPU_GAIN: f64 = 1.2;
+/// A move in share below this is noise.
+pub const USEFUL_SHARE: f64 = 0.10;
+
+/// GPU priority between two programs, neither in front: each must gain when it
+/// is the one ranked higher, or it is not the ranking that moved the numbers.
+pub fn both_ways(first_gain: f64, second_gain: f64) -> Outcome {
+    match (first_gain >= USEFUL_SHARE, second_gain >= USEFUL_SHARE) {
+        (true, true) => Outcome::Pass,
+        (false, false) => Outcome::Dropped,
+        _ => Outcome::Unclear,
+    }
+}
+
+/// A method that hands the GPU to the chosen program must speed it up by this.
+pub const USEFUL_SPEEDUP: f64 = 1.2;
+
+/// Loaded memory under pressure, in MB: a program with a minimum, and one
+/// without. `held` is what each started with.
+pub fn kept_loaded(held: usize, protected: usize, plain: usize) -> Outcome {
+    if plain > held / 2 {
+        Outcome::Unclear
+    } else if protected >= 115 {
+        Outcome::Pass
+    } else {
+        Outcome::Dropped
+    }
+}
+
+/// Did the low-priority program give up memory first?
+pub fn gave_up_first(held: usize, low: usize, plain: usize) -> Outcome {
+    if low > held * 3 / 4 && plain > held * 3 / 4 {
+        Outcome::Unclear
+    } else if low * 10 <= plain * 6 {
+        Outcome::Pass
+    } else {
+        Outcome::Dropped
+    }
+}
 
 fn pass_if(ok: bool) -> Outcome {
     if ok { Outcome::Pass } else { Outcome::Fail }
@@ -66,7 +98,19 @@ mod tests {
 
     #[test]
     fn gpu() {
-        assert!(gpu_gain((20.0, 20.0), (30.0, 10.0)) > USEFUL_GPU_GAIN);
-        assert!(gpu_gain((20.0, 20.0), (21.0, 20.0)) < USEFUL_GPU_GAIN);
+        assert!((share(30.0, 10.0) - 0.75).abs() < 1e-9);
+        assert_eq!(both_ways(0.3, 0.3), Outcome::Pass);
+        assert_eq!(both_ways(0.01, 0.4), Outcome::Unclear);
+        assert_eq!(both_ways(0.01, -0.1), Outcome::Dropped);
+    }
+
+    #[test]
+    fn memory_under_pressure() {
+        assert_eq!(kept_loaded(256, 128, 20), Outcome::Pass);
+        assert_eq!(kept_loaded(256, 10, 20), Outcome::Dropped);
+        assert_eq!(kept_loaded(256, 256, 250), Outcome::Unclear);
+        assert_eq!(gave_up_first(256, 10, 200), Outcome::Pass);
+        assert_eq!(gave_up_first(256, 100, 110), Outcome::Dropped);
+        assert_eq!(gave_up_first(256, 256, 256), Outcome::Unclear);
     }
 }

@@ -12,9 +12,13 @@ mod verdict;
 mod worker;
 
 #[cfg(windows)]
+mod gpu;
+#[cfg(windows)]
 mod guard;
 #[cfg(windows)]
 mod net;
+#[cfg(windows)]
+mod pressure;
 #[cfg(windows)]
 mod render;
 #[cfg(windows)]

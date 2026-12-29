@@ -9,12 +9,13 @@ use windows::Wdk::Graphics::Direct3D::{
     D3DKMT_SCHEDULINGPRIORITYCLASS_IDLE, D3DKMT_SCHEDULINGPRIORITYCLASS_NORMAL,
     D3DKMTGetProcessSchedulingPriorityClass, D3DKMTSetProcessSchedulingPriorityClass,
 };
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, LUID};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, LUID, NTSTATUS};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
     SE_INC_WORKING_SET_NAME, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION,
     TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{
     QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MAX_ENABLE,
     QUOTA_LIMITS_HARDWS_MIN_DISABLE, QUOTA_LIMITS_HARDWS_MIN_ENABLE, SetProcessWorkingSetSizeEx,
@@ -25,12 +26,14 @@ use windows::Win32::System::ProcessStatus::{
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetProcessTimes, HIGH_PRIORITY_CLASS,
-    IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
-    PROCESS_VM_READ, QueryFullProcessImageNameW, SetPriorityClass, SetThreadPriority,
-    THREAD_PRIORITY_HIGHEST, TerminateProcess,
+    IDLE_PRIORITY_CLASS, MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL,
+    MEMORY_PRIORITY_VERY_LOW, NORMAL_PRIORITY_CLASS, OpenProcess, OpenProcessToken,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_TERMINATE, PROCESS_VM_READ, ProcessMemoryPriority, QueryFullProcessImageNameW,
+    SetPriorityClass, SetProcessInformation, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    TerminateProcess,
 };
-use windows::core::{Error, PWSTR, Result};
+use windows::core::{Error, PWSTR, Result, s, w};
 
 fn raw(process: BorrowedHandle<'_>) -> HANDLE {
     HANDLE(process.as_raw_handle())
@@ -81,6 +84,46 @@ pub fn this_process() -> BorrowedHandle<'static> {
 pub fn end(process: BorrowedHandle<'_>) -> Result<()> {
     // SAFETY: the handle is alive.
     unsafe { TerminateProcess(raw(process), 1) }
+}
+
+/// Stop or continue every thread of a program. Windows has no documented call
+/// for this; `NtSuspendProcess` in ntdll is what common tools use.
+pub fn set_paused(process: BorrowedHandle<'_>, paused: bool) -> Result<()> {
+    // SAFETY: ntdll is loaded in every process.
+    let ntdll = unsafe { GetModuleHandleW(w!("ntdll.dll")) }?;
+    let name = if paused {
+        s!("NtSuspendProcess")
+    } else {
+        s!("NtResumeProcess")
+    };
+    // SAFETY: the module handle is valid.
+    let entry = unsafe { GetProcAddress(ntdll, name) }.ok_or_else(Error::from_thread)?;
+    // SAFETY: both exports take one process handle and return a status.
+    let call: unsafe extern "system" fn(HANDLE) -> NTSTATUS = unsafe { std::mem::transmute(entry) };
+    // SAFETY: the handle is alive.
+    unsafe { call(raw(process)) }.ok()
+}
+
+/// Which pages Windows takes first when RAM runs short. `true` puts this
+/// program's memory at the front of that line.
+pub fn give_up_memory_first(process: BorrowedHandle<'_>, first: bool) -> Result<()> {
+    let info = MEMORY_PRIORITY_INFORMATION {
+        MemoryPriority: if first {
+            MEMORY_PRIORITY_VERY_LOW
+        } else {
+            MEMORY_PRIORITY_NORMAL
+        },
+    };
+    let size = u32::try_from(size_of::<MEMORY_PRIORITY_INFORMATION>()).expect("small struct");
+    // SAFETY: `info` is the struct this class expects and `size` is its size.
+    unsafe {
+        SetProcessInformation(
+            raw(process),
+            ProcessMemoryPriority,
+            std::ptr::from_ref(&info).cast(),
+            size,
+        )
+    }
 }
 
 /// Total processor time the program has used.
@@ -266,15 +309,27 @@ pub fn enable_working_set_privilege() -> Result<()> {
     result
 }
 
+/// RAM that is free for use now, and how much more Windows can promise to
+/// programs (RAM plus page file), both in bytes.
+pub fn free_memory() -> (u64, u64) {
+    let status = memory_status();
+    (status.ullAvailPhys, status.ullAvailPageFile)
+}
+
 /// Installed RAM in bytes.
 pub fn total_ram() -> u64 {
+    memory_status().ullTotalPhys
+}
+
+/// All zero if Windows does not answer.
+fn memory_status() -> MEMORYSTATUSEX {
     let mut status = MEMORYSTATUSEX {
         dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).expect("small struct"),
         ..Default::default()
     };
     // SAFETY: `dwLength` is set as the call requires.
-    match unsafe { GlobalMemoryStatusEx(&mut status) } {
-        Ok(()) => status.ullTotalPhys,
-        Err(_) => 0,
+    if unsafe { GlobalMemoryStatusEx(&mut status) }.is_err() {
+        return MEMORYSTATUSEX::default();
     }
+    status
 }

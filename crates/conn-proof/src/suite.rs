@@ -11,28 +11,26 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use conn_power::job::Job;
-use conn_power::nvapi::{self, NvError};
 use conn_power::process::{self, Priority};
-use conn_power::restore::{Entry, RestoreList};
+use conn_power::restore::RestoreList;
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_ANY, RegGetValueW};
 use windows::core::HSTRING;
 
+use crate::gpu;
 use crate::guard::{heartbeat, log_path};
+use crate::pressure;
 use crate::report::{Outcome, Report};
 use crate::verdict;
 use crate::worker::Worker;
 
 const MIB: usize = 1024 * 1024;
 const ANSWER: Duration = Duration::from_secs(20);
-const PROFILE: &str = "Conn proof test";
 
-/// Draw with Microsoft's software adapter. For CI, which has no GPU: it shows
-/// that the GPU checks run, not that the controls work.
-static SOFTWARE_GPU: AtomicBool = AtomicBool::new(false);
-
-type Checked = Result<(Outcome, String), Box<dyn std::error::Error>>;
+pub type Checked = Result<(Outcome, String), Box<dyn std::error::Error>>;
 
 struct Options {
+    /// Every check. Without it, only the ones still in question.
+    all: bool,
     ci: bool,
     net: bool,
     gpu: bool,
@@ -42,14 +40,20 @@ const WARNING: &str = "
 ============================================================
   CONN PROOF TEST - READ THIS FIRST
 
-  This test slows programs down and HANGS THE PC ON PURPOSE.
-  Windows can freeze or crash. UNSAVED WORK CAN BE LOST.
+  This test slows programs down, FILLS YOUR RAM and can HANG
+  THE PC. Windows can freeze or crash. UNSAVED WORK CAN BE LOST.
   Save your work and close other programs now.
 
   It only limits its own test programs. It does not overclock.
-  The upload check sends up to 25 MB of zeros to
+  With --all, it also sends up to 25 MB of zeros to
   speed.cloudflare.com (skip with --no-net).
 ============================================================
+";
+
+const PRESSURE_WARNING: &str = "
+!! NEXT: THE FULL RAM TEST !!
+Your RAM is filled for up to a minute. The PC can get very slow, and
+other programs can stay slow for a while after. Close big programs.
 ";
 
 const HANG_WARNING: &str = "
@@ -86,11 +90,12 @@ pub fn restore_only() -> ExitCode {
 pub fn run(args: &[String]) -> ExitCode {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let options = Options {
+        all: has("--all"),
         ci: has("--ci"),
         net: !has("--no-net"),
         gpu: !has("--no-gpu"),
     };
-    SOFTWARE_GPU.store(has("--warp"), Ordering::Relaxed);
+    gpu::SOFTWARE.store(has("--warp"), Ordering::Relaxed);
     println!("{WARNING}");
     if !confirmed(&options, "Type YES and press Enter to start: ") {
         println!("Nothing was changed.");
@@ -104,39 +109,36 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     system_info(&mut report);
 
-    check(&mut report, "CPU cap", cpu_cap);
-    check(&mut report, "RAM cap (reserve)", memory_cap);
-    check(&mut report, "RAM cap (loaded)", loaded_cap);
-    check(&mut report, "RAM keep loaded", keep_loaded);
-    if options.net {
-        check(&mut report, "Upload cap", upload_cap);
-    } else {
-        report.result("Upload cap", Outcome::Skipped, "--no-net");
+    if options.all {
+        check(&mut report, "CPU cap", cpu_cap);
+        check(&mut report, "RAM cap (reserve)", memory_cap);
+        check(&mut report, "RAM cap (loaded)", loaded_cap);
+        if options.net {
+            check(&mut report, "Upload cap", upload_cap);
+        } else {
+            report.result("Upload cap", Outcome::Skipped, "--no-net");
+        }
     }
     if options.gpu {
-        match gpu_name() {
-            Some(name) => {
-                report.note(format!("GPU: {name}"));
-                check(&mut report, "GPU priority", gpu_priority);
-                check(&mut report, "Frame cap (NVIDIA)", || frame_cap(&list));
-            }
-            None => {
-                let why = "no graphics card found";
-                report.result("GPU priority", Outcome::Skipped, why);
-                report.result("Frame cap (NVIDIA)", Outcome::Skipped, why);
-            }
-        }
+        gpu::run(&mut report, &list, !options.ci);
     } else {
-        report.result("GPU priority", Outcome::Skipped, "--no-gpu");
-        report.result("Frame cap (NVIDIA)", Outcome::Skipped, "--no-gpu");
+        report.result("GPU checks", Outcome::Skipped, "--no-gpu");
     }
-    check(&mut report, "Restore: Conn killed", || conn_dies(false));
-    check(&mut report, "Restore: Conn frozen", || conn_dies(true));
-    println!("{HANG_WARNING}");
+    println!("{PRESSURE_WARNING}");
     if confirmed(&options, "Type YES to run it, or press Enter to skip: ") {
-        check(&mut report, "Hang guard: PC hang", pc_hang);
+        pressure::run(&mut report);
     } else {
-        report.result("Hang guard: PC hang", Outcome::Skipped, "you skipped it");
+        report.result("RAM under pressure", Outcome::Skipped, "you skipped it");
+    }
+    if options.all {
+        check(&mut report, "Restore: Conn killed", || conn_dies(false));
+        check(&mut report, "Restore: Conn frozen", || conn_dies(true));
+        println!("{HANG_WARNING}");
+        if confirmed(&options, "Type YES to run it, or press Enter to skip: ") {
+            check(&mut report, "Hang guard: PC hang", pc_hang);
+        } else {
+            report.result("Hang guard: PC hang", Outcome::Skipped, "you skipped it");
+        }
     }
     match list.entries() {
         Ok(e) if e.is_empty() => {
@@ -176,7 +178,7 @@ fn report_path() -> PathBuf {
         .join("conn-proof-report.txt")
 }
 
-fn check(report: &mut Report, name: &str, test: impl FnOnce() -> Checked) {
+pub fn check(report: &mut Report, name: &str, test: impl FnOnce() -> Checked) {
     println!("... testing: {name}");
     match test() {
         Ok((outcome, detail)) => report.result(name, outcome, &detail),
@@ -336,33 +338,6 @@ fn loaded_cap() -> Checked {
     ))
 }
 
-fn keep_loaded() -> Checked {
-    let mut program = Worker::own(&["mem"])?;
-    ask(&mut program, "touch 200")?;
-    process::enable_working_set_privilege()?;
-    if let Err(e) = process::keep_loaded(program.child.as_handle(), 128 * MIB) {
-        return Ok((
-            Outcome::Dropped,
-            format!("Windows refused: {}", e.message()),
-        ));
-    }
-    ask(&mut program, "walk")?;
-    process::trim_memory(program.child.as_handle())?;
-    let kept = loaded_mb(&program)?;
-    process::release_loaded_memory(program.child.as_handle())?;
-    process::trim_memory(program.child.as_handle())?;
-    let after = loaded_mb(&program)?;
-    let detail = format!("asked 128 MB, after a forced trim {kept} MB, lifted {after} MB");
-    if kept >= 110 && after < kept {
-        Ok((Outcome::Pass, detail))
-    } else {
-        Ok((
-            Outcome::Dropped,
-            format!("not proven, a forced trim ignores it: {detail}"),
-        ))
-    }
-}
-
 fn send_rate(program: &mut Worker, bytes: usize) -> io::Result<f64> {
     program.send(&format!("send {bytes}"))?;
     let rate = program.expect("rate", Duration::from_secs(150))?;
@@ -435,149 +410,6 @@ fn upload_cap() -> Checked {
             kb(running),
             line(early, after)
         ),
-    ))
-}
-
-/// `x` is where its window opens, so two of them do not cover each other.
-fn renderer(exe: &Path, x: u32) -> io::Result<(Worker, String)> {
-    let x = x.to_string();
-    let mut args = vec!["render", x.as_str()];
-    if SOFTWARE_GPU.load(Ordering::Relaxed) {
-        args.push("warp");
-    }
-    let program = Worker::spawn(exe, &args)?;
-    let name = program.expect("ready", ANSWER)?;
-    Ok((program, name))
-}
-
-fn gpu_name() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    renderer(&exe, 40).ok().map(|(_, name)| name)
-}
-
-fn load(program: &mut Worker, steps: u32) -> io::Result<()> {
-    program.send(&format!("load {steps}"))?;
-    program.expect("ok", ANSWER).map(drop)
-}
-
-fn fps(program: &Worker) -> io::Result<f64> {
-    let value = program.expect("fps", Duration::from_secs(40))?;
-    value
-        .parse()
-        .map_err(|_| io::Error::other("bad frame rate"))
-}
-
-fn both(first: &mut Worker, second: &mut Worker) -> io::Result<(f64, f64)> {
-    first.send("go 6")?;
-    second.send("go 6")?;
-    Ok((fps(first)?, fps(second)?))
-}
-
-fn gpu_priority() -> Checked {
-    let exe = std::env::current_exe()?;
-    let (mut first, _) = renderer(&exe, 40)?;
-    // Find a load that gives about 40 frames a second alone.
-    load(&mut first, 200)?;
-    first.send("go 2")?;
-    let steps = (200.0 * fps(&first)? / 40.0).clamp(10.0, 20_000.0) as u32;
-    load(&mut first, steps)?;
-    let (mut second, _) = renderer(&exe, 700)?;
-    load(&mut second, steps)?;
-    let even = both(&mut first, &mut second)?;
-
-    // Rank one above the other, then the other way round. A real effect helps
-    // whichever program is chosen; noise does not.
-    let (first_chosen, raised) = ranked(&mut first, &mut second)?;
-    let (second_chosen, _) = ranked(&mut second, &mut first)?;
-
-    let a = first.child.as_handle();
-    let b = second.child.as_handle();
-    process::set_gpu_priority(a, Priority::Normal)?;
-    process::set_gpu_priority(b, Priority::Normal)?;
-    let restored = process::gpu_priority_is(a, Priority::Normal)
-        && process::gpu_priority_is(b, Priority::Normal);
-
-    let gain_first = verdict::gpu_gain(even, first_chosen);
-    let gain_second = verdict::gpu_gain((even.1, even.0), second_chosen);
-    let detail = format!(
-        "fps equal {:.0}/{:.0}, gain {gain_first:.2}x for one, {gain_second:.2}x for the other{}",
-        even.0,
-        even.1,
-        if raised {
-            ""
-        } else {
-            " (High refused, only lowered the other)"
-        }
-    );
-    Ok(if !restored {
-        (Outcome::Fail, format!("not restored. {detail}"))
-    } else if gain_first.min(gain_second) >= verdict::USEFUL_GPU_GAIN {
-        (Outcome::Pass, detail)
-    } else {
-        (Outcome::Dropped, format!("no real effect. {detail}"))
-    })
-}
-
-/// Frame rates (chosen, other) with `chosen` ranked above `other`, and whether
-/// Windows allowed High.
-fn ranked(
-    chosen: &mut Worker,
-    other: &mut Worker,
-) -> Result<((f64, f64), bool), Box<dyn std::error::Error>> {
-    process::set_gpu_priority(other.child.as_handle(), Priority::Idle)?;
-    let high = process::set_gpu_priority(chosen.child.as_handle(), Priority::High).is_ok();
-    if !high {
-        process::set_gpu_priority(chosen.child.as_handle(), Priority::Normal)?;
-    }
-    if !process::gpu_priority_is(other.child.as_handle(), Priority::Idle) {
-        return Err("Windows did not keep the setting".into());
-    }
-    Ok((both(chosen, other)?, high))
-}
-
-fn uncapped_fps(exe: &Path) -> io::Result<f64> {
-    let (mut program, _) = renderer(exe, 40)?;
-    load(&mut program, 10)?;
-    program.send("go 4")?;
-    fps(&program)
-}
-
-fn frame_cap(list: &RestoreList) -> Checked {
-    // A copy with its own name, so the driver setting hits nothing else.
-    let target = std::env::temp_dir().join("conn-frametarget.exe");
-    std::fs::copy(std::env::current_exe()?, &target)?;
-    let before = uncapped_fps(&target)?;
-    if before <= 45.0 {
-        let why = format!("already limited to {before:.0} fps, turn V-Sync off");
-        return Ok((Outcome::Skipped, why));
-    }
-    let entry = Entry::FrameCapProfile(PROFILE.to_owned());
-    list.add(entry.clone())?;
-    let set = nvapi::set_frame_cap(PROFILE, "conn-frametarget.exe", 30);
-    if let Err(e) = set {
-        if e == NvError::NotAvailable {
-            list.remove(&entry)?;
-            let why = "no NVIDIA driver; AMD and Intel are not built";
-            return Ok((Outcome::Skipped, why.into()));
-        }
-        list.restore_all();
-        let outcome = if e == NvError::NeedsAdmin {
-            Outcome::Skipped
-        } else {
-            Outcome::Fail
-        };
-        return Ok((outcome, e.to_string()));
-    }
-    let capped = uncapped_fps(&target);
-    let problems = list.restore_all();
-    if !problems.is_empty() {
-        return Ok((Outcome::Fail, problems.join("; ")));
-    }
-    let capped = capped?;
-    let after = uncapped_fps(&target)?;
-    Ok((
-        verdict::frame_cap(before, capped, after),
-        format!("fps: before {before:.0}, cap 30 gave {capped:.0}, removed {after:.0}"),
     ))
 }
 

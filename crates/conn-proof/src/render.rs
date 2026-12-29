@@ -3,6 +3,10 @@
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 
+use windows::Wdk::Graphics::Direct3D::{
+    D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter,
+    D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_WDDM_2_7_CAPS,
+};
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, TRUE, WPARAM};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
@@ -20,8 +24,9 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-    RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, MSG, PM_REMOVE,
+    PeekMessageW, RegisterClassW, SetForegroundWindow, TranslateMessage, WNDCLASSW,
+    WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{PCSTR, s, w};
 
@@ -35,7 +40,9 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
     unsafe { DefWindowProcW(window, message, w, l) }
 }
 
-fn window(x: i32) -> windows::core::Result<HWND> {
+/// A window for one test program. It stays on top so nothing covers it, and
+/// unless `front` it never takes the keyboard from another window.
+fn window(x: i32, front: bool) -> windows::core::Result<HWND> {
     // SAFETY: the class and strings are constants and the procedure above has
     // the required signature.
     unsafe {
@@ -48,14 +55,18 @@ fn window(x: i32) -> windows::core::Result<HWND> {
         };
         RegisterClassW(&class);
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            if front {
+                WS_EX_TOPMOST
+            } else {
+                WS_EX_TOPMOST | WS_EX_NOACTIVATE
+            },
             w!("conn-proof"),
             w!("Conn proof test (GPU load)"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             x,
             40,
-            640,
-            360,
+            330,
+            220,
             None,
             None,
             Some(instance),
@@ -100,8 +111,8 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn new(adapter: &IDXGIAdapter1, x: i32) -> windows::core::Result<Self> {
-        let window = window(x)?;
+    fn new(adapter: &IDXGIAdapter1, x: i32, front: bool) -> windows::core::Result<Self> {
+        let window = window(x, front)?;
         let mut desc = DXGI_SWAP_CHAIN_DESC {
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
@@ -240,6 +251,45 @@ fn bytes(blob: &ID3DBlob) -> &[u8] {
     unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast(), blob.GetBufferSize()) }
 }
 
+/// Whether the card can do hardware GPU scheduling, and whether it is on.
+fn scheduling(adapter: &IDXGIAdapter1) -> String {
+    // SAFETY: plain query calls with valid structs; the adapter is closed again.
+    let bits = unsafe {
+        let Ok(info) = adapter.GetDesc1() else {
+            return String::new();
+        };
+        let mut open = D3DKMT_OPENADAPTERFROMLUID {
+            AdapterLuid: info.AdapterLuid,
+            hAdapter: 0,
+        };
+        if D3DKMTOpenAdapterFromLuid(&mut open).is_err() {
+            return String::new();
+        }
+        let mut caps = 0u32;
+        let mut query = D3DKMT_QUERYADAPTERINFO {
+            hAdapter: open.hAdapter,
+            Type: KMTQAITYPE_WDDM_2_7_CAPS,
+            pPrivateDriverData: std::ptr::from_mut(&mut caps).cast(),
+            PrivateDriverDataSize: 4,
+        };
+        let status = D3DKMTQueryAdapterInfo(&mut query);
+        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
+            hAdapter: open.hAdapter,
+        });
+        if status.is_err() {
+            return String::new();
+        }
+        caps
+    };
+    // Bit 0: the card supports it. Bit 1: it is on.
+    let state = match (bits & 1 != 0, bits & 2 != 0) {
+        (_, true) => "on",
+        (true, false) => "off, the card supports it",
+        (false, false) => "not supported",
+    };
+    format!(" (hardware GPU scheduling: {state})")
+}
+
 /// Answers `ready <gpu name>`, then takes `load <steps>` and `go <seconds>`.
 pub fn worker(args: &[&str]) -> io::Result<()> {
     let x = args.first().and_then(|v| v.parse().ok()).unwrap_or(40);
@@ -249,8 +299,8 @@ pub fn worker(args: &[&str]) -> io::Result<()> {
         writeln!(out, "none")?;
         return Ok(());
     };
-    let renderer = Renderer::new(&adapter, x).map_err(failed)?;
-    writeln!(out, "ready {name}")?;
+    let renderer = Renderer::new(&adapter, x, args.contains(&"front")).map_err(failed)?;
+    writeln!(out, "ready {name}{}", scheduling(&adapter))?;
     for line in io::stdin().lock().lines() {
         let line = line?;
         let (command, value) = line.split_once(' ').unwrap_or((&line, ""));
@@ -261,6 +311,15 @@ pub fn worker(args: &[&str]) -> io::Result<()> {
                 // two second reset.
                 renderer.load(value.clamp(1, 20_000)).map_err(failed)?;
                 writeln!(out, "ok")?;
+            }
+            // Bring the window to the front, or say that Windows would not.
+            "front" => {
+                // SAFETY: the window belongs to this process.
+                let front = unsafe {
+                    let _ = SetForegroundWindow(renderer.window);
+                    GetForegroundWindow() == renderer.window
+                };
+                writeln!(out, "front {}", if front { "yes" } else { "no" })?;
             }
             "go" => {
                 let time = Duration::from_secs(u64::from(value.min(15)));

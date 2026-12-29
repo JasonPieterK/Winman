@@ -1,14 +1,20 @@
 Conn proof test
 
-WARNING: it hangs the PC on purpose. Windows can freeze or crash, and unsaved
-work can be lost. Save everything and close other programs first.
+WARNING: it fills your RAM and can freeze or crash the PC. Unsaved work can be
+lost. Save everything and close big programs first.
 
 1. Unzip.
 2. Right-click conn-proof.exe, Run as administrator.
    If Windows says "protected your PC": More info, Run anyway (not signed yet).
-3. Type YES and press Enter. Type YES again before the hang test.
-4. Do not touch the small windows while it runs (about 2 minutes).
+3. Type YES and press Enter. Type YES again before the full RAM test.
+4. Do not click or type while it runs (about 3 minutes), unless it asks you to
+   click the left test window.
 5. Send back conn-proof-report.txt (next to the exe).
 
+Optional second run: turn on Settings > System > Display > Graphics >
+"Hardware-accelerated GPU scheduling", restart, and run it again. Keep the
+first report. Turn it back off after if you want.
+
 If something stays changed: run  conn-proof.exe restore  as administrator.
-Options: --no-net (skip upload), --no-gpu (skip graphics checks).
+Options: --all (every check, including upload and a forced PC hang),
+--no-gpu (skip graphics checks).

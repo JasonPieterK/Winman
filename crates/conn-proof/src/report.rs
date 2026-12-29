@@ -14,6 +14,8 @@ pub enum Outcome {
     Dropped,
     /// Not tried on this PC.
     Skipped,
+    /// The measurement could not tell.
+    Unclear,
 }
 
 impl fmt::Display for Outcome {
@@ -23,6 +25,7 @@ impl fmt::Display for Outcome {
             Self::Fail => "FAIL",
             Self::Dropped => "DROPPED",
             Self::Skipped => "SKIPPED",
+            Self::Unclear => "UNCLEAR",
         })
     }
 }
