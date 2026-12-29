@@ -1290,15 +1290,7 @@ impl Conn {
         let mut out = String::from(
             "Name,PID,User,CPU %,GPU %,Memory bytes,Disk bytes per second,Path,Command line\r\n",
         );
-        // A spreadsheet must not read a program's name as a formula.
-        let field = |value: &str| {
-            let safe = if value.starts_with(['=', '+', '-', '@']) {
-                format!("'{value}")
-            } else {
-                value.to_owned()
-            };
-            format!("\"{}\"", safe.replace('"', "\"\""))
-        };
+        let field = csv;
         let (apps, info) = self.source();
         for app in apps {
             for proc in &app.procs {
@@ -1337,6 +1329,16 @@ impl Conn {
             Err(e) => format!("The file could not be saved: {e}"),
         });
     }
+}
+
+/// One CSV field. A spreadsheet must not read a name as a formula.
+pub(super) fn csv(value: &str) -> String {
+    let safe = if value.starts_with(['=', '+', '-', '@']) {
+        format!("'{value}")
+    } else {
+        value.to_owned()
+    };
+    format!("\"{}\"", safe.replace('"', "\"\""))
 }
 
 /// The user's Documents folder.

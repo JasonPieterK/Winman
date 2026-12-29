@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
 };
 
+use super::processes::csv;
 use super::table::{Column, cell, empty, frame, row};
 use super::theme::Theme;
 use super::widgets::{Look, button, icon, strong, text};
@@ -92,6 +93,25 @@ impl Conn {
                 |this, i| this.service_filter = i,
                 cx,
             ))
+            .child(
+                button(&t, "service-csv", "download", "Export", Look::Quiet)
+                    .h(px(36.))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mut out = String::from("Service,Name,State,Start,Command\r\n");
+                        for s in &this.services {
+                            out += &format!(
+                                "{},{},{:?},{},{}\r\n",
+                                csv(&s.display),
+                                csv(&s.name),
+                                s.state,
+                                s.start.name(),
+                                csv(&s.path)
+                            );
+                        }
+                        this.save_document("conn-services.csv", &out);
+                        cx.notify();
+                    })),
+            )
             .child(div().flex_1());
         let Some(s) = self.services.iter().find(|s| s.name == self.service) else {
             return bar

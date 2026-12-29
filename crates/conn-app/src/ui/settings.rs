@@ -5,6 +5,10 @@ use conn_core::saved;
 use conn_core::update::SOURCE;
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
+/// Where to get help. Not set yet.
+const WEBSITE: &str = "REPLACE_ME_WEBSITE";
+const GUIDE: &str = include_str!("../../../../docs/CONN-APP.txt");
+
 use super::strip;
 use super::widgets::{Look, button, card, icon, strong, text};
 use super::{Conn, Dialog, Page};
@@ -786,7 +790,47 @@ impl Conn {
                         cx.notify();
                     },
                 )),
-            ));
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(small("guide", "file", "User guide").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.save_document("conn-guide.txt", GUIDE);
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        small("report", "cpu", "Hardware report").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let report = this.hardware_report();
+                                this.save_document("conn-hardware.txt", &report);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(small("log", "folder", "Log").on_click(cx.listener(
+                        |this, _, _, _cx| {
+                            let folder = data_dir();
+                            let _ = std::fs::create_dir_all(&folder);
+                            this.show_path(&folder);
+                        },
+                    )))
+                    .child(
+                        small("website", "net", "Website and support").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if WEBSITE.starts_with("https://") {
+                                    this.open_link(WEBSITE);
+                                } else {
+                                    this.notice = Some("Conn has no website yet.".to_owned());
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
 
         div()
             .id("settings")
@@ -935,6 +979,36 @@ impl Conn {
             return;
         }
         self.notice = Some("Settings and saved values imported.".to_owned());
+    }
+
+    /// The PC's parts, in words. Serial numbers are not read.
+    fn hardware_report(&self) -> String {
+        use super::widgets::gigabytes;
+        let m = &self.machine;
+        let mut out = format!(
+            "Conn {}\r\nSystem: {}\r\nProcessor: {} ({} cores, {} threads)\r\n\
+             Memory: {}\r\nGraphics: {}\r\n",
+            env!("CARGO_PKG_VERSION"),
+            conn_core::system_name(),
+            m.cpu_name,
+            m.cores,
+            m.threads.len(),
+            gigabytes(m.ram_total),
+            self.gpu_name.as_deref().unwrap_or("none named"),
+        );
+        for d in &m.disks {
+            out += &format!(
+                "Drive {}: {}, {}, {} free\r\n",
+                d.mount,
+                d.kind,
+                gigabytes(d.total),
+                gigabytes(d.free)
+            );
+        }
+        for a in &m.adapters {
+            out += &format!("Network adapter: {}\r\n", a.name);
+        }
+        out
     }
 
     /// Facts for a bug report. No file, app, user or network names.

@@ -315,6 +315,8 @@ pub struct Conn {
     /// The background service: not installed, or whether it runs.
     pub helper: Option<bool>,
     group_network: bool,
+    /// All, TCP, UDP, waiting or connected.
+    connection_filter: usize,
     service_filter: usize,
     /// History, oldest first.
     pub records: Vec<Record>,
@@ -437,6 +439,7 @@ impl Conn {
             net_note: None,
             helper: None,
             group_network: false,
+            connection_filter: 0,
             service_filter: 0,
             records: Vec::new(),
             range: 0,

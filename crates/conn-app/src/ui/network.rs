@@ -8,8 +8,9 @@ use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
 };
 
+use super::processes::csv;
 use super::table::{Column, cell, empty, frame, row};
-use super::widgets::{icon, net_rate, strong, text};
+use super::widgets::{Look, button, icon, net_rate, strong, text};
 use super::{Conn, Dialog};
 
 const BY_APP: [Column; 6] = [
@@ -167,9 +168,17 @@ impl Conn {
     pub(super) fn network_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let needle = self.filter.to_lowercase();
+        let kind = self.connection_filter;
         let mut rows: Vec<(String, Connection)> = self
             .connections
             .iter()
+            .filter(|c| match kind {
+                1 => c.tcp,
+                2 => !c.tcp,
+                3 => c.remote.is_none(),
+                4 => c.remote.is_some(),
+                _ => true,
+            })
             .map(|c| (self.owner(c.pid).1, *c))
             .filter(|(name, c)| {
                 needle.is_empty()
@@ -218,6 +227,34 @@ impl Conn {
                     .child(self.search_box("Type an app, address or port"))
                     .child(div().flex_1())
                     .child(text(format!("{shown} shown"), 13., t.t3))
+                    .child(self.segments(
+                        "network-kind",
+                        &["All", "TCP", "UDP", "Waiting", "Connected"],
+                        self.connection_filter,
+                        82.,
+                        true,
+                        |this, i| this.connection_filter = i,
+                        cx,
+                    ))
+                    .child(
+                        button(&t, "network-csv", "download", "Export", Look::Quiet)
+                            .h(px(36.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let mut out = String::from("App,Protocol,Local,Remote,State\r\n");
+                                for c in &this.connections {
+                                    out += &format!(
+                                        "{},{},{},{},{}\r\n",
+                                        csv(&this.owner(c.pid).1),
+                                        c.protocol(),
+                                        c.local,
+                                        c.remote.map_or_else(String::new, |r| r.to_string()),
+                                        c.state.name()
+                                    );
+                                }
+                                this.save_document("conn-connections.csv", &out);
+                                cx.notify();
+                            })),
+                    )
                     .child(self.segments(
                         "network-group",
                         &["Each", "By app"],

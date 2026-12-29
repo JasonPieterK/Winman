@@ -648,6 +648,10 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     }
                     Watch::Nothing => {}
                 }
+                // Once, so that the hardware report has its facts.
+                if ticks == 1 && watch != Watch::Machine {
+                    send(Event::Machine(sampler.machine()));
+                }
                 // The trace runs only while a page shows it.
                 if !matches!(watch, Watch::Network | Watch::Processes) {
                     network = NetSource::Off;

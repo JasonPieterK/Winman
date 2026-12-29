@@ -5,9 +5,10 @@ use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
 };
 
+use super::processes::csv;
 use super::table::{Column, cell, empty, frame, row};
 use super::theme::Theme;
-use super::widgets::{icon, strong, text};
+use super::widgets::{Look, button, icon, strong, text};
 use super::{Conn, Dialog};
 
 const COLUMNS: [Column; 5] = [
@@ -145,7 +146,25 @@ impl Conn {
                         "Off keeps the entry. Delete saves a copy in Conn's folder first. Store apps can only be switched off.",
                         12.5,
                         t.t3,
-                    ).flex_1().min_w_0()),
+                    ).flex_1().min_w_0())
+                    .child(
+                        button(&t, "startup-csv", "download", "Export", Look::Quiet)
+                            .h(px(36.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let mut out = String::from("Name,From,On,Command\r\n");
+                                for i in &this.startup {
+                                    out += &format!(
+                                        "{},{},{},{}\r\n",
+                                        csv(&i.title),
+                                        csv(i.place.name()),
+                                        i.enabled,
+                                        csv(&i.command)
+                                    );
+                                }
+                                this.save_document("conn-startup.csv", &out);
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(frame(&t, &COLUMNS, list))
             .into_any_element()
