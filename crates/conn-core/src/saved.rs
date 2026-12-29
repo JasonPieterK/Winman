@@ -133,6 +133,8 @@ pub struct Settings {
     pub hotkey: bool,
     /// The user switched the hang guard off: it no longer lets go by itself.
     pub guard_off: bool,
+    /// An assistant on this PC may read what Conn reads.
+    pub ai_access: bool,
     /// Where the window was left: left, top, width, height.
     pub bounds: String,
 }
@@ -142,7 +144,7 @@ impl Settings {
         format!(
             "light={}\nclose_to_tray={}\non_top={}\nstart_page={}\ncpu_sensor={}\n\
              no_update_check={}\nbeta={}\nskipped={}\nview={}\ncolumns={}\nsort={}\n\
-             hide_windows={}\ndecimal={}\nbits={}\nalerts={}\nhotkey={}\nguard_off={}\n\
+             hide_windows={}\ndecimal={}\nbits={}\nalerts={}\nhotkey={}\nguard_off={}\nai_access={}\n\
              bounds={}\n",
             self.light,
             self.close_to_tray,
@@ -161,6 +163,7 @@ impl Settings {
             self.alerts,
             self.hotkey,
             self.guard_off,
+            self.ai_access,
             self.bounds
         )
     }
@@ -186,6 +189,7 @@ impl Settings {
                 "alerts" => settings.alerts = value == "true",
                 "hotkey" => settings.hotkey = value == "true",
                 "guard_off" => settings.guard_off = value == "true",
+                "ai_access" => settings.ai_access = value == "true",
                 "bounds" => value.clone_into(&mut settings.bounds),
                 _ => {}
             }
@@ -280,6 +284,7 @@ mod tests {
             alerts: true,
             hotkey: true,
             guard_off: true,
+            ai_access: true,
             bounds: "1,2,3,4".to_owned(),
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);

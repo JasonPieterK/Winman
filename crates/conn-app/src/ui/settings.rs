@@ -182,6 +182,34 @@ impl Conn {
             |this, on| this.ask_guard(on),
             cx,
         );
+        let ai = self.on_off(
+            "set-ai",
+            self.settings.ai_access,
+            |this, on| {
+                this.settings.ai_access = on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let copy = button(&t, "set-ai-copy", "file", "Copy setup", Look::Quiet)
+            .h(px(36.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(crate::mcp::setup()));
+                this.notice = Some("Setup copied. Paste it into your assistant.".to_owned());
+                cx.notify();
+            }))
+            .into_any_element();
+        let assistant = card(&t)
+            .p(px(18.))
+            .child(heading("AI access"))
+            .child(self.setting(
+                "bolt",
+                "Let an assistant read",
+                "Read only. No paths, users, command lines or addresses.",
+                ai,
+            ))
+            .child(self.setting("file", "Set it up", "For assistants that use MCP.", copy));
+
         let monitor = button(&t, "set-mini", "window", "Open", Look::Quiet)
             .h(px(36.))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -558,6 +586,7 @@ impl Conn {
                     .flex_none()
                     .gap(px(12.))
                     .child(sensor)
+                    .child(assistant)
                     .child(power)
                     .child(install)
                     .child(taskmgr)

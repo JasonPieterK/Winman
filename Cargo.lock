@@ -783,6 +783,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "serde_json",
  "windows 0.101.0",
  "winresource",
 ]

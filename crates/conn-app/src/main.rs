@@ -7,6 +7,7 @@ mod demo;
 mod guard;
 #[cfg(windows)]
 mod install;
+mod mcp;
 #[cfg(windows)]
 mod sys;
 #[cfg(windows)]
@@ -53,6 +54,11 @@ fn main() {
     if args.first().is_some_and(|a| a == "--uninstall") {
         #[cfg(windows)]
         uninstall();
+        return;
+    }
+
+    if args.first().is_some_and(|a| a == "--mcp") {
+        mcp::serve();
         return;
     }
 
