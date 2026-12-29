@@ -36,7 +36,7 @@ fn push(line: &mut VecDeque<f32>, value: f32) {
 
 impl Conn {
     /// Keep a minute of each disk, adapter and thread.
-    pub(super) fn take_machine(&mut self, machine: Machine) {
+    pub(super) fn take_machine(&mut self, machine: Box<Machine>) {
         for disk in &machine.disks {
             let line = self.device_lines.entry(disk.mount.clone()).or_default();
             push(line, (disk.read + disk.write) as f32);
@@ -53,7 +53,7 @@ impl Conn {
         if let Some(npu) = self.reading.npu {
             push(&mut self.npu_line, npu);
         }
-        self.machine = machine;
+        self.machine = *machine;
     }
 
     /// A device's last minute, as (age in seconds, 0..1 of its top).
@@ -371,6 +371,12 @@ impl Conn {
             Device::Npu => {}
             Device::Cpu => {
                 facts.extend(seldom.cpu.iter().map(|(n, v)| self.fact(n, v.clone())));
+                facts.extend(m.fans.iter().map(|(number, rpm)| {
+                    self.named_fact(format!("Board fan {number}"), format!("{rpm} rpm"))
+                }));
+                if !m.fans.is_empty() {
+                    facts.push(self.fact("Fan chip", m.fan_chip.clone()));
+                }
             }
             Device::Memory => {
                 for slot in &seldom.slots {
@@ -387,6 +393,37 @@ impl Conn {
                         part => format!("Slot {}: {part}", slot.name),
                     };
                     facts.push(self.named_fact(label, words));
+                }
+                for (channel, t) in &m.timings {
+                    let name = format!("Channel {}, ", (b'A' + *channel as u8) as char);
+                    let mut add = |what: &str, value: String| {
+                        facts.push(self.named_fact(format!("{name}{what}"), value));
+                    };
+                    add("speed", format!("{} MT/s", t.speed));
+                    add(
+                        "CL-tRCD-tRP-tRAS",
+                        format!("{}-{}-{}-{}", t.cl, t.rcd_read, t.rp, t.ras),
+                    );
+                    add(
+                        "command rate",
+                        format!(
+                            "{}T{}",
+                            t.command_rate,
+                            if t.gear_down { ", gear down" } else { "" }
+                        ),
+                    );
+                    add(
+                        "tRC, tRFC, tREFI",
+                        format!("{}, {}, {}", t.rc, t.rfc, t.refi),
+                    );
+                    add(
+                        "tFAW, tRRD, tWR",
+                        format!("{}, {}/{}, {}", t.faw, t.rrd_short, t.rrd_long, t.wr),
+                    );
+                    add(
+                        "tCWL, tWTR, tRTP",
+                        format!("{}, {}/{}, {}", t.cwl, t.wtr_short, t.wtr_long, t.rtp),
+                    );
                 }
                 for (path, used, total) in &seldom.page_files {
                     let words = format!("{} of {}", gigabytes(*used), gigabytes(*total));

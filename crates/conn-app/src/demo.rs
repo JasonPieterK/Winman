@@ -156,6 +156,32 @@ use conn_core::startup::{Item, Place};
 pub fn machine(tick: u64) -> Machine {
     let wave = |phase: f32| 1.0 + 0.3 * ((tick as f32 * 0.31 + phase).sin());
     Machine {
+        fans: vec![(1, 1180), (2, 940)],
+        fan_chip: "NCT6798D".to_owned(),
+        timings: vec![(
+            0,
+            conn_core::board::Timings {
+                speed: 3200,
+                cl: 16,
+                rcd_read: 18,
+                rp: 18,
+                ras: 36,
+                rc: 58,
+                rfc: 560,
+                refi: 12480,
+                faw: 34,
+                rrd_short: 4,
+                rrd_long: 6,
+                wr: 24,
+                cwl: 16,
+                wtr_short: 4,
+                wtr_long: 12,
+                rtp: 12,
+                command_rate: 1,
+                gear_down: true,
+                rcd_write: 18,
+            },
+        )],
         cpu_name: "Sample 6 core processor".to_owned(),
         threads: (0..12)
             .map(|i| (38.0 * wave(i as f32)).min(100.0))
@@ -598,6 +624,7 @@ pub fn facts() -> conn_core::detail::Facts {
         speed: if gigabytes > 0 { 3200 } else { 0 },
         maker: if gigabytes > 0 { "Kingston" } else { "" }.to_owned(),
         part: String::new(),
+        kind: 26,
     };
     conn_core::detail::Facts {
         cpu: vec![

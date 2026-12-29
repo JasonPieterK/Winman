@@ -151,7 +151,7 @@ pub enum Event {
         title: String,
         lines: Vec<String>,
     },
-    Machine(Machine),
+    Machine(Box<Machine>),
     Services(Result<Vec<Service>, String>),
     Startup(Vec<Item>),
     Connections(Vec<Connection>),
@@ -326,7 +326,7 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
     for tick in 0..60 {
         let (reading, apps) = crate::demo::sample(tick);
         send(Event::Sample { reading, apps });
-        send(Event::Machine(crate::demo::machine(tick)));
+        send(Event::Machine(Box::new(crate::demo::machine(tick))));
     }
     send(Event::History(crate::demo::history(now())));
     send(Event::Plans(crate::demo::plans(), Some(1)));
@@ -478,7 +478,7 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                     send(Event::Record(record(now(), &reading, &apps)));
                 }
                 if watch == Watch::Machine {
-                    send(Event::Machine(crate::demo::machine(tick)));
+                    send(Event::Machine(Box::new(crate::demo::machine(tick))));
                 }
                 tick += 1;
                 if !send(Event::Sample { reading, apps }) {
@@ -789,7 +789,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                         send(Event::Details(sampler.details(&apps)));
                     }
                     Watch::Machine => {
-                        send(Event::Machine(sampler.machine()));
+                        send(Event::Machine(Box::new(sampler.machine())));
                     }
                     Watch::Services => {
                         send(Event::Services(win::services::list()));
@@ -804,7 +804,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 // Once, so that the hardware report has its facts.
                 if ticks == 1 && watch != Watch::Machine {
-                    send(Event::Machine(sampler.machine()));
+                    send(Event::Machine(Box::new(sampler.machine())));
                 }
                 // The trace runs only while a page shows it.
                 if !matches!(watch, Watch::Network | Watch::Processes) {
@@ -1009,7 +1009,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                                     .or_else(|| health.get(&disk.mount).copied().flatten());
                             }
                         }
-                        send(Event::Machine(machine));
+                        send(Event::Machine(Box::new(machine)));
                     }
                     Watch::Network => {
                         send(Event::NetUse(network.read(elevated, &apps)));

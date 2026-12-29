@@ -92,6 +92,8 @@ struct Sensors {
     kernel: crate::win::machine::Kernel,
     efficient: Vec<bool>,
     cpu: Option<crate::win::pawn::Cpu>,
+    fans: Option<crate::win::board::Fans>,
+    timings: Vec<(u32, crate::board::Timings)>,
 }
 
 impl Default for Sampler {
@@ -157,6 +159,8 @@ impl Sampler {
         #[cfg(windows)]
         {
             self.sensors.cpu = None;
+            self.sensors.fans = None;
+            self.sensors.timings = Vec::new();
             if !on {
                 return Sensor::Off;
             }
@@ -168,6 +172,18 @@ impl Sampler {
                 .into_iter()
                 .chain([crate::journal::data_dir()])
                 .collect();
+            // The board's own chips, where Conn knows them.
+            self.sensors.fans = crate::win::board::Fans::open(&folders).ok();
+            let ddr4 = crate::win::facts::slots()
+                .iter()
+                .find(|s| s.size > 0 && s.kind == 26)
+                .map(|s| s.speed);
+            if vendor == "AuthenticAMD"
+                && let Some(speed) = ddr4
+            {
+                self.sensors.timings =
+                    crate::win::board::timings(&folders, speed).unwrap_or_default();
+            }
             match crate::win::pawn::Cpu::open(vendor, &folders) {
                 Ok(cpu) => {
                     self.sensors.cpu = Some(cpu);
@@ -228,6 +244,11 @@ impl Sampler {
             machine.battery = crate::win::machine::battery();
             machine.kernel = sensors.kernel.read();
             machine.efficient.clone_from(&sensors.efficient);
+            if let Some(fans) = &sensors.fans {
+                machine.fans = fans.read();
+                machine.fan_chip = fans.chip();
+            }
+            machine.timings.clone_from(&sensors.timings);
         }
         machine
     }

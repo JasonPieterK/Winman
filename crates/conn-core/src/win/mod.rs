@@ -1,5 +1,6 @@
 //! The parts that talk to Windows.
 
+pub mod board;
 pub mod elevate;
 pub mod engine;
 pub mod facts;

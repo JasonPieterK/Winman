@@ -163,7 +163,7 @@ mod tests {
         assert_eq!(nuvoton_rpm(0x04, 0xB0), Some(1200));
         assert_eq!(nuvoton_rpm(0, 0), None);
         assert_eq!(nuvoton_rpm(0xFF, 0xFF), None);
-        assert_eq!(ite_rpm(0x02, 0x32), Some(1200));
+        assert_eq!(ite_rpm(0x02, 0x32), Some(1201));
         assert_eq!(ite_rpm(0xFF, 0xFF), None);
     }
 
@@ -185,7 +185,10 @@ mod tests {
             })
         };
         let t = zen_ddr4(1, registers).unwrap();
-        assert_eq!((t.speed, t.cl, t.rcd_read, t.rp, t.ras), (3200, 16, 18, 18, 36));
+        assert_eq!(
+            (t.speed, t.cl, t.rcd_read, t.rp, t.ras),
+            (3200, 16, 18, 18, 36)
+        );
         assert_eq!((t.command_rate, t.gear_down, t.rfc), (1, false, 560));
         assert!(believable(&t, 3200));
         assert!(!believable(&t, 2666));

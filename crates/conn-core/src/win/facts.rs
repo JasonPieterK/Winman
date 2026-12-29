@@ -83,7 +83,7 @@ fn caches() -> Vec<(&'static str, String)> {
         .collect()
 }
 
-fn slots() -> Vec<crate::smbios::Slot> {
+pub(crate) fn slots() -> Vec<crate::smbios::Slot> {
     // SAFETY: the first call asks for the size.
     let needed = unsafe { GetSystemFirmwareTable(RSMB, 0, None) };
     let mut buffer = vec![0u8; needed as usize];

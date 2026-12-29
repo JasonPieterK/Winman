@@ -100,6 +100,11 @@ pub struct Machine {
     pub kernel: Option<f32>,
     /// One per thread when the PC mixes core types, otherwise empty.
     pub efficient: Vec<bool>,
+    /// Turning fans by the monitoring chip's numbering, and the chip.
+    pub fans: Vec<(usize, u32)>,
+    pub fan_chip: String,
+    /// Memory timings by channel, where they can be read.
+    pub timings: Vec<(u32, crate::board::Timings)>,
 }
 
 pub struct Extra {

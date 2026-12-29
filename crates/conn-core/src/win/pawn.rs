@@ -25,7 +25,7 @@ enum Maker {
 }
 
 pub struct Cpu {
-    device: HANDLE,
+    device: Module,
     maker: Maker,
     /// AMD's register pair is shared with other hardware tools.
     pci: Option<HANDLE>,
@@ -36,50 +36,61 @@ unsafe impl Send for Cpu {}
 
 impl Drop for Cpu {
     fn drop(&mut self) {
-        // SAFETY: both were opened by us and are closed once.
-        unsafe {
-            let _ = CloseHandle(self.device);
-            if let Some(pci) = self.pci {
-                let _ = CloseHandle(pci);
-            }
+        if let Some(pci) = self.pci {
+            // SAFETY: opened by us, closed once.
+            let _ = unsafe { CloseHandle(pci) };
         }
     }
 }
 
-/// Call one function of the loaded module.
-fn execute(device: HANDLE, name: &str, argument: u64) -> Option<u64> {
+/// Call one function of the loaded module: `arguments` in, `answers` out.
+/// True only when the driver filled every answer.
+fn call(device: HANDLE, name: &str, arguments: &[u64], answers: &mut [u64]) -> bool {
     // A 32 byte function name, then the arguments.
-    let mut input = [0u8; 40];
+    let mut input = vec![0u8; 32 + arguments.len() * 8];
     input[..name.len()].copy_from_slice(name.as_bytes());
-    input[32..].copy_from_slice(&argument.to_le_bytes());
-    let mut output = 0u64;
+    for (to, from) in input[32..].chunks_mut(8).zip(arguments) {
+        to.copy_from_slice(&from.to_le_bytes());
+    }
+    let room = std::mem::size_of_val(answers) as u32;
     let mut written = 0;
     // SAFETY: both buffers are as long as the sizes given.
-    unsafe {
+    let done = unsafe {
         DeviceIoControl(
             device,
             EXECUTE,
             Some(input.as_ptr().cast()),
             input.len() as u32,
-            Some((&raw mut output).cast()),
-            8,
+            (room > 0).then_some(answers.as_mut_ptr().cast()),
+            room,
             Some(&mut written),
             None,
         )
-    }
-    .ok()?;
-    (written == 8).then_some(output)
+    };
+    done.is_ok() && written == room
 }
 
-impl Cpu {
-    /// `vendor` is the processor's maker string. The module is looked for in
-    /// `folders`, in order.
-    pub fn open(vendor: &str, folders: &[PathBuf]) -> Result<Self, Sensor> {
-        let (maker, module) = match vendor {
-            "GenuineIntel" => (Maker::Intel, "IntelMSR.bin"),
-            "AuthenticAMD" => (Maker::Amd, "AMDFamily17.bin"),
-            _ => return Err(Sensor::Unsupported),
-        };
+fn execute(device: HANDLE, name: &str, argument: u64) -> Option<u64> {
+    let mut answer = [0u64];
+    call(device, name, &[argument], &mut answer).then_some(answer[0])
+}
+
+/// One of the driver's signed modules, loaded on a handle of its own.
+pub struct Module(HANDLE);
+
+// SAFETY: the handle is only used by the thread that owns this value at the time.
+unsafe impl Send for Module {}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        // SAFETY: opened by us, closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+impl Module {
+    /// Load the module `file`, looked for in `folders` in order.
+    pub fn load(file: &str, folders: &[PathBuf]) -> Result<Self, Sensor> {
         // SAFETY: a constant path.
         let device = unsafe {
             CreateFileW(
@@ -99,20 +110,16 @@ impl Cpu {
                 Sensor::NoDriver
             }
         })?;
-        let mut sensor = Self {
-            device,
-            maker,
-            pci: None,
-        };
+        let module = Self(device);
         let code = folders
             .iter()
-            .find_map(|folder| std::fs::read(folder.join(module)).ok())
+            .find_map(|folder| std::fs::read(folder.join(file)).ok())
             .ok_or(Sensor::NoModule)?;
         let mut written = 0;
         // SAFETY: the driver checks the module's signature before running it.
         unsafe {
             DeviceIoControl(
-                sensor.device,
+                module.0,
                 LOAD_BINARY,
                 Some(code.as_ptr().cast()),
                 code.len() as u32,
@@ -123,6 +130,29 @@ impl Cpu {
             )
         }
         .map_err(|_| Sensor::Refused)?;
+        Ok(module)
+    }
+
+    pub fn call(&self, name: &str, arguments: &[u64], answers: &mut [u64]) -> bool {
+        call(self.0, name, arguments, answers)
+    }
+}
+
+impl Cpu {
+    /// `vendor` is the processor's maker string. The module is looked for in
+    /// `folders`, in order.
+    pub fn open(vendor: &str, folders: &[PathBuf]) -> Result<Self, Sensor> {
+        let (maker, module) = match vendor {
+            "GenuineIntel" => (Maker::Intel, "IntelMSR.bin"),
+            "AuthenticAMD" => (Maker::Amd, "AMDFamily17.bin"),
+            _ => return Err(Sensor::Unsupported),
+        };
+        let device = Module::load(module, folders)?;
+        let mut sensor = Self {
+            device,
+            maker,
+            pci: None,
+        };
         if matches!(sensor.maker, Maker::Amd) {
             // SAFETY: the well known name other hardware tools use.
             sensor.pci = unsafe { CreateMutexW(None, false, w!(r"Global\Access_PCI")) }.ok();
@@ -134,8 +164,8 @@ impl Cpu {
     pub fn read(&mut self) -> Option<f32> {
         match self.maker {
             Maker::Intel => {
-                let target = execute(self.device, "ioctl_read_msr", 0x1A2)?;
-                let status = execute(self.device, "ioctl_read_msr", 0x1B1)?;
+                let target = execute(self.device.0, "ioctl_read_msr", 0x1A2)?;
+                let status = execute(self.device.0, "ioctl_read_msr", 0x1B1)?;
                 thermal::intel(target, status)
             }
             Maker::Amd => {
@@ -145,7 +175,7 @@ impl Cpu {
                 if waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED {
                     return None;
                 }
-                let value = execute(self.device, "ioctl_read_smn", 0x0005_9800);
+                let value = execute(self.device.0, "ioctl_read_smn", 0x0005_9800);
                 // SAFETY: we hold it.
                 let _ = unsafe { ReleaseMutex(pci) };
                 thermal::amd(value?)
