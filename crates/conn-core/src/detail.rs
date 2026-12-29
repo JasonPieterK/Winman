@@ -56,6 +56,23 @@ pub struct Adapter {
     pub sent: u64,
 }
 
+/// Things about the hardware that change seldom. Read when the Performance
+/// page is opened.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    /// Name and words, such as "L3 cache" and "25 MB".
+    pub cpu: Vec<(&'static str, String)>,
+    pub slots: Vec<crate::smbios::Slot>,
+    /// Path, bytes used and bytes set aside.
+    pub page_files: Vec<(String, u64, u64)>,
+    /// Network card name and its link speed in bits a second.
+    pub links: Vec<(String, u64)>,
+    /// Drive such as `C:\`, its model and how it is connected.
+    pub drives: Vec<(String, String, &'static str)>,
+    /// Graphics clocks and the slot the card sits in.
+    pub gpu: Vec<(&'static str, String)>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Machine {
     pub cpu_name: String,

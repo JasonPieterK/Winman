@@ -52,6 +52,8 @@ pub enum Command {
     PowerPlan(u128),
     /// Lower the graphics power limit, or put it back.
     GpuPower(Option<u32>),
+    /// Cap the processor's speed as a percentage; `None` puts it back.
+    CpuCeiling(Option<u32>),
     /// Which card a program draws with: 0 lets Windows decide.
     GpuChoice {
         path: String,
@@ -157,6 +159,7 @@ pub enum Event {
     Plans(Vec<Plan>, Option<u128>),
     /// The graphics card's power limit, if it can be set.
     CardPower(Option<CardPower>),
+    CpuCeiling(Option<u32>),
     /// `None` when the service is not installed, else whether it runs, and
     /// what went wrong with the last change.
     Helper(Option<bool>, Option<String>),
@@ -301,6 +304,7 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
         now: 250_000,
     };
     send(Event::CardPower(Some(card)));
+    send(Event::CpuCeiling(Some(100)));
     let mut choices = HashMap::new();
     send(Event::GpuChoices {
         cards: 2,
@@ -358,6 +362,9 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             Ok(Some(Command::GpuPower(wanted))) => {
                 card.now = wanted.unwrap_or(card.default);
                 send(Event::CardPower(Some(card)));
+            }
+            Ok(Some(Command::CpuCeiling(wanted))) => {
+                send(Event::CpuCeiling(Some(wanted.unwrap_or(100))));
             }
             Ok(Some(Command::Helper(change))) => {
                 send(Event::Helper(change.filter(|on| *on), None));
@@ -563,6 +570,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let mut plan_before = None;
     send(Event::Plans(win::power::list(), win::power::active()));
     send(Event::CardPower(engine::Engine::gpu_power()));
+    send(Event::CpuCeiling(engine::Engine::cpu_ceiling()));
     let cards = win::gpupref::cards();
     send(Event::GpuChoices {
         cards,
@@ -599,6 +607,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 send(Event::Blocked(BTreeMap::new()));
                 send(Event::Suspended(Vec::new()));
                 send(Event::CardPower(engine::Engine::gpu_power()));
+                send(Event::CpuCeiling(engine::Engine::cpu_ceiling()));
                 if let Some(id) = plan_before.take() {
                     let _ = win::power::set(id);
                     send(Event::Plans(win::power::list(), win::power::active()));
@@ -740,6 +749,12 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     }
                 }
                 send(Event::Plans(win::power::list(), win::power::active()));
+            }
+            Ok(Some(Command::CpuCeiling(wanted))) => {
+                if let Err(e) = engine.set_cpu_ceiling(wanted) {
+                    send(Event::Refused(vec![format!("Processor ceiling: {e}")]));
+                }
+                send(Event::CpuCeiling(engine::Engine::cpu_ceiling()));
             }
             Ok(Some(Command::GpuPower(wanted))) => {
                 if let Err(e) = engine.set_gpu_power(wanted) {

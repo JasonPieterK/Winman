@@ -334,6 +334,7 @@ pub struct Conn {
     pub plans: Vec<PowerPlan>,
     pub active_plan: Option<u128>,
     pub card_power: Option<CardPower>,
+    pub cpu_ceiling: Option<u32>,
     /// Graphics cards in this PC, and the card chosen per program path.
     pub cards: usize,
     pub card_choices: HashMap<String, usize>,
@@ -453,6 +454,7 @@ impl Conn {
             plans: Vec::new(),
             active_plan: None,
             card_power: None,
+            cpu_ceiling: None,
             cards: 0,
             card_choices: HashMap::new(),
             #[cfg(windows)]
@@ -601,6 +603,7 @@ impl Conn {
             Event::Suspended(pids) => self.suspended = pids.into_iter().collect(),
             Event::Found { title, lines } => self.dialog = Some(Dialog::Found { title, lines }),
             Event::CardPower(card) => self.card_power = card,
+            Event::CpuCeiling(percent) => self.cpu_ceiling = percent,
             Event::GpuChoices { cards, choices } => {
                 self.cards = cards;
                 self.card_choices = choices;

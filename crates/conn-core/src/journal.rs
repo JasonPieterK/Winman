@@ -30,6 +30,9 @@ pub struct Journal {
     pub programs: Vec<Original>,
     /// The graphics power limit that was on before Conn lowered it, in mW.
     pub gpu_power: Option<u32>,
+    /// The power plan and its two processor ceilings, plugged in and on
+    /// battery, from before Conn lowered them.
+    pub cpu_max: Option<(u128, u32, u32)>,
 }
 
 fn opt<T: ToString>(value: Option<T>) -> String {
@@ -38,7 +41,10 @@ fn opt<T: ToString>(value: Option<T>) -> String {
 
 impl Journal {
     pub fn is_empty(&self) -> bool {
-        self.jobs.is_empty() && self.programs.is_empty() && self.gpu_power.is_none()
+        self.jobs.is_empty()
+            && self.programs.is_empty()
+            && self.gpu_power.is_none()
+            && self.cpu_max.is_none()
     }
 
     pub fn to_text(&self) -> String {
@@ -48,6 +54,9 @@ impl Journal {
         }
         if let Some(limit) = self.gpu_power {
             out += &format!("power\t{limit}\n");
+        }
+        if let Some((plan, plugged, battery)) = self.cpu_max {
+            out += &format!("cpumax\t{plan:032x}\t{plugged}\t{battery}\n");
         }
         for p in &self.programs {
             out += &format!(
@@ -74,6 +83,15 @@ impl Journal {
             match f.as_slice() {
                 ["job", name] if !name.is_empty() => journal.jobs.push((*name).to_owned()),
                 ["power", limit] => journal.gpu_power = limit.parse().ok(),
+                ["cpumax", plan, plugged, battery] => {
+                    if let (Ok(plan), Ok(plugged), Ok(battery)) = (
+                        u128::from_str_radix(plan, 16),
+                        plugged.parse(),
+                        battery.parse(),
+                    ) {
+                        journal.cpu_max = Some((plan, plugged, battery));
+                    }
+                }
                 [
                     "proc",
                     pid,
@@ -147,6 +165,7 @@ mod tests {
     fn round_trip() {
         let journal = Journal {
             gpu_power: Some(250_000),
+            cpu_max: Some((0x381b4222, 100, 90)),
             jobs: vec!["Local\\Conn-1-chrome.exe".to_owned()],
             programs: vec![Original {
                 pid: 42,

@@ -599,6 +599,36 @@ impl Conn {
                 })
                 .collect::<Vec<_>>()
         });
+        let ceilings = self.cpu_ceiling.map(|now| {
+            [100u32, 80, 60, 40].into_iter().map(move |percent| {
+                let on = now == percent;
+                let label = if percent == 100 {
+                    "Full speed".to_owned()
+                } else {
+                    format!("{percent}%")
+                };
+                (percent, on, label)
+            })
+        });
+        let ceilings = ceilings.map(|steps| {
+            steps
+                .map(|(percent, on, label)| {
+                    button(
+                        &t,
+                        ("ceiling", percent as usize),
+                        if on { "check" } else { "cpu" },
+                        label,
+                        if on { Look::Main } else { Look::Quiet },
+                    )
+                    .h(px(36.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send(Command::CpuCeiling((percent < 100).then_some(percent)));
+                        this.note("Changed the processor ceiling");
+                        cx.notify();
+                    }))
+                })
+                .collect::<Vec<_>>()
+        });
         let power = card(&t)
             .p(px(18.))
             .gap(px(10.))
@@ -609,6 +639,15 @@ impl Conn {
                 12.,
                 t.t3,
             ))
+            .when_some(ceilings, |el, ceilings| {
+                el.child(heading("Processor ceiling"))
+                    .child(div().flex().flex_wrap().gap(px(8.)).children(ceilings))
+                    .child(text(
+                        "Slows the whole processor, in the plan in use. ALL OFF puts it back.",
+                        12.,
+                        t.t3,
+                    ))
+            })
             .when_some(steps, |el, steps| {
                 el.child(heading("Graphics card power"))
                     .child(div().flex().flex_wrap().gap(px(8.)).children(steps))

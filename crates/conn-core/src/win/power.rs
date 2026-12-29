@@ -2,8 +2,9 @@
 
 use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
 use windows::Win32::System::Power::{
-    ACCESS_SCHEME, PowerEnumerate, PowerGetActiveScheme, PowerReadFriendlyName,
-    PowerSetActiveScheme,
+    ACCESS_SCHEME, PowerEnumerate, PowerGetActiveScheme, PowerReadACValueIndex,
+    PowerReadDCValueIndex, PowerReadFriendlyName, PowerSetActiveScheme, PowerWriteACValueIndex,
+    PowerWriteDCValueIndex,
 };
 use windows::core::GUID;
 
@@ -69,6 +70,68 @@ pub fn list() -> Vec<Plan> {
         }
     }
     plans
+}
+
+/// Processor settings, and the highest speed allowed as a percentage.
+const PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+const CEILING: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec);
+/// Lower than this, a PC is too slow to put anything right.
+pub const LOWEST_CEILING: u32 = 30;
+
+/// The processor ceiling of a plan: plugged in, then on battery.
+pub fn ceiling(plan: u128) -> Option<(u32, u32)> {
+    let scheme = GUID::from_u128(plan);
+    let (mut plugged, mut battery) = (0, 0);
+    // SAFETY: the GUIDs live for both calls and each writes one number.
+    let status = unsafe {
+        let first = PowerReadACValueIndex(
+            None,
+            Some(&scheme),
+            Some(&PROCESSOR),
+            Some(&CEILING),
+            &mut plugged,
+        );
+        let second = PowerReadDCValueIndex(
+            None,
+            Some(&scheme),
+            Some(&PROCESSOR),
+            Some(&CEILING),
+            &mut battery,
+        );
+        (first.0, second)
+    };
+    (status == (0, 0)).then_some((plugged, battery))
+}
+
+/// Set a plan's processor ceiling and have Windows take it up.
+pub fn set_ceiling(plan: u128, plugged: u32, battery: u32) -> Result<(), String> {
+    let scheme = GUID::from_u128(plan);
+    // SAFETY: the GUIDs live for both calls.
+    let status = unsafe {
+        let first = PowerWriteACValueIndex(
+            None,
+            &scheme,
+            Some(&PROCESSOR),
+            Some(&CEILING),
+            plugged.min(100),
+        );
+        let second = PowerWriteDCValueIndex(
+            None,
+            &scheme,
+            Some(&PROCESSOR),
+            Some(&CEILING),
+            battery.min(100),
+        );
+        (first.0, second)
+    };
+    if status != (0, 0) {
+        return Err("Windows would not change the processor ceiling.".to_owned());
+    }
+    // A change to the plan in use only counts once it is taken up again.
+    if active() == Some(plan) {
+        set(plan)?;
+    }
+    Ok(())
 }
 
 pub fn set(id: u128) -> Result<(), String> {

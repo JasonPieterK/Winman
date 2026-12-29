@@ -73,6 +73,7 @@ pub struct Engine {
     manual: Manual,
     /// The graphics power limit to go back to, while Conn holds a lower one.
     power_before: Option<u32>,
+    cpu_before: Option<(u128, u32, u32)>,
 }
 
 type Manual = HashMap<u32, (OwnedHandle, Original)>;
@@ -92,6 +93,7 @@ impl Engine {
             frame_caps: HashMap::new(),
             manual: HashMap::new(),
             power_before: None,
+            cpu_before: None,
         }
     }
 
@@ -166,6 +168,7 @@ impl Engine {
             &self.held,
             &self.manual,
             self.power_before,
+            self.cpu_before,
             &mut failed,
         );
         failed.sort();
@@ -321,6 +324,7 @@ impl Engine {
             &self.held,
             &self.manual,
             self.power_before,
+            self.cpu_before,
             failed,
         );
 
@@ -482,15 +486,69 @@ impl Engine {
         {
             failed.push(e);
         }
+        if let Some((plan, plugged, battery)) = self.cpu_before.take()
+            && let Err(e) = crate::win::power::set_ceiling(plan, plugged, battery)
+        {
+            failed.push(e);
+        }
         save_journal(
             &self.journal,
             &self.jobs,
             &self.held,
             &self.manual,
             self.power_before,
+            self.cpu_before,
             &mut failed,
         );
         failed
+    }
+
+    /// The processor ceiling in force, as a percentage.
+    pub fn cpu_ceiling() -> Option<u32> {
+        let plan = crate::win::power::active()?;
+        crate::win::power::ceiling(plan).map(|(plugged, _)| plugged)
+    }
+
+    /// Cap the processor's speed, never below 30 percent. `None` puts back
+    /// what was there before.
+    pub fn set_cpu_ceiling(&mut self, wanted: Option<u32>) -> Result<(), String> {
+        use crate::win::power;
+        let mut failed = Vec::new();
+        // A ceiling set on one plan is undone before another plan gets one.
+        if let Some((plan, plugged, battery)) = self.cpu_before
+            && (wanted.is_none() || power::active() != Some(plan))
+        {
+            power::set_ceiling(plan, plugged, battery)?;
+            self.cpu_before = None;
+        }
+        if let Some(wanted) = wanted {
+            let plan = power::active().ok_or("No power plan is active")?;
+            let (plugged, battery) =
+                power::ceiling(plan).ok_or("This plan has no processor ceiling")?;
+            self.cpu_before.get_or_insert((plan, plugged, battery));
+            // Written down before the change, so a crash still undoes it.
+            save_journal(
+                &self.journal,
+                &self.jobs,
+                &self.held,
+                &self.manual,
+                self.power_before,
+                self.cpu_before,
+                &mut failed,
+            );
+            let wanted = wanted.clamp(power::LOWEST_CEILING, 100);
+            power::set_ceiling(plan, wanted, wanted.min(battery))?;
+        }
+        save_journal(
+            &self.journal,
+            &self.jobs,
+            &self.held,
+            &self.manual,
+            self.power_before,
+            self.cpu_before,
+            &mut failed,
+        );
+        failed.into_iter().next().map_or(Ok(()), Err)
     }
 
     /// The graphics card's power limit, if it has one that can be set.
@@ -518,6 +576,7 @@ impl Engine {
                     &self.held,
                     &self.manual,
                     self.power_before,
+                    self.cpu_before,
                     &mut failed,
                 );
                 if let Err(e) = nvml::set(wanted) {
@@ -539,6 +598,7 @@ impl Engine {
             &self.held,
             &self.manual,
             self.power_before,
+            self.cpu_before,
             &mut failed,
         );
         failed.into_iter().next().map_or(Ok(()), Err)
@@ -584,6 +644,7 @@ impl Engine {
             &self.held,
             &self.manual,
             self.power_before,
+            self.cpu_before,
             &mut failed,
         );
         if let Some(error) = failed.pop() {
@@ -638,10 +699,12 @@ fn save_journal(
     held: &HashMap<u32, Held>,
     manual: &Manual,
     gpu_power: Option<u32>,
+    cpu_max: Option<(u128, u32, u32)>,
     failed: &mut Vec<String>,
 ) {
     let journal = Journal {
         gpu_power,
+        cpu_max,
         jobs: jobs
             .values()
             .filter(|j| j.applied.needs_job())
@@ -898,6 +961,9 @@ pub fn restore_from(journal: &Journal, jobs: &HashMap<String, Job>) -> Vec<Strin
     failed.extend(RestoreList::default_location().restore_all());
     if let Some(before) = journal.gpu_power {
         failed.extend(nvml::restore(before).err());
+    }
+    if let Some((plan, plugged, battery)) = journal.cpu_max {
+        failed.extend(crate::win::power::set_ceiling(plan, plugged, battery).err());
     }
     failed
 }

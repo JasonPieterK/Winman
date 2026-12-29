@@ -108,6 +108,33 @@ impl Card {
     }
 }
 
+/// Clocks and the slot the first NVIDIA card sits in, as words to show.
+pub fn details() -> Vec<(&'static str, String)> {
+    let Some(card) = Card::open() else {
+        return Vec::new();
+    };
+    let clock = |kind: u32| {
+        let mut value = 0;
+        // SAFETY: a device, which clock, and one output number.
+        let status = unsafe {
+            let get: unsafe extern "C" fn(Device, u32, *mut u32) -> i32 =
+                std::mem::transmute(card.find(s!("nvmlDeviceGetClockInfo"))?);
+            get(card.device, kind, &mut value)
+        };
+        (status == 0).then(|| format!("{value} MHz"))
+    };
+    let mut found = Vec::new();
+    // 0 is the graphics clock and 2 the memory clock.
+    found.extend(clock(0).map(|v| ("Core clock", v)));
+    found.extend(clock(2).map(|v| ("Memory clock", v)));
+    let generation = card.read(s!("nvmlDeviceGetCurrPcieLinkGeneration"));
+    let width = card.read(s!("nvmlDeviceGetCurrPcieLinkWidth"));
+    if let (Some(generation), Some(width)) = (generation, width) {
+        found.push(("PCI Express", format!("Gen {generation} x{width}")));
+    }
+    found
+}
+
 /// The first NVIDIA card's limits, or `None` if it has none to set.
 pub fn range() -> Option<PowerRange> {
     Card::open()?.range()

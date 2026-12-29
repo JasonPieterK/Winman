@@ -6,7 +6,12 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE, HWND, LPARAM, WPARAM,
+    CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LPARAM, WPARAM,
+};
+use windows::Win32::Security::WinTrust::{
+    WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+    WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
 };
 use windows::Win32::System::Diagnostics::Debug::{
     MiniDumpWithDataSegs, MiniDumpWithFullMemory, MiniDumpWithHandleData, MiniDumpWithThreadInfo,
@@ -14,14 +19,16 @@ use windows::Win32::System::Diagnostics::Debug::{
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
-    TH32CS_SNAPMODULE32,
+    TH32CS_SNAPMODULE32, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
+use windows::Win32::System::RemoteDesktop::WTSLogoffSession;
 use windows::Win32::System::RestartManager::{
     CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources,
     RmStartSession,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    GetThreadTimes, OpenProcess, OpenThread, PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION,
+    PROCESS_VM_READ, THREAD_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -100,8 +107,15 @@ pub fn restart_explorer(explorers: &[u32]) -> Result<(), String> {
 
 /// The programs that hold a file open.
 pub fn locks(path: &Path) -> Result<Vec<(u32, String)>, String> {
-    if !path.is_file() {
-        return Err("Give the full path of a file. Folders cannot be checked.".to_owned());
+    let files = if path.is_dir() {
+        files_in(path)
+    } else if path.is_file() {
+        vec![path.to_path_buf()]
+    } else {
+        return Err("Give the full path of a file or a folder.".to_owned());
+    };
+    if files.is_empty() {
+        return Ok(Vec::new());
     }
     let mut session = 0;
     let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
@@ -110,11 +124,11 @@ pub fn locks(path: &Path) -> Result<Vec<(u32, String)>, String> {
     if started != ERROR_SUCCESS {
         return Err(format!("Windows refused, code {}.", started.0));
     }
-    let name = HSTRING::from(path.as_os_str());
+    let names: Vec<HSTRING> = files.iter().map(|f| HSTRING::from(f.as_os_str())).collect();
+    let pointers: Vec<PCWSTR> = names.iter().map(|n| PCWSTR(n.as_ptr())).collect();
     let result = (|| {
-        // SAFETY: one path that lives for the call.
-        let added =
-            unsafe { RmRegisterResources(session, Some(&[PCWSTR(name.as_ptr())]), None, None) };
+        // SAFETY: the paths live in `names` for the whole call.
+        let added = unsafe { RmRegisterResources(session, Some(&pointers), None, None) };
         if added != ERROR_SUCCESS {
             return Err(format!("Windows refused, code {}.", added.0));
         }
@@ -148,6 +162,153 @@ pub fn locks(path: &Path) -> Result<Vec<(u32, String)>, String> {
     // SAFETY: the session started above is ended once.
     let _ = unsafe { RmEndSession(session) };
     result
+}
+
+/// The most files of a folder that are asked about.
+const FILES: usize = 2000;
+
+/// The files under a folder, links not followed.
+fn files_in(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(kind) if kind.is_file() => found.push(entry.path()),
+                _ => {}
+            }
+            if found.len() >= FILES {
+                return found;
+            }
+        }
+    }
+    found
+}
+
+/// Start a program as another user. Windows asks for the name and password
+/// itself; Conn never sees them.
+pub fn run_as_other(line: &str) -> Result<(), String> {
+    let (program, arguments) = split(line);
+    if program.is_empty() {
+        return Err("Type what to run.".to_owned());
+    }
+    // SAFETY: every string lives for the whole call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runasuser"),
+            &HSTRING::from(program),
+            &HSTRING::from(arguments),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err("Windows could not start it as another user.".to_owned())
+    }
+}
+
+/// A process's threads, those that used the most processor first.
+pub fn threads(pid: u32) -> Result<Vec<String>, String> {
+    // SAFETY: a snapshot, closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }
+        .map_err(|_| "Windows will not list threads.".to_owned())?;
+    let mut entry = THREADENTRY32 {
+        dwSize: size_of::<THREADENTRY32>() as u32,
+        ..Default::default()
+    };
+    let mut found = Vec::new();
+    // SAFETY: the entry is the size it says.
+    let mut more = unsafe { Thread32First(snapshot, &mut entry) }.is_ok();
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            found.push((
+                thread_time(entry.th32ThreadID),
+                entry.th32ThreadID,
+                entry.tpBasePri,
+            ));
+        }
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(snapshot, &mut entry) }.is_ok();
+    }
+    // SAFETY: opened above, closed once.
+    let _ = unsafe { CloseHandle(snapshot) };
+    found.sort_by_key(|(time, id, _)| (std::cmp::Reverse(*time), *id));
+    Ok(found
+        .into_iter()
+        .map(|(time, id, priority)| {
+            let used = time.map_or_else(
+                || "time not shown".to_owned(),
+                |t| format!("{:.1} s of processor time", t as f64 / 10_000_000.0),
+            );
+            format!("Thread {id}, priority {priority}, {used}")
+        })
+        .collect())
+}
+
+/// Processor time a thread has used, in 100 nanosecond steps.
+fn thread_time(id: u32) -> Option<u64> {
+    // SAFETY: asks only to look; closed below.
+    let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, id) }.ok()?;
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: four valid outputs.
+    let read = unsafe { GetThreadTimes(thread, created, exited, kernel, user) };
+    // SAFETY: opened above, closed once.
+    let _ = unsafe { CloseHandle(thread) };
+    read.ok()?;
+    let ticks = |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Some(ticks(kernel) + ticks(user))
+}
+
+/// Whether the signature inside a program file holds. Nothing is fetched from
+/// the network, so a withdrawn certificate is not noticed.
+pub fn signature(path: &Path) -> String {
+    let name = HSTRING::from(path.as_os_str());
+    let mut file = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(name.as_ptr()),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    // SAFETY: the structures are complete and live for both calls.
+    let result = unsafe {
+        let result = WinVerifyTrust(HWND::default(), &mut action, (&raw mut data).cast());
+        data.dwStateAction = WTD_STATEACTION_CLOSE;
+        WinVerifyTrust(HWND::default(), &mut action, (&raw mut data).cast());
+        result
+    };
+    match result as u32 {
+        0 => "The signature in this file is valid.".to_owned(),
+        // TRUST_E_NOSIGNATURE
+        0x800b_0100 => "No signature inside this file. Windows' own files are often signed \
+                        in a separate list, which this does not check."
+            .to_owned(),
+        // TRUST_E_BAD_DIGEST
+        0x8009_6010 => "Warning: the file was changed after it was signed.".to_owned(),
+        code => format!("The signature is not trusted (code {code:#010x})."),
+    }
+}
+
+/// Sign a user out. Their unsaved work is lost.
+pub fn sign_out(session: u32) -> Result<(), String> {
+    // SAFETY: the local computer and a session number.
+    unsafe { WTSLogoffSession(None, session, false) }.map_err(|e| {
+        format!("Windows would not sign that user out. It needs administrator rights ({e}).")
+    })
 }
 
 /// The libraries a process has loaded.
