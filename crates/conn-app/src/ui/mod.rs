@@ -2109,7 +2109,7 @@ impl Conn {
             Dialog::ClearHistory => (
                 "Clear the history?".to_owned(),
                 vec![row("x_box", "Records removed", "All of them")],
-                "The last thirty days of readings are deleted. There is no undo.",
+                "Every kept reading is deleted. There is no undo.",
                 "Clear it",
             ),
             Dialog::Dump { name, .. } => (
