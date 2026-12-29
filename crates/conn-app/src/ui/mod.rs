@@ -1161,8 +1161,8 @@ impl Render for Conn {
         }
         let t = self.theme;
         let body = match self.page {
-            Page::Overview => self.overview(cx),
-            Page::Controls => self.controls(cx),
+            Page::Overview => self.overview(window.viewport_size().height, cx),
+            Page::Controls => self.controls(window.viewport_size().width, cx),
             Page::Processes => self.processes(cx),
             Page::Safety => self.safety(cx),
         };
@@ -1234,11 +1234,19 @@ pub fn run(options: Options) {
 
         let (events, mut inbox) = futures::channel::mpsc::unbounded();
         let commands = worker::start(options.demo, events);
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        // Smaller screens, or large Windows text scaling, get a smaller window.
+        let room = cx
+            .primary_display()
+            .map_or(size(px(1440.), px(900.)), |d| d.bounds().size);
+        let wanted = size(
+            px(1440.).min(room.width * 0.96),
+            px(900.).min(room.height * 0.92),
+        );
+        let bounds = Bounds::centered(None, wanted, cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(1180.), px(760.))),
+                window_min_size: Some(size(px(1100.), px(620.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Conn".into()),
                     ..TitlebarOptions::default()

@@ -671,7 +671,7 @@ impl Conn {
             .into_any_element()
     }
 
-    pub(super) fn controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn controls(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let key = self.selected.clone();
         let app = self.app(&key);
@@ -830,7 +830,8 @@ impl Conn {
             .gap(px(12.))
             .child(self.app_list(cx))
             .child(center)
-            .child(self.side(&key))
+            // A narrow window keeps the levers and drops the small graphs.
+            .when(width >= px(1360.), |el| el.child(self.side(&key)))
             .into_any_element()
     }
 }

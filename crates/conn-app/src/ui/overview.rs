@@ -263,18 +263,21 @@ impl Conn {
             .into_any_element()
     }
 
-    fn power(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// `room` is the window height: a short window keeps the name and button.
+    fn power(&self, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let chosen = self.chosen.first().and_then(|k| self.app(k));
         let target = chosen
             .or_else(|| self.app(&self.selected))
             .filter(|a| matches!(a.kind, conn_core::Kind::App | conn_core::Kind::Game));
+        let tight = room < px(820.);
         let mut body = card(&t)
             .w(px(300.))
-            .p(px(20.))
-            .gap(px(14.))
+            .p(px(if tight { 16. } else { 20. }))
+            .gap(px(if tight { 10. } else { 14. }))
             .flex_1()
-            .min_h_0();
+            .min_h_0()
+            .overflow_hidden();
         body = body.child(
             div()
                 .flex()
@@ -327,25 +330,27 @@ impl Conn {
                 .child(self.app_tile(&app.key, 48.))
                 .child(strong(app.name.clone(), 26., t.t1).min_w_0().truncate()),
         )
-        .child(text(words, 13.5, t.t2))
-        .child(
-            div()
-                .flex()
-                .gap(px(22.))
-                .child(stat(format!("{:.0}%", app.cpu), "cpu", "CPU"))
-                .child(stat(
-                    app.gpu
-                        .map_or_else(|| "n/a".to_owned(), |g| format!("{g:.0}%")),
-                    "gpu",
-                    "GPU",
-                ))
-                .child(stat(
-                    format!("{:.1}", app.ram as f64 / (1u64 << 30) as f64),
-                    "ram",
-                    "GB RAM",
-                )),
-        )
-        .child(div().flex_1().min_w_0())
+        .when(!tight, |el| el.child(text(words, 13.5, t.t2)))
+        .when(!tight, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .gap(px(22.))
+                    .child(stat(format!("{:.0}%", app.cpu), "cpu", "CPU"))
+                    .child(stat(
+                        app.gpu
+                            .map_or_else(|| "n/a".to_owned(), |g| format!("{g:.0}%")),
+                        "gpu",
+                        "GPU",
+                    ))
+                    .child(stat(
+                        format!("{:.1}", app.ram as f64 / (1u64 << 30) as f64),
+                        "ram",
+                        "GB RAM",
+                    )),
+            )
+        })
+        .child(div().flex_1())
         .child(if given {
             button(&t, "stop-give", "power", "Stop giving all", Look::Quiet).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -369,7 +374,7 @@ impl Conn {
         .into_any_element()
     }
 
-    pub(super) fn overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn overview(&mut self, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let cards: Vec<AnyElement> = Metric::ALL
             .into_iter()
@@ -500,8 +505,8 @@ impl Conn {
                             .flex_none()
                             .h_full()
                             .gap(px(14.))
-                            .child(self.power(cx))
-                            .child(guard),
+                            .child(self.power(room, cx))
+                            .when(room >= px(820.), |el| el.child(guard)),
                     ),
             )
             .child(card(&t).flex_none().px(px(18.)).py(px(8.)).children(rows))
