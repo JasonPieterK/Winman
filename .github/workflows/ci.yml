@@ -29,6 +29,12 @@ jobs:
           fi
           exit "$status"
       - run: cargo build --release --locked
+      # Checks that Conn builds for ARM PCs. The runner cannot run it.
+      - name: Build for ARM64
+        id: arm64
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo build --release --locked -p conn-app --target aarch64-pc-windows-msvc
       # The runner has no graphics card. --warp draws in software, which shows
       # the GPU checks run but says nothing about a real card.
       - name: Proof test on the runner
@@ -120,6 +126,9 @@ jobs:
           cp target/release/conn.exe docs/CONN-APP.txt LICENSE app/
           cp crates/conn-app/assets/fonts/OFL.txt app/FONT-LICENSE.txt
           cp sensor/*.bin sensor/PawnIO-modules-COPYING.txt app/
+          if [ -f target/aarch64-pc-windows-msvc/release/conn.exe ]; then
+            cp target/aarch64-pc-windows-msvc/release/conn.exe app/conn-arm64.exe
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

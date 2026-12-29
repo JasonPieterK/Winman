@@ -8,10 +8,10 @@ lost.** Conn does not overclock.
 ## Status
 
 App build: Overview, Controls, Processes, Safety, Performance, Services,
-Startup, Network, History and Settings screens, tray icon, saved values and a
-per user install. GPU priority is in; it is proven with two windows side by
-side, not with a game in front. Run it as described in
-[docs/CONN-APP.txt](docs/CONN-APP.txt).
+Startup, Network, History and Settings screens, tray icon, small monitor,
+saved values and a per user install. GPU priority is in; it is proven with two
+windows side by side, not with a game in front. No release is published. Run
+it as described in [docs/CONN-APP.txt](docs/CONN-APP.txt).
 
 | Folder | What |
 | --- | --- |
@@ -19,6 +19,7 @@ side, not with a game in front. Run it as described in
 | `crates/conn-core` | What Conn reads, what you may ask, and how it is applied |
 | `crates/conn-power` | The controls: caps, priority, restore list, hang rules |
 | `crates/conn-proof` | The test program that tries each control on copies of itself |
+| `crates/conn-release` | Makes signing keys and signs a release for the updater |
 
 To run the test, see [docs/HOW-TO-RUN.txt](docs/HOW-TO-RUN.txt).
 

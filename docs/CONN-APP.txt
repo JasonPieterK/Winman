@@ -34,31 +34,63 @@ Controls, press "Check in your game", switch to the game and play for a
 minute. Conn then shows the game's share of the card both ways. A game with
 anti-cheat is measured and never changed.
 
-Other pages
------------
-- Performance: each processor thread, memory, graphics card, disk and adapter,
-  with the graphics card's and disks' temperatures.
-- Services: start, stop, restart, how each one starts, and delete. Only
-  services other companies installed can be deleted. Windows core, security
-  and anti-cheat services are locked.
+Pages
+-----
+- Processes: Apps, Tree and List views; pick your columns; sort by any of
+  them; search with name:, pid:, user:, path:, cmd:, title:, company: and "|"
+  for either; hold Ctrl or press Pause to stop the list moving. Click a row
+  for details: end, end tree, suspend, priority, window actions, libraries,
+  memory dump. Tools: run a program, find what is using a file, restart
+  Explorer, export CSV. Games with anti-cheat are never opened.
+- Performance: processor threads, kernel time, memory and commit, graphics
+  card, disks (activity, response time, NVMe health), adapters, battery and
+  temperatures.
+- Services: start, stop, restart, how each one starts, filters, and delete.
+  Only services other companies installed can be deleted. Windows core,
+  security and anti-cheat services are locked.
 - Startup: registry, Startup folder, scheduled tasks and Store apps. "Off"
   keeps the entry. Delete saves a copy first. Store apps can only be off.
-- Network: each app's connections. You can cut a connected IPv4 TCP one.
-- History: one day of readings, recorded only while Conn is open. Kept in
-  %LOCALAPPDATA%\Conn\history.tsv on this PC.
-- Settings: colours, stay in the tray on close, stay on top, start at sign in,
-  first page, power plan, and install for your user.
+- Network: each app's connections, or totals by app. You can cut a connected
+  IPv4 TCP one.
+- History: 30 days, a heat map and CSV export. Recorded only while Conn is
+  open, in %LOCALAPPDATA%\Conn\history.tsv on this PC.
+- Settings: colours, tray, stay on top, sign in, first page, small monitor,
+  warnings, Ctrl+Alt+C, size units, power plan, processor temperature,
+  updates, install, Task Manager, settings backup, diagnostic summary.
 
 Saved values: on Controls press Save. "On at start" puts them on each time
 Conn sees the app. To remove an installed Conn: Windows Settings, Apps, Conn.
 
+Processor temperature (optional)
+--------------------------------
+Windows does not give it. It needs the PawnIO driver, a separate signed
+driver you install yourself (Settings, "Get the driver"), and Conn run as
+administrator. Keep the .bin files from this download beside conn.exe.
+Anti-cheat may object to the driver. FACEIT has blocked older PawnIO
+versions, and it is not known whether Fortnite's Easy Anti-Cheat accepts it.
+If a game complains, remove PawnIO from Windows' list of apps.
+
+Updates
+-------
+The updater is built and switched off: no release is published, so the
+address and the signing keys are still placeholders.
+
+Task Manager replacement (optional)
+-----------------------------------
+Settings, Task Manager, On (needs administrator). Turn it Off before you
+delete Conn. If Ctrl+Shift+Esc ever stops working, run this in an
+administrator Command Prompt:
+
+reg delete "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe" /v Debugger /f /reg:64
+
 Not tested on your PC: CPU priority, efficiency mode, cores, disk priority,
-"Give all" as a whole, temperatures, every action on Services, Startup and
-Network, install, and the tray icon.
+"Give all" as a whole, temperatures, drive health, every action on Processes,
+Services, Startup and Network, install, the Task Manager replacement, the
+small monitor, the shortcut and the tray icon.
 
 Sample mode (changes nothing): run conn.exe --demo
 
-Not in this build: processor core temperatures (they need a kernel driver),
-automatic updates (nothing is released to update from), and the later parts of
-the Conn plan: more Processes views and columns, disk health, the privileged
-service, Task Manager replacement, taskbar and desktop monitors, languages.
+Not in this build: the privileged service, network use of each program, a
+taskbar monitor, languages other than English, health of SATA and USB disks,
+a GPU power limit, choosing between two graphics cards, AI access, a winget
+package and a code signature.
