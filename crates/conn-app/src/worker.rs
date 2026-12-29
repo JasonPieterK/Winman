@@ -211,6 +211,10 @@ pub fn start(demo: bool, events: UnboundedSender<Event>) -> Sender<Command> {
     commands
 }
 
+/// A reading slower than this is worth knowing about.
+#[cfg(windows)]
+const SLOW: Duration = Duration::from_millis(500);
+
 /// How often the graphs get a new point.
 const PULSE: Duration = Duration::from_millis(250);
 
@@ -580,6 +584,7 @@ fn self_test(report: &std::path::Path, events: &UnboundedSender<Event>) {
             .args(["--selftest", "--report"])
             .arg(report)
             .env("CONN_DATA", &data)
+            .env("CONN_TRACE", "1")
             .stdout(Stdio::piped())
             // No console window.
             .creation_flags(0x0800_0000)
@@ -897,8 +902,16 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             }
             Ok(None) => {
                 due = Instant::now() + Duration::from_secs(every);
+                let began = Instant::now();
                 let (reading, fresh) = sampler.sample();
                 apps = fresh;
+                // Said by the self test, which needs to know if readings lag.
+                if began.elapsed() > SLOW && std::env::var_os("CONN_TRACE").is_some() {
+                    send(Event::Notice(format!(
+                        "one reading took {:.1} s",
+                        began.elapsed().as_secs_f64()
+                    )));
+                }
                 ticks += 1;
                 let time = now();
                 if time >= recorded + history::EVERY {

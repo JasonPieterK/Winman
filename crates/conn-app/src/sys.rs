@@ -200,6 +200,11 @@ pub fn locale() -> String {
     String::from_utf16_lossy(&name[..length.max(1) as usize - 1])
 }
 
+/// Above normal priority for this program. Programs it starts stay normal.
+pub fn run_ahead() {
+    let _ = conn_power::apps::set_class(conn_power::process::this_process(), 3);
+}
+
 /// Every taskbar: the main one first, then those on other screens.
 pub fn taskbars() -> Vec<HWND> {
     // SAFETY: looks for Windows' own taskbar windows by class.

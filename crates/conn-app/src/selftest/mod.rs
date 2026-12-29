@@ -16,9 +16,9 @@ use std::process::{Child, ChildStdin, Command as Program, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use conn_core::App;
 use conn_core::limits::{GPU_CLASSES, GPU_HIGH, GPU_LOW, Limits};
-use conn_core::win::{engine, facts, gpupref};
-use conn_core::{App, Sampler};
+use conn_core::win::{engine, facts, gpupref, tools};
 use conn_power::{apps, nvapi, nvml, process};
 use futures::channel::mpsc::UnboundedReceiver;
 
@@ -79,6 +79,8 @@ struct Rig {
     refused: Vec<String>,
     status: BTreeMap<String, Vec<(bool, String)>>,
     released: Option<String>,
+    /// Readings of Conn's own that lagged.
+    slow: Vec<String>,
     report: Report,
 }
 
@@ -151,6 +153,9 @@ impl Rig {
                     Event::Refused(words) => self.refused.extend(words),
                     Event::GpuStatus(status) => self.status = status,
                     Event::Cleared(why) => self.released = Some(why),
+                    Event::Notice(words) if words.starts_with("one reading") => {
+                        self.slow.push(words);
+                    }
                     _ => {}
                 }
             }
@@ -234,19 +239,31 @@ impl Rig {
         self.seconds(2);
     }
 
-    /// Processor share and loaded memory of a load, averaged over a few reads.
-    fn use_of(&mut self, key: &str) -> (f32, u64) {
-        let (mut cpu, mut ram, mut reads) = (0.0, 0, 0u32);
-        for _ in 0..3 {
-            self.wait(Duration::from_millis(1100));
-            if let Some(app) = self.apps.iter().find(|a| a.key == key) {
-                cpu += app.cpu;
-                ram += app.ram;
-                reads += 1;
-            }
-        }
-        let reads = reads.max(1);
-        (cpu / reads as f32, ram / u64::from(reads))
+    /// Processor share of the whole PC and loaded memory of these programs,
+    /// asked of Windows directly over three seconds, so that a slow or stale
+    /// reading in Conn cannot make a control look as if it worked.
+    fn measure(&mut self, pids: &[u32]) -> (f32, u64) {
+        let open: Vec<_> = pids.iter().filter_map(|p| apps::open(*p).ok()).collect();
+        let before: Vec<_> = open.iter().map(|h| apps::cpu_time(h.as_handle())).collect();
+        let began = Instant::now();
+        self.wait(Duration::from_secs(3));
+        let used: u64 = open
+            .iter()
+            .zip(before)
+            .filter_map(|(h, then)| Some(apps::cpu_time(h.as_handle())?.saturating_sub(then?)))
+            .sum();
+        // The times come in steps of 100 nanoseconds.
+        let whole = began.elapsed().as_secs_f64() * 1e7 * cores() as f64;
+        let ram = open
+            .iter()
+            .filter_map(|h| process::loaded_memory(h.as_handle()).ok())
+            .map(|bytes| bytes as u64)
+            .sum();
+        ((used as f64 / whole * 100.0) as f32, ram)
+    }
+
+    fn use_of(&mut self, load: &Load) -> (f32, u64) {
+        self.measure(&[load.pid()])
     }
 
     fn refusals(&self) -> String {
@@ -275,7 +292,7 @@ fn processor_checks(rig: &mut Rig) -> io::Result<()> {
     let threads = cores().to_string();
     let (burn, _) = rig.load("conn-load-cpu.exe", &["cpu", &threads])?;
     rig.seconds(3);
-    let (before, _) = rig.use_of(&burn.key);
+    let (before, _) = rig.use_of(&burn);
     if before < 40.0 {
         let why = format!("the PC is busy; the test load only got {before:.0}%");
         rig.report.result("CPU limit", Verdict::CannotTest, &why);
@@ -288,11 +305,11 @@ fn processor_checks(rig: &mut Rig) -> io::Result<()> {
             },
         )]);
         rig.seconds(3);
-        let (capped, _) = rig.use_of(&burn.key);
+        let (capped, _) = rig.use_of(&burn);
         let refused = rig.refusals();
         rig.all_off();
         rig.seconds(2);
-        let (after, _) = rig.use_of(&burn.key);
+        let (after, _) = rig.use_of(&burn);
         let good = capped < 33.0 && after > before * 0.7;
         let detail =
             format!("{before:.0}% used, {capped:.0}% at 25%, {after:.0}% after ALL OFF.{refused}");
@@ -307,7 +324,7 @@ fn processor_checks(rig: &mut Rig) -> io::Result<()> {
                 },
             )]);
             rig.seconds(3);
-            let (one, _) = rig.use_of(&burn.key);
+            let (one, _) = rig.use_of(&burn);
             let refused = rig.refusals();
             rig.all_off();
             let share = 100.0 / cores() as f32;
@@ -320,7 +337,7 @@ fn processor_checks(rig: &mut Rig) -> io::Result<()> {
     // Priority only shows while two programs want the same cores.
     let (other, _) = rig.load("conn-load-cpu2.exe", &["cpu", &threads])?;
     rig.seconds(3);
-    let (even, _) = rig.use_of(&other.key);
+    let (even, _) = rig.use_of(&other);
     rig.want(&[(
         &other,
         Limits {
@@ -329,7 +346,7 @@ fn processor_checks(rig: &mut Rig) -> io::Result<()> {
         },
     )]);
     rig.seconds(3);
-    let (low, _) = rig.use_of(&other.key);
+    let (low, _) = rig.use_of(&other);
     let holds = look(&other, apps::class) == Some(Some(0));
     rig.all_off();
     let detail = format!("two equal loads: {even:.0}% before, {low:.0}% at Low priority.");
@@ -373,10 +390,10 @@ fn processor_checks(rig: &mut Rig) -> io::Result<()> {
         },
     )]);
     rig.seconds(3);
-    let (paused, _) = rig.use_of(&other.key);
+    let (paused, _) = rig.use_of(&other);
     rig.all_off();
     rig.seconds(2);
-    let (resumed, _) = rig.use_of(&other.key);
+    let (resumed, _) = rig.use_of(&other);
     let detail = format!("{paused:.0}% while paused, {resumed:.0}% after.");
     rig.report
         .result("Pause", pass_if(paused < 2.0 && resumed > 10.0), &detail);
@@ -386,7 +403,7 @@ fn processor_checks(rig: &mut Rig) -> io::Result<()> {
 fn memory_checks(rig: &mut Rig) -> io::Result<()> {
     let (mut held, _) = rig.load("conn-load-ram.exe", &["memory", "600"])?;
     rig.seconds(3);
-    let (_, before) = rig.use_of(&held.key);
+    let (_, before) = rig.use_of(&held);
     rig.want(&[(
         &held,
         Limits {
@@ -395,11 +412,11 @@ fn memory_checks(rig: &mut Rig) -> io::Result<()> {
         },
     )]);
     rig.seconds(3);
-    let (_, capped) = rig.use_of(&held.key);
+    let (_, capped) = rig.use_of(&held);
     let refused = rig.refusals();
     rig.all_off();
     rig.seconds(2);
-    let (_, after) = rig.use_of(&held.key);
+    let (_, after) = rig.use_of(&held);
     let detail = format!(
         "{} MB in RAM, {} MB at a 256 MB cap, {} MB after.{refused}",
         before / MB,
@@ -802,7 +819,7 @@ fn killed(rig: &mut Rig) -> io::Result<()> {
     let threads = cores().to_string();
     let (burn, _) = rig.load("conn-load-kill.exe", &["cpu", &threads])?;
     rig.seconds(3);
-    let (before, _) = rig.use_of(&burn.key);
+    let (before, _) = rig.use_of(&burn);
     let mut holder = Program::new(std::env::current_exe()?)
         .args(["--selftest-hold", &burn.key])
         .env("CONN_DATA", rig.folder.join("hold"))
@@ -815,11 +832,11 @@ fn killed(rig: &mut Rig) -> io::Result<()> {
         rig.wait(Duration::from_millis(100));
     }
     rig.seconds(3);
-    let (capped, _) = rig.use_of(&burn.key);
+    let (capped, _) = rig.use_of(&burn);
     holder.kill()?;
     let _ = holder.wait();
     rig.seconds(5);
-    let (after, _) = rig.use_of(&burn.key);
+    let (after, _) = rig.use_of(&burn);
     let detail =
         format!("{before:.0}% used, {capped:.0}% limited, {after:.0}% after Conn was killed");
     if before < 40.0 {
@@ -836,6 +853,7 @@ fn killed(rig: &mut Rig) -> io::Result<()> {
 
 /// The second Conn of [`killed`]: hold one limit until it is killed.
 pub fn hold(key: &str) {
+    crate::sys::run_ahead();
     let (send, events) = futures::channel::mpsc::unbounded();
     let commands = worker::start(false, send);
     let mut rig = Rig {
@@ -846,6 +864,7 @@ pub fn hold(key: &str) {
         refused: Vec::new(),
         status: BTreeMap::new(),
         released: None,
+        slow: Vec::new(),
         report: Report {
             file: None,
             passed: 0,
@@ -918,8 +937,9 @@ fn browser(rig: &mut Rig) -> io::Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     let mut before = (0.0, 0);
-    for _ in 0..20 {
-        before = rig.use_of(key);
+    for _ in 0..15 {
+        let pids = tools::named(key);
+        before = rig.measure(&pids);
         if before.0 > 45.0 {
             break;
         }
@@ -935,12 +955,9 @@ fn browser(rig: &mut Rig) -> io::Result<()> {
         chosen: Vec::new(),
     });
     rig.seconds(10);
-    let after = rig.use_of(key);
-    let count = rig
-        .apps
-        .iter()
-        .find(|a| a.key == key)
-        .map_or(0, |a| a.procs.len());
+    let pids = tools::named(key);
+    let count = pids.len();
+    let after = rig.measure(&pids);
     let refused = rig.refusals();
     rig.all_off();
     let _ = Program::new("taskkill")
@@ -985,13 +1002,17 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
         refused: Vec::new(),
         status: BTreeMap::new(),
         released: None,
+        slow: Vec::new(),
         report,
     };
     // The loads are busy on purpose; that is not a hang.
     let _ = rig.commands.send(Command::Guard(false));
     rig.seconds(3);
-    let sampler = Sampler::new();
-    let card = sampler.gpu_name().unwrap_or_else(|| "none".to_owned());
+    // Ask a load which card Windows would give it.
+    let card = match rig.load("conn-load-card.exe", &["card"]) {
+        Ok((_, name)) => name,
+        Err(_) => "none".to_owned(),
+    };
     let software = software || card.contains("Microsoft Basic");
     rig.report.line(&format!(
         "Conn {} self test. {}, {} logical cores, graphics: {card}, administrator: {}.",
@@ -1024,6 +1045,13 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
         rig.report.passed, rig.report.failed, rig.report.untested
     );
     rig.report.line(&summary);
+    if let Some(slowest) = rig.slow.iter().max() {
+        let words = format!(
+            "Conn's own readings lagged {} times under load; the slowest: {slowest}.",
+            rig.slow.len()
+        );
+        rig.report.line(&words);
+    }
     rig.report.failed
 }
 
@@ -1041,6 +1069,7 @@ pub fn run(args: &[String]) -> i32 {
                 .arg("--selftest")
                 .args(args)
                 .env("CONN_DATA", folder.join("data"))
+                .env("CONN_TRACE", "1")
                 .stdin(Stdio::inherit())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit())
@@ -1058,6 +1087,7 @@ pub fn run(args: &[String]) -> i32 {
         failed: 0,
         untested: 0,
     };
+    crate::sys::run_ahead();
     let failed = run_all(report, &folder, args.iter().any(|a| a == "--software"));
     let _ = std::fs::remove_dir_all(&folder);
     i32::from(failed > 0)

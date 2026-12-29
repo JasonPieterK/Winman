@@ -28,6 +28,16 @@ fn raw(process: BorrowedHandle<'_>) -> HANDLE {
     HANDLE(process.as_raw_handle())
 }
 
+/// Processor time a program has used in all, in 100 nanosecond steps.
+pub fn cpu_time(process: BorrowedHandle<'_>) -> Option<u64> {
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the handle is alive and the four outputs are valid.
+    unsafe { GetProcessTimes(raw(process), created, exited, kernel, user) }.ok()?;
+    let ticks = |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    Some(ticks(kernel) + ticks(user))
+}
+
 /// Whether the program has exited. Windows refuses changes to one that has.
 pub fn has_ended(process: BorrowedHandle<'_>) -> bool {
     let mut code = 0;

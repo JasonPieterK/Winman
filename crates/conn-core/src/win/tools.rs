@@ -18,8 +18,9 @@ use windows::Win32::System::Diagnostics::Debug::{
     MiniDumpWriteDump,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
-    TH32CS_SNAPMODULE32, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, PROCESSENTRY32W,
+    Process32FirstW, Process32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
+    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows::Win32::System::RemoteDesktop::WTSLogoffSession;
 use windows::Win32::System::RestartManager::{
@@ -301,6 +302,32 @@ pub fn signature(path: &Path) -> String {
         0x8009_6010 => "Warning: the file was changed after it was signed.".to_owned(),
         code => format!("The signature is not trusted (code {code:#010x})."),
     }
+}
+
+/// The ids of the running programs with this file name.
+pub fn named(name: &str) -> Vec<u32> {
+    // SAFETY: a snapshot, closed below.
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Vec::new();
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = Vec::new();
+    // SAFETY: the entry is the size it says.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok();
+    while more {
+        let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+        if String::from_utf16_lossy(&entry.szExeFile[..length]).eq_ignore_ascii_case(name) {
+            found.push(entry.th32ProcessID);
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot, &mut entry) }.is_ok();
+    }
+    // SAFETY: opened above, closed once.
+    let _ = unsafe { CloseHandle(snapshot) };
+    found
 }
 
 /// Sign a user out. Their unsaved work is lost.

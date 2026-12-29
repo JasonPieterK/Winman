@@ -111,6 +111,12 @@ fn main() {
     if options.shot.is_none() && !sys::only_one(options.demo, again) {
         return;
     }
+    // A task manager has to keep working while another program takes all the
+    // processor, so it runs a step ahead of ordinary programs.
+    #[cfg(windows)]
+    if !options.demo {
+        sys::run_ahead();
+    }
     updater::tidy();
     ui::run(options);
 }
