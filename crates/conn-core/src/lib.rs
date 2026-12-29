@@ -14,6 +14,7 @@ pub mod services;
 pub mod startup;
 pub mod thermal;
 pub mod update;
+pub mod when;
 
 #[cfg(windows)]
 pub mod win;

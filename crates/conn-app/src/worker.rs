@@ -295,7 +295,7 @@ fn record(time: u64, reading: &Reading, apps: &[App]) -> Record {
         net: reading.net,
         top: busiest
             .iter()
-            .take(5)
+            .take(history::TOP)
             .map(|a| (a.name.clone(), a.cpu))
             .collect(),
     }
@@ -397,6 +397,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     }
     send(Event::History(kept));
     let mut recorded = 0;
+    let mut lines = 0u64;
     let mut watch = Watch::Nothing;
     let mut ticks = 0u64;
 
@@ -573,6 +574,12 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     // A full disk only means a gap in the history.
                     let _ = history::append(&history_file, &line);
                     send(Event::Record(line));
+                    // Every six hours, so the file does not keep growing.
+                    lines += 1;
+                    if lines.is_multiple_of(6 * 60 * 60 / history::EVERY) {
+                        let kept = history::load(&history_file, time);
+                        let _ = history::rewrite(&history_file, &kept);
+                    }
                 }
                 match watch {
                     Watch::Processes => {

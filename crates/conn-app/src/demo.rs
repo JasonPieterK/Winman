@@ -163,22 +163,27 @@ pub fn machine(tick: u64) -> Machine {
     }
 }
 
-/// Six hours of made-up records.
+/// Thirty days of made-up records, merged the way real ones are.
 pub fn history(now: u64) -> Vec<Record> {
-    let count = 6 * 60 * 60 / history::EVERY;
-    (0..count)
-        .map(|i| {
-            let (reading, apps) = sample(i / 3);
-            // A slow swell, so longer ranges have a shape.
-            let swell = 0.75 + 0.25 * (i as f32 * 0.006).sin();
+    let count = history::KEEP / history::MERGED;
+    let fine = history::FINE / history::EVERY;
+    let old = (0..count)
+        .map(|i| now - (count - i) * history::MERGED)
+        .filter(|time| *time + history::FINE < now);
+    let new = (0..fine).map(|i| now - (fine - i) * history::EVERY);
+    old.chain(new)
+        .map(|time| {
+            let (reading, apps) = sample(time / 15);
+            // A swell over the day, so longer ranges have a shape.
+            let swell = 0.6 + 0.4 * (time as f32 * std::f32::consts::TAU / 86_400.0).sin();
             let mut top: Vec<(String, f32)> = apps
                 .iter()
                 .map(|a| (a.name.clone(), a.cpu * swell))
                 .collect();
             top.sort_by(|a, b| b.1.total_cmp(&a.1));
-            top.truncate(5);
+            top.truncate(history::TOP);
             Record {
-                time: now - (count - i) * history::EVERY,
+                time,
                 cpu: reading.cpu * swell,
                 gpu: reading.gpu.unwrap_or(0.0) * swell,
                 ram: (reading.ram as f32 * swell) as u64,

@@ -299,6 +299,9 @@ pub struct Conn {
     /// History, oldest first.
     pub records: Vec<Record>,
     pub range: usize,
+    /// Seconds the history graphs are stepped back from now.
+    back: u64,
+    heat: bool,
     /// The column of the history that was clicked.
     pub moment: Option<usize>,
     pub settings: Settings,
@@ -397,6 +400,8 @@ impl Conn {
             connections: Vec::new(),
             records: Vec::new(),
             range: 0,
+            back: 0,
+            heat: false,
             moment: None,
             settings,
             saved: stored,
@@ -557,10 +562,13 @@ impl Conn {
             Event::Connections(list) => self.connections = list,
             Event::History(records) => self.records = records,
             Event::Record(record) => {
-                let oldest = record.time.saturating_sub(conn_core::history::KEEP);
+                let time = record.time;
                 self.records.push(record);
-                let old = self.records.iter().take_while(|r| r.time < oldest).count();
-                self.records.drain(..old);
+                // About once an hour, merge what has grown old.
+                if self.records.len().is_multiple_of(720) {
+                    let records = std::mem::take(&mut self.records);
+                    self.records = conn_core::history::thin(records, time);
+                }
             }
         }
     }
@@ -1123,7 +1131,7 @@ impl Conn {
                 self.startup.iter().filter(|i| i.enabled).count()
             ),
             Page::Network => format!("{} connections and listeners", self.connections.len()),
-            Page::History => "The last day of readings.".to_owned(),
+            Page::History => "The last thirty days of readings.".to_owned(),
             Page::Settings => "How Conn behaves on this PC.".to_owned(),
         };
         let can_undo = self.can_undo();

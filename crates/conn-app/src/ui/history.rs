@@ -1,20 +1,25 @@
-//! The past day, one lane per reading, and who was busy at any moment.
+//! The past thirty days: one lane per reading, a heat map of the hours and
+//! who was busy at any moment.
 
 use conn_core::history::{EVERY, Record};
+use conn_core::when;
 use gpui::{
     AnyElement, App, Bounds, Context, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Styled, Window, canvas, div, px, relative,
+    Pixels, Styled, Window, canvas, div, prelude::*, px, relative,
 };
 
-use super::widgets::{card, gigabytes, icon, rate, spark, strong, text};
+use super::theme::Theme;
+use super::widgets::{Look, button, card, gigabytes, icon, rate, spark, strong, text};
 use super::{Conn, Metric};
 
 /// Name and seconds.
-pub const RANGES: [(&str, u64); 4] = [
+pub const RANGES: [(&str, u64); 6] = [
     ("5 min", 5 * 60),
     ("1 hour", 60 * 60),
     ("6 hours", 6 * 60 * 60),
     ("24 hours", 24 * 60 * 60),
+    ("7 days", 7 * 24 * 60 * 60),
+    ("30 days", 30 * 24 * 60 * 60),
 ];
 const COLUMNS: usize = 120;
 
@@ -49,14 +54,20 @@ fn ago(seconds: u64) -> String {
 }
 
 impl Conn {
+    /// The last second the graphs show: now, or earlier after stepping back.
+    fn range_end(&self) -> u64 {
+        let last = self.records.last().map_or(0, |r| r.time);
+        last.saturating_sub(self.back)
+    }
+
     /// The record with the highest CPU in each slice of the range.
     fn slices(&self) -> Vec<Option<&Record>> {
         let span = RANGES[self.range].1;
-        let end = self.records.last().map_or(0, |r| r.time);
+        let end = self.range_end();
         let start = end.saturating_sub(span);
         let columns = COLUMNS.min((span / EVERY) as usize);
         let mut slices: Vec<Option<&Record>> = vec![None; columns];
-        for record in self.records.iter().rev() {
+        for record in self.records.iter().rev().skip_while(|r| r.time > end) {
             if record.time <= start {
                 break;
             }
@@ -165,7 +176,7 @@ impl Conn {
         let picked = self
             .moment
             .and_then(|m| slices.get(m).copied().flatten())
-            .or_else(|| self.records.last());
+            .or_else(|| slices.iter().rev().copied().flatten().next());
         let panel = card(&t)
             .w(px(268.))
             .flex_none()
@@ -187,6 +198,7 @@ impl Conn {
         } else {
             ago(end - r.time)
         };
+        let stamp = when::stamp(r.time, when::local_offset());
         let line = |name: String, v: String| {
             div()
                 .flex()
@@ -198,7 +210,10 @@ impl Conn {
                 .child(strong(v, 13., t.t1))
         };
         panel
+            .id("moment")
+            .overflow_y_scroll()
             .child(strong(when, 17., t.t1))
+            .child(text(stamp, 12., t.t3))
             .children(
                 Metric::ALL
                     .into_iter()
@@ -217,66 +232,231 @@ impl Conn {
             .into_any_element()
     }
 
+    /// One square per hour of the last thirty days: the darker, the busier.
+    fn heat_map(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let offset = when::local_offset();
+        let last = self.records.last().map_or(0, |r| r.time);
+        let (today, _) = when::day_and_hour(last, offset);
+        // Sum and count of CPU for each hour of each day, newest day first.
+        let mut cells = vec![[(0.0f32, 0u32, 0u64); 24]; 30];
+        for r in &self.records {
+            let (day, hour) = when::day_and_hour(r.time, offset);
+            if let Ok(row) = usize::try_from(today - day)
+                && row < cells.len()
+            {
+                let cell = &mut cells[row][hour as usize];
+                *cell = (cell.0 + r.cpu, cell.1 + 1, r.time);
+            }
+        }
+        let hours = div()
+            .flex()
+            .gap(px(3.))
+            .child(div().w(px(84.)).flex_none())
+            .children((0..24).map(|h| div().flex_1().child(text(format!("{h:02}"), 10.5, t.t3))));
+        let rows = cells.into_iter().enumerate().map(|(row, day)| {
+            let squares = day.into_iter().enumerate().map(|(hour, (sum, n, time))| {
+                let square = div()
+                    .id(("heat", row * 24 + hour))
+                    .flex_1()
+                    .h(px(15.))
+                    .rounded(px(4.));
+                if n == 0 {
+                    return square.bg(Theme::alpha(t.t1, 0.05)).into_any_element();
+                }
+                let share = (sum / n as f32 / 100.0).clamp(0.0, 1.0);
+                square
+                    .bg(Theme::alpha(t.acc, 0.12 + 0.88 * share))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // The graphs of the hour that was clicked.
+                        let last = this.records.last().map_or(0, |r| r.time);
+                        this.back = last.saturating_sub(time);
+                        this.range = 1;
+                        this.heat = false;
+                        this.moment = None;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            });
+            div()
+                .flex()
+                .gap(px(3.))
+                .items_center()
+                .child(div().w(px(84.)).flex_none().child(text(
+                    when::day_name(today - row as i64),
+                    11.,
+                    t.t2,
+                )))
+                .children(squares)
+        });
+        card(&t)
+            .id("heat-map")
+            .flex_1()
+            .min_h_0()
+            .p(px(16.))
+            .gap(px(3.))
+            .overflow_y_scroll()
+            .child(strong("Average CPU in each hour", 14., t.t1))
+            .child(hours)
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn export_history(&mut self) {
+        let offset = when::local_offset();
+        let mut out = String::from(
+            "Time,CPU %,GPU %,Memory bytes,GPU memory bytes,Disk bytes per second,\
+             Network bytes per second,Busiest app,Its CPU %\r\n",
+        );
+        for r in &self.records {
+            let (name, cpu) = r
+                .top
+                .first()
+                .map_or((String::new(), String::new()), |(n, c)| {
+                    (format!("\"{}\"", n.replace('"', "\"\"")), format!("{c:.1}"))
+                });
+            out += &format!(
+                "{},{:.1},{:.1},{},{},{},{},{name},{cpu}\r\n",
+                when::iso(r.time, offset),
+                r.cpu,
+                r.gpu,
+                r.ram,
+                r.vram,
+                r.disk,
+                r.net,
+            );
+        }
+        self.save_document("conn-history.csv", &out);
+    }
+
     pub(super) fn history_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        let small = |id: &'static str, glyph: &str, label: &'static str, on: bool| {
+            button(
+                &t,
+                id,
+                glyph,
+                label,
+                if on { Look::Main } else { Look::Quiet },
+            )
+            .h(px(34.))
+            .px(px(12.))
+        };
+        let names: Vec<&str> = RANGES.iter().map(|r| r.0).collect();
         let ranges = self.segments(
             "range",
-            &["5 min", "1 hour", "6 hours", "24 hours"],
+            &names,
             self.range,
-            84.,
+            72.,
             true,
             |this, i| {
                 this.range = i;
                 this.moment = None;
+                this.heat = false;
             },
             cx,
         );
-        let slices = self.slices();
-        let lanes: Vec<AnyElement> = Metric::ALL
-            .into_iter()
-            .map(|m| self.lane(m, &slices, cx))
-            .collect();
-        let panel = self.moment_panel(&slices);
+        let span = RANGES[self.range].1;
+        let heat = self.heat;
+        let toolbar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(ranges)
+            .child(
+                small("earlier", "undo", "Earlier", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        let first = this.records.first().map_or(0, |r| r.time);
+                        if this.range_end().saturating_sub(span) > first {
+                            this.back += span / 2;
+                            this.moment = None;
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                small("later", "chevron", "Later", false)
+                    .when(self.back == 0, |el| el.opacity(0.4))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.back = this.back.saturating_sub(span / 2);
+                        this.moment = None;
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                small("heat", "layers", "Heat map", heat).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.heat = !heat;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                small("history-csv", "download", "Export CSV", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.export_history();
+                        cx.notify();
+                    },
+                )),
+            );
+        let body = if heat {
+            self.heat_map(cx)
+        } else {
+            let slices = self.slices();
+            let lanes: Vec<AnyElement> = Metric::ALL
+                .into_iter()
+                .map(|m| self.lane(m, &slices, cx))
+                .collect();
+            let panel = self.moment_panel(&slices);
+            let end = self.range_end();
+            let offset = when::local_offset();
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(px(8.))
+                .child(text(
+                    format!(
+                        "{} to {}. Click a graph to see that moment. Conn records only while \
+                         it is open.",
+                        when::stamp(end.saturating_sub(span), offset),
+                        when::stamp(end, offset),
+                    ),
+                    12.5,
+                    t.t3,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .gap(px(8.))
+                                .children(lanes),
+                        )
+                        .child(panel),
+                )
+                .into_any_element()
+        };
         div()
             .flex()
             .flex_col()
             .size_full()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(ranges)
-                    .child(
-                        text(
-                            "Click a graph to see that moment. Conn records only while it is open.",
-                            12.5,
-                            t.t3,
-                        )
-                        .flex_1()
-                        .min_w_0(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .gap(px(8.))
-                            .children(lanes),
-                    )
-                    .child(panel),
-            )
+            .gap(px(10.))
+            .child(toolbar)
+            .child(body)
             .into_any_element()
     }
 }
