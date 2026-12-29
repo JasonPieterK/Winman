@@ -26,6 +26,8 @@ pub enum Command {
         chosen: Vec<String>,
     },
     AllOff,
+    /// Ask the hardware again what was skipped after a crash.
+    RetryProbes,
     Heartbeat,
     /// Whether the hang guard lets go by itself.
     Guard(bool),
@@ -788,6 +790,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
             }
             Ok(Some(Command::Rate(seconds))) => every = u64::from(seconds.clamp(1, 10)),
+            Ok(Some(Command::RetryProbes)) => sampler.retry_probes(),
             Ok(Some(Command::End(pids))) => {
                 let failed = pids
                     .into_iter()

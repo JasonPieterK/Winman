@@ -13,6 +13,7 @@ pub mod marks;
 pub mod netuse;
 pub mod plan;
 pub mod power;
+pub mod probes;
 pub mod procs;
 pub mod pulse;
 pub mod sample;

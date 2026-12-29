@@ -102,6 +102,8 @@ pub struct Machine {
     pub power_watts: Option<f32>,
     /// Percent of the time in the idle states C1, C2 and C3.
     pub idle_states: Option<[f32; 3]>,
+    /// Hardware questions not asked, because asking once ended in a crash.
+    pub skipped: Vec<String>,
     /// One per thread when the PC mixes core types, otherwise empty.
     pub efficient: Vec<bool>,
     /// Turning fans by the monitoring chip's numbering, and the chip.

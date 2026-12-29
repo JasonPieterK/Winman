@@ -262,6 +262,7 @@ pub fn machine(tick: u64) -> Machine {
         }),
         battery: None,
         kernel: Some((6.0 * wave(2.0)).round()),
+        skipped: Vec::new(),
         power_watts: Some((62.0 * wave(2.0)).round()),
         idle_states: Some([12.0, 4.0, (48.0 * wave(1.0)).round()]),
         efficient: Vec::new(),

@@ -82,6 +82,17 @@ pub struct Sampler {
     vram_by_pid: HashMap<u32, u64>,
 }
 
+/// Whether another process by this id is running now.
+#[cfg(windows)]
+fn running(pid: u32) -> bool {
+    let id = sysinfo::Pid::from_u32(pid);
+    let Ok(mut system) = System::new() else {
+        return false;
+    };
+    system.refresh_processes(ProcessesToUpdate::Some(&[id]), false);
+    pid != std::process::id() && system.process(id).is_some()
+}
+
 /// The readings behind the Performance page's temperatures.
 #[cfg(windows)]
 #[derive(Default)]
@@ -95,6 +106,7 @@ struct Sensors {
     activity: Option<crate::win::machine::Activity>,
     kernel: crate::win::machine::Kernel,
     power: Option<crate::win::machine::Power>,
+    probes: Option<crate::probes::Probes>,
     efficient: Vec<bool>,
     cpu: Option<crate::win::pawn::Cpu>,
     fans: Option<crate::win::board::Fans>,
@@ -129,8 +141,21 @@ impl Sampler {
                 activity: crate::win::machine::Activity::open(),
                 efficient: crate::win::machine::efficiency_cores(),
                 power: crate::win::machine::Power::open(),
+                probes: Some(crate::probes::Probes::open(
+                    crate::journal::data_dir(),
+                    running,
+                )),
                 ..Sensors::default()
             },
+        }
+    }
+
+    /// Ask the hardware again what was skipped after a crash.
+    pub fn retry_probes(&mut self) {
+        #[cfg(windows)]
+        if let Some(probes) = &mut self.sensors.probes {
+            probes.retry();
+            self.sensors.disks_read = None;
         }
     }
 
@@ -181,7 +206,12 @@ impl Sampler {
                 .chain([crate::journal::data_dir()])
                 .collect();
             // The board's own chips, where Conn knows them.
-            self.sensors.fans = crate::win::board::Fans::open(&folders).ok();
+            self.sensors.fans = self
+                .sensors
+                .probes
+                .as_ref()
+                .and_then(|p| p.run("board fan chip", || crate::win::board::Fans::open(&folders)))
+                .and_then(Result::ok);
             let ddr4 = crate::win::facts::slots()
                 .iter()
                 .find(|s| s.size > 0 && s.kind == 26)
@@ -233,7 +263,14 @@ impl Sampler {
                 sensors.health = machine
                     .disks
                     .iter()
-                    .map(|d| (d.mount.clone(), crate::win::machine::drive_health(&d.mount)))
+                    .map(|d| {
+                        let ask = || crate::win::machine::drive_health(&d.mount);
+                        let health = match &sensors.probes {
+                            Some(p) => p.run(&format!("health of disk {}", d.mount), ask).flatten(),
+                            None => ask(),
+                        };
+                        (d.mount.clone(), health)
+                    })
                     .collect();
             }
             let activity = sensors.activity.as_mut().map(|a| a.read());
@@ -259,6 +296,11 @@ impl Sampler {
                 machine.fan_chip = fans.chip();
             }
             machine.timings.clone_from(&sensors.timings);
+            machine.skipped = sensors
+                .probes
+                .as_ref()
+                .map(|p| p.skipped())
+                .unwrap_or_default();
         }
         machine
     }

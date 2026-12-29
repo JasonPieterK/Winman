@@ -11,6 +11,7 @@ use super::widgets::{
     Look, area, button, card, gigabytes, icon, net_rate, rate, spaced, strong, text,
 };
 use super::{Conn, Dialog, Metric, Words};
+use crate::worker::Command;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Device {
@@ -695,6 +696,19 @@ impl Conn {
                 t.acc,
             )));
 
+        if !m.skipped.is_empty() {
+            let words = m.skipped.join(", ");
+            facts.push(self.named_fact("Not read after a crash".to_owned(), words));
+        }
+        let retry = (!m.skipped.is_empty()).then(|| {
+            button(&t, "retry-probes", "undo", "Read them again", Look::Quiet)
+                .h(px(30.))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.send(Command::RetryProbes);
+                    cx.notify();
+                }))
+        });
+
         let mut right = div()
             .flex_rtl()
             .flex_col()
@@ -809,7 +823,8 @@ impl Conn {
                 .flex_none()
                 .px(px(20.))
                 .py(px(10.))
-                .child(div().flex_rtl().flex_wrap().gap_x(px(16.)).children(facts)),
+                .child(div().flex_rtl().flex_wrap().gap_x(px(16.)).children(facts))
+                .children(retry),
         );
 
         div()
