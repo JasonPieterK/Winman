@@ -7,6 +7,7 @@ pub mod history;
 pub mod journal;
 pub mod limits;
 pub mod power;
+pub mod procs;
 pub mod sample;
 pub mod saved;
 pub mod services;

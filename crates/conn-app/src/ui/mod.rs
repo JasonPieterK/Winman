@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use conn_core::history::Record;
 use conn_core::limits::REALTIME;
 use conn_core::power::Plan as PowerPlan;
+use conn_core::procs::Info;
 use conn_core::saved::{self, Saved, Settings};
 use conn_core::services::{Action, Service};
 use conn_core::startup::{Item, Place};
@@ -43,7 +44,7 @@ use self::widgets::{Look, button, card, icon, strong, text, tile};
 use crate::Options;
 use crate::assets::{Assets, FONTS};
 use crate::updater;
-use crate::worker::{self, Command, Event, Tray, Watch};
+use crate::worker::{self, Command, Event, Tool, Tray, Watch};
 
 /// The key under which all other apps share limits. Matches the engine.
 pub const OTHERS: &str = "*others";
@@ -83,6 +84,7 @@ impl Page {
 
     fn watch(self) -> Watch {
         match self {
+            Page::Processes => Watch::Processes,
             Page::Performance => Watch::Machine,
             Page::Services => Watch::Services,
             Page::Startup => Watch::Startup,
@@ -182,15 +184,6 @@ pub enum Lever {
     Upload,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Sort {
-    Cpu,
-    Memory,
-    Disk,
-    Gpu,
-    Name,
-}
-
 /// One second of history. Shares are of the whole PC, 0..1.
 #[derive(Clone, Copy, Default)]
 pub struct Point {
@@ -225,6 +218,24 @@ enum Dialog {
     },
     Cut(Connection),
     GetDriver,
+    End {
+        pids: Vec<u32>,
+        name: String,
+    },
+    Dump {
+        pid: u32,
+        name: String,
+    },
+    RestartExplorer,
+    Run {
+        admin: bool,
+    },
+    FindLock,
+    /// A list to read.
+    Found {
+        title: String,
+        lines: Vec<String>,
+    },
 }
 
 type Plan = (BTreeMap<String, Limits>, Vec<String>);
@@ -254,7 +265,18 @@ pub struct Conn {
     pub selected: String,
     pub expanded: BTreeSet<String>,
     pub filter: String,
-    pub sort: Sort,
+    pub info: HashMap<u32, Info>,
+    /// The list as it was when paused.
+    frozen: Option<(Vec<PcApp>, HashMap<u32, Info>)>,
+    /// Paused only while Ctrl is held.
+    holding: bool,
+    picked: Option<processes::Picked>,
+    /// Closed branches of the process tree.
+    closed: BTreeSet<u32>,
+    panel: processes::Panel,
+    suspended: BTreeSet<u32>,
+    /// What is typed into an open dialog.
+    input: String,
     dialog: Option<Dialog>,
     keep: Option<(Instant, Plan)>,
     pub drag: Option<(Lever, f32)>,
@@ -349,7 +371,14 @@ impl Conn {
             selected: String::new(),
             expanded: BTreeSet::new(),
             filter: String::new(),
-            sort: Sort::Cpu,
+            info: HashMap::new(),
+            frozen: None,
+            holding: false,
+            picked: None,
+            closed: BTreeSet::new(),
+            panel: processes::Panel::None,
+            suspended: BTreeSet::new(),
+            input: String::new(),
             dialog: None,
             keep: None,
             drag: None,
@@ -457,6 +486,9 @@ impl Conn {
 
     fn take(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::Details(info) => self.info = info,
+            Event::Suspended(pids) => self.suspended = pids.into_iter().collect(),
+            Event::Found { title, lines } => self.dialog = Some(Dialog::Found { title, lines }),
             Event::Plans(plans, active) => {
                 self.plans = plans;
                 self.active_plan = active;
@@ -752,6 +784,37 @@ impl Conn {
             }
             Some(Dialog::GameCheck { key }) => self.start_check(&key),
             Some(Dialog::GetDriver) => self.open_link(DRIVER_PAGE),
+            Some(Dialog::End { pids, name }) => {
+                self.note(&format!("Ended {name}"));
+                self.picked = None;
+                self.send(Command::End(pids));
+            }
+            Some(Dialog::Dump { pid, name }) => {
+                self.note(&format!("Memory dump of {name}"));
+                self.send(Command::Tool(Tool::Dump { pid, name }));
+            }
+            Some(Dialog::RestartExplorer) => {
+                self.note("Restarted Windows Explorer");
+                self.send(Command::Tool(Tool::RestartExplorer));
+            }
+            Some(Dialog::Run { admin }) => {
+                let line = self.input.trim().to_owned();
+                if line.is_empty() {
+                    self.dialog = Some(Dialog::Run { admin });
+                } else {
+                    self.note(&format!("Ran {line}"));
+                    self.send(Command::Tool(Tool::Run { line, admin }));
+                }
+            }
+            Some(Dialog::FindLock) => {
+                let path = self.input.trim().trim_matches('"').to_owned();
+                if path.is_empty() {
+                    self.dialog = Some(Dialog::FindLock);
+                } else {
+                    self.send(Command::Tool(Tool::Locks(path)));
+                }
+            }
+            Some(Dialog::Found { .. }) => {}
             Some(Dialog::Cut(connection)) => {
                 if let Some(remote) = connection.remote {
                     self.note(&format!("Cut the connection to {remote}"));
@@ -802,6 +865,9 @@ impl Conn {
             self.page = page;
             self.filter.clear();
             self.moment = None;
+            self.picked = None;
+            self.frozen = None;
+            self.panel = processes::Panel::None;
             self.send(Command::Watch(page.watch()));
         }
     }
@@ -860,12 +926,39 @@ impl Conn {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent) {
+    /// Typing into a dialog's box. Ctrl+V pastes.
+    fn type_input(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        if key == "enter" {
+            self.agree();
+        } else if key == "backspace" {
+            self.input.pop();
+        } else if event.keystroke.modifiers.control {
+            if key == "v"
+                && let Some(words) = cx.read_from_clipboard().and_then(|c| c.text())
+            {
+                let line = words.lines().next().unwrap_or("");
+                self.input.extend(line.chars().take(400));
+            }
+        } else if let Some(typed) = &event.keystroke.key_char
+            && typed.chars().all(|c| !c.is_control())
+            && self.input.len() < 400
+        {
+            self.input.push_str(typed);
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
             if self.dialog.take().is_none() {
                 self.filter.clear();
+                self.picked = None;
             }
+            return;
+        }
+        if matches!(self.dialog, Some(Dialog::Run { .. } | Dialog::FindLock)) {
+            self.type_input(event, cx);
             return;
         }
         let typing = matches!(
@@ -1006,6 +1099,9 @@ impl Conn {
                 parts.join(", ")
             }
             Page::Controls => "Every control starts neutral. No presets.".to_owned(),
+            Page::Processes if self.frozen.is_some() => {
+                "Paused. The list is not moving.".to_owned()
+            }
             Page::Processes => format!(
                 "{} apps, {} processes",
                 self.apps.len(),
@@ -1249,6 +1345,12 @@ impl Conn {
             return self.check_sheet(cx);
         }
         let dialog = self.dialog.as_ref()?;
+        match dialog {
+            Dialog::Run { admin } => return Some(self.input_sheet(Some(*admin), cx)),
+            Dialog::FindLock => return Some(self.input_sheet(None, cx)),
+            Dialog::Found { title, lines } => return Some(self.found_sheet(title, lines, cx)),
+            _ => {}
+        }
         let row = |name: &'static str, label: &str, value: &str| {
             div()
                 .flex()
@@ -1364,6 +1466,26 @@ impl Conn {
                 "A download, call or game on this connection drops.",
                 "Cut it",
             ),
+            Dialog::End { pids, name } => (
+                format!("End {name}?"),
+                vec![row("x_box", "Processes to end", &pids.len().to_string())],
+                "Unsaved work in this program is lost. There is no undo.",
+                "End it",
+            ),
+            Dialog::Dump { name, .. } => (
+                format!("Save the memory of {name}?"),
+                vec![row("folder", "Saved in", "Conn's folder, dumps")],
+                "The file holds what the program held, which can include passwords and messages. Do not send it to anyone you do not trust.",
+                "Save it",
+            ),
+            Dialog::RestartExplorer => (
+                "Restart Windows Explorer?".to_owned(),
+                vec![row("window", "Taskbar and desktop", "Restarted")],
+                "Open folder windows close, and a file copy that is running stops.",
+                "Restart it",
+            ),
+            // Shown above with their own sheets.
+            Dialog::Run { .. } | Dialog::FindLock | Dialog::Found { .. } => return None,
             Dialog::Close { key } => {
                 let count = self.app(key).map_or(0, |a| a.procs.len());
                 (
@@ -1443,6 +1565,146 @@ impl Conn {
             )
             .child(text(footer, 12., t.t3));
         Some(self.sheet(t.bad, content, "danger-sheet"))
+    }
+
+    /// Ask for a program to run, or for a file to look up.
+    fn input_sheet(&self, run: Option<bool>, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let (title, hint, yes) = match run {
+            Some(_) => (
+                "Run a program",
+                "A program, folder, document or command",
+                "Run",
+            ),
+            None => (
+                "What is using a file?",
+                "The full path of the file. Ctrl+V pastes.",
+                "Look",
+            ),
+        };
+        let words = if self.input.is_empty() {
+            text(hint, 14., t.t3)
+        } else {
+            text(format!("{}|", self.input), 14., t.t1)
+        };
+        let admin = run == Some(true);
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(strong(title, 23., t.t1))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_h(px(44.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(t.line)
+                    .bg(t.well)
+                    .child(words.min_w_0().flex_1()),
+            )
+            .when_some(run, |el, _| {
+                el.child(
+                    div()
+                        .id("as-admin")
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(22.))
+                                .rounded(px(7.))
+                                .border_1()
+                                .border_color(if admin { t.acc } else { t.t3 })
+                                .when(admin, |el| el.bg(t.acc).child(icon("check", 15., t.accink))),
+                        )
+                        .child(text("Run as administrator", 14., t.t2))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.dialog = Some(Dialog::Run { admin: !admin });
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(
+                        button(&t, "no", "x", "Cancel", Look::Quiet).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.dialog = None;
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        button(&t, "yes", "check", yes, Look::Main).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.agree();
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        self.sheet(t.line, content, "input-sheet")
+    }
+
+    fn found_sheet(&self, title: &str, lines: &[String], cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let copy = lines.join("\n");
+        let empty = lines.is_empty();
+        let content =
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(strong(title.to_owned(), 19., t.t1))
+                .child(
+                    div()
+                        .id("found")
+                        .flex()
+                        .flex_col()
+                        .max_h(px(340.))
+                        .overflow_y_scroll()
+                        .when(empty, |el| {
+                            el.child(text("Nothing has it open.", 14., t.t2))
+                        })
+                        .children(lines.iter().map(|line| {
+                            div()
+                                .py(px(5.))
+                                .border_b_1()
+                                .border_color(t.line)
+                                .child(text(line.clone(), 13., t.t2))
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(10.))
+                        .child(button(&t, "copy", "save", "Copy", Look::Quiet).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    copy.clone(),
+                                ));
+                            }),
+                        ))
+                        .child(button(&t, "no", "check", "Close", Look::Main).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.dialog = None;
+                                cx.notify();
+                            }),
+                        )),
+                );
+        self.sheet(t.line, content, "found-sheet")
     }
 
     fn first_run(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1549,9 +1811,24 @@ impl Render for Conn {
             .bg(gpui::rgb(t.bg))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _, cx| {
-                this.key(event);
+                this.key(event, cx);
                 cx.notify();
             }))
+            // Holding Ctrl stops the process list so a row can be clicked.
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    let ctrl = event.modifiers.control;
+                    if this.page == Page::Processes && ctrl && this.frozen.is_none() {
+                        this.freeze(true);
+                        this.holding = true;
+                        cx.notify();
+                    } else if !ctrl && this.holding {
+                        this.holding = false;
+                        this.freeze(false);
+                        cx.notify();
+                    }
+                },
+            ))
             .child(
                 img(self.background.clone())
                     .absolute()

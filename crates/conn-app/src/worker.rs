@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use conn_core::history::{self, Record};
 use conn_core::power::Plan;
+use conn_core::procs::{Info, WindowAction};
 use conn_core::services::{Action, Service};
 use conn_core::startup::{Item, Place};
 use conn_core::thermal::Sensor;
@@ -42,6 +43,7 @@ pub enum Command {
     },
     PowerPlan(u128),
     CpuSensor(bool),
+    Tool(Tool),
     CheckUpdate {
         beta: bool,
     },
@@ -55,10 +57,39 @@ pub enum Command {
 pub enum Watch {
     #[default]
     Nothing,
+    Processes,
     Machine,
     Services,
     Startup,
     Network,
+}
+
+/// Something asked for on the Processes page.
+pub enum Tool {
+    Run {
+        line: String,
+        admin: bool,
+    },
+    Locks(String),
+    RestartExplorer,
+    Modules(u32),
+    Dump {
+        pid: u32,
+        name: String,
+    },
+    Window {
+        pid: u32,
+        action: WindowAction,
+    },
+    Suspend {
+        pid: u32,
+        on: bool,
+    },
+    /// A Windows priority class.
+    Priority {
+        pid: u32,
+        class: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +100,14 @@ pub enum Tray {
 }
 
 pub enum Event {
+    Details(HashMap<u32, Info>),
+    /// The processes suspended one by one.
+    Suspended(Vec<u32>),
+    /// A list to read, with its heading.
+    Found {
+        title: String,
+        lines: Vec<String>,
+    },
     Machine(Machine),
     Services(Result<Vec<Service>, String>),
     Startup(Vec<Item>),
@@ -136,6 +175,7 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
     let mut connections = crate::demo::connections();
     let mut watch = Watch::Nothing;
     let mut sensor = false;
+    let mut suspended = Vec::new();
     let mut tick = 60;
     let mut due = Instant::now() + Duration::from_secs(1);
     loop {
@@ -147,6 +187,9 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                     Watch::Services => send(Event::Services(Ok(services.clone()))),
                     Watch::Startup => send(Event::Startup(startup.clone())),
                     Watch::Network => send(Event::Connections(connections.clone())),
+                    Watch::Processes => send(Event::Details(crate::demo::details(
+                        &crate::demo::sample(tick).1,
+                    ))),
                     Watch::Machine | Watch::Nothing => true,
                 };
             }
@@ -170,6 +213,34 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             Ok(Some(Command::PowerPlan(id))) => {
                 send(Event::Plans(crate::demo::plans(), Some(id)));
             }
+            Ok(Some(Command::AllOff)) => {
+                suspended.clear();
+                send(Event::Suspended(Vec::new()));
+            }
+            Ok(Some(Command::Tool(tool))) => match tool {
+                Tool::Suspend { pid, on } => {
+                    suspended.retain(|p| *p != pid);
+                    if on {
+                        suspended.push(pid);
+                    }
+                    send(Event::Suspended(suspended.clone()));
+                }
+                Tool::Locks(path) => {
+                    send(Event::Found {
+                        title: format!("Using {path}"),
+                        lines: vec!["Sample mode: nothing is checked.".to_owned()],
+                    });
+                }
+                Tool::Modules(_) => {
+                    send(Event::Found {
+                        title: "Libraries".to_owned(),
+                        lines: crate::demo::modules(),
+                    });
+                }
+                _ => {
+                    send(Event::Notice("Sample mode changes nothing.".to_owned()));
+                }
+            },
             Ok(Some(Command::CheckUpdate { .. })) => {
                 send(Event::Update(updater::State::UpToDate));
             }
@@ -227,6 +298,64 @@ fn record(time: u64, reading: &Reading, apps: &[App]) -> Record {
             .take(5)
             .map(|a| (a.name.clone(), a.cpu))
             .collect(),
+    }
+}
+
+/// Whether a process may be opened and changed: not Windows, security
+/// software, a game with anti-cheat or Conn.
+#[cfg(windows)]
+fn ordinary(apps: &[App], pid: u32) -> bool {
+    apps.iter()
+        .any(|a| a.kind == conn_core::Kind::App && a.procs.iter().any(|p| p.pid == pid))
+}
+
+#[cfg(windows)]
+fn run_tool(tool: Tool, shells: Vec<u32>) -> Event {
+    use conn_core::win::tools;
+
+    let done = |result: Result<(), String>, words: &str| match result {
+        Ok(()) => Event::Notice(words.to_owned()),
+        Err(e) => Event::Refused(vec![e]),
+    };
+    match tool {
+        Tool::Run { line, admin } => done(tools::run(&line, admin), &format!("Started {line}")),
+        Tool::RestartExplorer => done(
+            tools::restart_explorer(&shells),
+            "Windows Explorer started again.",
+        ),
+        Tool::Window { pid, action } => match tools::window_action(pid, action) {
+            Ok(()) => Event::Refused(Vec::new()),
+            Err(e) => Event::Refused(vec![e]),
+        },
+        Tool::Locks(path) => match tools::locks(std::path::Path::new(&path)) {
+            Ok(found) => Event::Found {
+                title: format!("Using {path}"),
+                lines: found
+                    .into_iter()
+                    .map(|(pid, name)| format!("{name} ({pid})"))
+                    .collect(),
+            },
+            Err(e) => Event::Refused(vec![e]),
+        },
+        Tool::Modules(pid) => match tools::modules(pid) {
+            Ok(lines) => Event::Found {
+                title: format!("Libraries of process {pid}"),
+                lines,
+            },
+            Err(e) => Event::Refused(vec![e]),
+        },
+        Tool::Dump { pid, name } => {
+            let folder = conn_core::journal::data_dir().join("dumps");
+            match tools::dump(pid, &name, &folder) {
+                Ok(path) => Event::Found {
+                    title: "Memory dump saved".to_owned(),
+                    lines: vec![path.display().to_string()],
+                },
+                Err(e) => Event::Refused(vec![format!("Memory dump: {e}")]),
+            }
+        }
+        // Handled by the engine on the worker's own thread.
+        Tool::Suspend { .. } | Tool::Priority { .. } => Event::Refused(Vec::new()),
     }
 }
 
@@ -297,6 +426,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 wanted.clear();
                 chosen.clear();
                 send(Event::Refused(engine.release_all()));
+                send(Event::Suspended(Vec::new()));
                 if let Some(id) = plan_before.take() {
                     let _ = win::power::set(id);
                     send(Event::Plans(win::power::list(), win::power::active()));
@@ -317,6 +447,9 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             Ok(Some(Command::Watch(w))) => {
                 watch = w;
                 match watch {
+                    Watch::Processes => {
+                        send(Event::Details(sampler.details(&apps)));
+                    }
                     Watch::Machine => {
                         send(Event::Machine(sampler.machine()));
                     }
@@ -357,6 +490,41 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             }
             Ok(Some(Command::CpuSensor(on))) => {
                 send(Event::Sensor(sampler.cpu_sensor(on)));
+            }
+            Ok(Some(Command::Tool(Tool::Suspend { pid, on }))) => {
+                if ordinary(&apps, pid)
+                    && let Err(e) = engine.set_suspended(pid, on)
+                {
+                    send(Event::Refused(vec![e]));
+                }
+                send(Event::Suspended(engine.suspended()));
+            }
+            Ok(Some(Command::Tool(Tool::Priority { pid, class }))) => {
+                if ordinary(&apps, pid)
+                    && let Err(e) = engine.set_process_priority(pid, class)
+                {
+                    send(Event::Refused(vec![e]));
+                }
+                send(Event::Details(sampler.details(&apps)));
+            }
+            // These can take seconds, so they have their own threads.
+            Ok(Some(Command::Tool(tool))) => {
+                let allowed = match &tool {
+                    Tool::Modules(pid) | Tool::Dump { pid, .. } => ordinary(&apps, *pid),
+                    _ => true,
+                };
+                if allowed {
+                    let shells = apps
+                        .iter()
+                        .filter(|a| a.key == "explorer.exe")
+                        .flat_map(|a| &a.procs)
+                        .map(|p| p.pid)
+                        .collect();
+                    let events = events.clone();
+                    std::thread::spawn(move || {
+                        let _ = events.unbounded_send(run_tool(tool, shells));
+                    });
+                }
             }
             // The network can be slow, so these have their own threads.
             Ok(Some(Command::CheckUpdate { beta })) => {
@@ -407,6 +575,9 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     send(Event::Record(line));
                 }
                 match watch {
+                    Watch::Processes => {
+                        send(Event::Details(sampler.details(&apps)));
+                    }
                     Watch::Machine => {
                         send(Event::Machine(sampler.machine()));
                     }

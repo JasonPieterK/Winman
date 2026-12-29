@@ -118,13 +118,19 @@ pub struct Settings {
     pub beta: bool,
     /// A version the user chose not to be told about.
     pub skipped: String,
+    /// The Processes page: its view, shown columns and sort order.
+    pub view: String,
+    pub columns: String,
+    pub sort: String,
+    pub hide_windows: bool,
 }
 
 impl Settings {
     pub fn to_text(&self) -> String {
         format!(
             "light={}\nclose_to_tray={}\non_top={}\nstart_page={}\ncpu_sensor={}\n\
-             no_update_check={}\nbeta={}\nskipped={}\n",
+             no_update_check={}\nbeta={}\nskipped={}\nview={}\ncolumns={}\nsort={}\n\
+             hide_windows={}\n",
             self.light,
             self.close_to_tray,
             self.on_top,
@@ -132,7 +138,11 @@ impl Settings {
             self.cpu_sensor,
             self.no_update_check,
             self.beta,
-            self.skipped
+            self.skipped,
+            self.view,
+            self.columns,
+            self.sort,
+            self.hide_windows
         )
     }
 
@@ -148,6 +158,10 @@ impl Settings {
                 "no_update_check" => settings.no_update_check = value == "true",
                 "beta" => settings.beta = value == "true",
                 "skipped" => value.clone_into(&mut settings.skipped),
+                "view" => value.clone_into(&mut settings.view),
+                "columns" => value.clone_into(&mut settings.columns),
+                "sort" => value.clone_into(&mut settings.sort),
+                "hide_windows" => settings.hide_windows = value == "true",
                 _ => {}
             }
         }
@@ -214,6 +228,10 @@ mod tests {
             no_update_check: true,
             beta: true,
             skipped: "1.2.3".to_owned(),
+            view: "Tree".to_owned(),
+            columns: "CPU,PID".to_owned(),
+            sort: "Memory reversed".to_owned(),
+            hide_windows: true,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

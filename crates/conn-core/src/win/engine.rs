@@ -41,7 +41,11 @@ pub struct Engine {
     /// lets a program leave, so this outlives ALL OFF.
     members: HashSet<(u32, u64)>,
     frame_caps: HashMap<String, u32>,
+    /// Single processes suspended or re-prioritised from their details.
+    manual: Manual,
 }
+
+type Manual = HashMap<u32, (OwnedHandle, Original)>;
 
 impl Engine {
     pub fn new(journal: PathBuf) -> Self {
@@ -52,6 +56,7 @@ impl Engine {
             held: HashMap::new(),
             members: HashSet::new(),
             frame_caps: HashMap::new(),
+            manual: HashMap::new(),
         }
     }
 
@@ -153,7 +158,13 @@ impl Engine {
             if held.applied != *limits {
                 record(held.handle.as_handle(), limits, &mut held.original);
                 // Saved before the change, so a crash can still be undone.
-                save_journal(&self.journal, &self.jobs, &self.held, &mut failed);
+                save_journal(
+                    &self.journal,
+                    &self.jobs,
+                    &self.held,
+                    &self.manual,
+                    &mut failed,
+                );
                 let Some(held) = self.held.get_mut(&pid) else {
                     continue;
                 };
@@ -180,7 +191,13 @@ impl Engine {
         }
 
         self.sync_frame_caps(running, wanted, &mut failed);
-        save_journal(&self.journal, &self.jobs, &self.held, &mut failed);
+        save_journal(
+            &self.journal,
+            &self.jobs,
+            &self.held,
+            &self.manual,
+            &mut failed,
+        );
         failed.sort();
         failed.dedup();
         failed
@@ -243,9 +260,93 @@ impl Engine {
             put_back(held.handle.as_handle(), &held.original, &mut failed);
         }
         self.frame_caps.clear();
+        for (_, (handle, original)) in self.manual.drain() {
+            put_back(handle.as_handle(), &original, &mut failed);
+        }
         failed.extend(self.restore.restore_all());
-        save_journal(&self.journal, &self.jobs, &self.held, &mut failed);
+        save_journal(
+            &self.journal,
+            &self.jobs,
+            &self.held,
+            &self.manual,
+            &mut failed,
+        );
         failed
+    }
+
+    /// The processes suspended from their details.
+    pub fn suspended(&self) -> Vec<u32> {
+        self.manual
+            .iter()
+            .filter(|(_, (_, o))| o.paused)
+            .map(|(pid, _)| *pid)
+            .collect()
+    }
+
+    /// Change one process, remembering first how it was.
+    fn change(
+        &mut self,
+        pid: u32,
+        remember: impl FnOnce(&OwnedHandle, &mut Original),
+        apply: impl FnOnce(&OwnedHandle) -> windows::core::Result<()>,
+    ) -> Result<(), String> {
+        if let Entry_::Vacant(slot) = self.manual.entry(pid) {
+            let handle = apps::open(pid).map_err(|e| e.message())?;
+            if apps::is_critical(handle.as_handle()) {
+                return Err("Windows needs this program to run".to_owned());
+            }
+            let original = Original {
+                pid,
+                started: apps::started_at(handle.as_handle()).unwrap_or(0),
+                ..Original::default()
+            };
+            slot.insert((handle, original));
+        }
+        let Some((handle, original)) = self.manual.get_mut(&pid) else {
+            return Ok(());
+        };
+        remember(handle, original);
+        // The journal is written before the change, so it can always be undone.
+        let mut failed = Vec::new();
+        save_journal(
+            &self.journal,
+            &self.jobs,
+            &self.held,
+            &self.manual,
+            &mut failed,
+        );
+        if let Some(error) = failed.pop() {
+            return Err(error);
+        }
+        match self.manual.get(&pid) {
+            Some((handle, _)) => apply(handle).map_err(|e| e.message()),
+            None => Ok(()),
+        }
+    }
+
+    pub fn set_suspended(&mut self, pid: u32, on: bool) -> Result<(), String> {
+        self.change(
+            pid,
+            |_, o| o.paused |= on,
+            |h| process::set_paused(h.as_handle(), on),
+        )?;
+        if !on && let Some((_, original)) = self.manual.get_mut(&pid) {
+            original.paused = false;
+        }
+        Ok(())
+    }
+
+    /// Give one process a Windows priority class.
+    pub fn set_process_priority(&mut self, pid: u32, class: usize) -> Result<(), String> {
+        self.change(
+            pid,
+            |h, o| {
+                if o.class.is_none() {
+                    o.class = apps::class(h.as_handle());
+                }
+            },
+            |h| apps::set_class(h.as_handle(), class),
+        )
     }
 
     /// Forget what was applied, after someone else put it back.
@@ -262,6 +363,7 @@ fn save_journal(
     path: &std::path::Path,
     jobs: &HashMap<String, AppJob>,
     held: &HashMap<u32, Held>,
+    manual: &Manual,
     failed: &mut Vec<String>,
 ) {
     let journal = Journal {
@@ -270,7 +372,11 @@ fn save_journal(
             .filter(|j| j.applied.needs_job())
             .map(|j| j.name.clone())
             .collect(),
-        programs: held.values().map(|h| h.original.clone()).collect(),
+        programs: held
+            .values()
+            .map(|h| h.original.clone())
+            .chain(manual.values().map(|(_, o)| o.clone()))
+            .collect(),
     };
     if let Err(e) = journal.save(path) {
         failed.push(format!("cannot save the restore journal: {e}"));
@@ -460,6 +566,17 @@ pub fn restore_from(journal: &Journal, jobs: &HashMap<String, Job>) -> Vec<Strin
     }
     failed.extend(RestoreList::default_location().restore_all());
     failed
+}
+
+/// End the desktop shell so that it can be started again. Anything else is
+/// refused, since this skips the check [`end`] makes.
+pub fn end_shell(pid: u32) -> Result<(), String> {
+    let handle = apps::open(pid).map_err(|e| e.message())?;
+    let name = crate::win::image_name(pid).unwrap_or_default();
+    if !name.eq_ignore_ascii_case("explorer.exe") {
+        return Err("That is not Windows Explorer.".to_owned());
+    }
+    process::end(handle.as_handle()).map_err(|e| e.message())
 }
 
 /// End one program by id. Its unsaved work is lost.

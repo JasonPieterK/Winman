@@ -1,0 +1,337 @@
+//! Reading the facts the Processes page shows, with no rights beyond the
+//! user's own. What Windows will not tell stays empty.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM};
+use windows::Win32::Security::{
+    GetTokenInformation, LookupAccountSidW, PSID, SID_NAME_USE, TOKEN_ELEVATION, TOKEN_QUERY,
+    TOKEN_USER, TokenElevation, TokenUser,
+};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::SystemInformation::IMAGE_FILE_MACHINE;
+use windows::Win32::System::Threading::{
+    GetPriorityClass, GetProcessHandleCount, IsWow64Process2, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+};
+use windows::core::{BOOL, HSTRING, PWSTR};
+
+use crate::procs::Info;
+
+struct Owned(HANDLE);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: opened by us, closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Parent and thread count of every process.
+fn snapshot() -> HashMap<u32, (u32, u32)> {
+    let mut found = HashMap::new();
+    // SAFETY: a snapshot of the process list, closed when `Owned` drops.
+    let Ok(handle) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return found;
+    };
+    let handle = Owned(handle);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the entry is the size it says.
+    let mut more = unsafe { Process32FirstW(handle.0, &mut entry) }.is_ok();
+    while more {
+        found.insert(
+            entry.th32ProcessID,
+            (entry.th32ParentProcessID, entry.cntThreads),
+        );
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(handle.0, &mut entry) }.is_ok();
+    }
+    found
+}
+
+/// The title of each process's first visible window that has one.
+fn titles() -> HashMap<u32, String> {
+    unsafe extern "system" fn found(window: HWND, list: LPARAM) -> BOOL {
+        // SAFETY: the window was just listed; outputs are valid locals.
+        unsafe {
+            if IsWindowVisible(window).as_bool() {
+                let mut title = [0u16; 256];
+                let length = GetWindowTextW(window, &mut title);
+                let mut pid = 0;
+                GetWindowThreadProcessId(window, Some(&mut pid));
+                if length > 0 {
+                    // The pointer is the map passed to `EnumWindows` below.
+                    let list = &mut *(list.0 as *mut HashMap<u32, String>);
+                    list.entry(pid)
+                        .or_insert_with(|| String::from_utf16_lossy(&title[..length as usize]));
+                }
+            }
+        }
+        true.into()
+    }
+    let mut list: HashMap<u32, String> = HashMap::new();
+    // SAFETY: the callback only runs during this call.
+    let _ = unsafe { EnumWindows(Some(found), LPARAM((&raw mut list) as isize)) };
+    list
+}
+
+/// Description, company and version from a program file.
+#[derive(Clone, Default)]
+struct About {
+    description: String,
+    company: String,
+    version: String,
+}
+
+fn about(path: &str) -> About {
+    let mut result = About::default();
+    let path = HSTRING::from(path);
+    // SAFETY: the path lives for both calls and the buffer is the asked size.
+    let data = unsafe {
+        let size = GetFileVersionInfoSizeW(&path, None);
+        if size == 0 || size > 1 << 20 {
+            return result;
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(&path, None, size, data.as_mut_ptr().cast()).is_err() {
+            return result;
+        }
+        data
+    };
+    let query = |key: &HSTRING| -> Option<(*const u8, u32)> {
+        let mut value: *mut c_void = std::ptr::null_mut();
+        let mut length = 0;
+        // SAFETY: `data` is a whole version block and outlives the pointer.
+        let ok = unsafe { VerQueryValueW(data.as_ptr().cast(), key, &mut value, &mut length) };
+        (ok.as_bool() && !value.is_null()).then_some((value.cast::<u8>().cast_const(), length))
+    };
+    // The language the strings are in.
+    let language = query(&HSTRING::from(r"\VarFileInfo\Translation"))
+        .filter(|(_, length)| *length >= 4)
+        .map(|(p, _)| {
+            // SAFETY: at least one pair of 16-bit numbers is there.
+            let pair = unsafe { p.cast::<[u16; 2]>().read_unaligned() };
+            format!("{:04x}{:04x}", pair[0], pair[1])
+        })
+        .unwrap_or_else(|| "040904b0".to_owned());
+    let string = |name: &str| {
+        let key = HSTRING::from(format!(r"\StringFileInfo\{language}\{name}"));
+        query(&key)
+            .map(|(p, length)| {
+                // SAFETY: a string value of `length` 16-bit units.
+                let wide = unsafe { std::slice::from_raw_parts(p.cast::<u16>(), length as usize) };
+                String::from_utf16_lossy(wide)
+                    .trim_end_matches('\0')
+                    .trim()
+                    .to_owned()
+            })
+            .unwrap_or_default()
+    };
+    result.description = string("FileDescription");
+    result.company = string("CompanyName");
+    result.version = string("FileVersion");
+    result
+}
+
+fn architecture(process: HANDLE) -> &'static str {
+    let mut process_machine = IMAGE_FILE_MACHINE::default();
+    let mut native = IMAGE_FILE_MACHINE::default();
+    // SAFETY: the handle is open and both outputs are valid.
+    if unsafe { IsWow64Process2(process, &mut process_machine, Some(&mut native)) }.is_err() {
+        return "";
+    }
+    // Unknown means it runs as the machine itself does.
+    let machine = if process_machine.0 == 0 {
+        native.0
+    } else {
+        process_machine.0
+    };
+    match machine {
+        0x8664 => "x64",
+        0xAA64 => "ARM64",
+        0x014C => "x86",
+        _ => "",
+    }
+}
+
+fn token_of(process: HANDLE) -> Option<Owned> {
+    let mut token = HANDLE::default();
+    // SAFETY: the process handle is open and `token` a valid output.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    Some(Owned(token))
+}
+
+fn account(sid: PSID) -> Option<String> {
+    let mut name = [0u16; 256];
+    let mut domain = [0u16; 256];
+    let (mut name_length, mut domain_length) = (256u32, 256u32);
+    let mut kind = SID_NAME_USE::default();
+    // SAFETY: both buffers are as long as the lengths say.
+    unsafe {
+        LookupAccountSidW(
+            None,
+            sid,
+            Some(PWSTR(name.as_mut_ptr())),
+            &mut name_length,
+            Some(PWSTR(domain.as_mut_ptr())),
+            &mut domain_length,
+            &mut kind,
+        )
+    }
+    .ok()?;
+    Some(String::from_utf16_lossy(&name[..name_length as usize]))
+}
+
+fn user_of(token: &Owned) -> Option<String> {
+    // u64 keeps the structure aligned.
+    let mut buffer = [0u64; 32];
+    let mut needed = 0;
+    // SAFETY: the buffer is as long as the size given.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            size_of_val(&buffer) as u32,
+            &mut needed,
+        )
+    }
+    .ok()?;
+    // SAFETY: Windows wrote a `TOKEN_USER` whose SID points into the buffer.
+    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+    account(user.User.Sid)
+}
+
+fn elevated(token: &Owned) -> Option<bool> {
+    let mut value = TOKEN_ELEVATION::default();
+    let mut needed = 0;
+    // SAFETY: the output is the size given.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some((&raw mut value).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut needed,
+        )
+    }
+    .ok()?;
+    Some(value.TokenIsElevated != 0)
+}
+
+fn priority_name(class: u32) -> &'static str {
+    match class {
+        0x40 => "Low",
+        0x4000 => "Below normal",
+        0x20 => "Normal",
+        0x8000 => "Above normal",
+        0x80 => "High",
+        0x100 => "Realtime",
+        _ => "",
+    }
+}
+
+/// What the sampler already knows about a process.
+pub struct Known {
+    pub pid: u32,
+    /// Whether to open the program at all.
+    pub look: bool,
+    pub started: u64,
+    pub path: String,
+    pub command: String,
+    pub cpu_time: u64,
+}
+
+/// Keeps what does not change, so that each second costs little.
+#[derive(Default)]
+pub struct Reader {
+    about: HashMap<String, About>,
+    /// User and elevation, by process id and start time.
+    owners: HashMap<(u32, u64), (String, Option<bool>, &'static str)>,
+}
+
+impl Reader {
+    pub fn read(&mut self, known: Vec<Known>) -> HashMap<u32, Info> {
+        let tree = snapshot();
+        let mut titles = titles();
+        let mut alive = HashMap::with_capacity(known.len());
+        let mut result = HashMap::with_capacity(known.len());
+        for p in known {
+            let (parent, threads) = tree.get(&p.pid).copied().unwrap_or((0, 0));
+            let mut info = Info {
+                pid: p.pid,
+                parent,
+                threads,
+                started: p.started,
+                cpu_time: p.cpu_time,
+                title: titles.remove(&p.pid).unwrap_or_default(),
+                command: p.command,
+                ..Info::default()
+            };
+            // SAFETY: a valid output.
+            let _ = unsafe { ProcessIdToSessionId(p.pid, &mut info.session) };
+            // SAFETY: asks only to look.
+            let handle = p
+                .look
+                .then(|| unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.pid) });
+            let key = (p.pid, p.started);
+            if let Some(Ok(handle)) = handle {
+                let handle = Owned(handle);
+                let (user, raised, arch) = self.owners.get(&key).cloned().unwrap_or_else(|| {
+                    let token = token_of(handle.0);
+                    (
+                        token.as_ref().and_then(user_of).unwrap_or_default(),
+                        token.as_ref().and_then(elevated),
+                        architecture(handle.0),
+                    )
+                });
+                alive.insert(key, (user.clone(), raised, arch));
+                (info.user, info.elevated, info.arch) = (user, raised, arch);
+                // SAFETY: the handle is open and the outputs are the sizes given.
+                unsafe {
+                    info.priority = priority_name(GetPriorityClass(handle.0));
+                    let _ = GetProcessHandleCount(handle.0, &mut info.handles);
+                    let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+                    if GetProcessMemoryInfo(
+                        handle.0,
+                        (&raw mut memory).cast::<PROCESS_MEMORY_COUNTERS>(),
+                        size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+                    )
+                    .is_ok()
+                    {
+                        info.private = memory.PrivateUsage as u64;
+                    }
+                }
+            }
+            if !p.path.is_empty() {
+                let about = self
+                    .about
+                    .entry(p.path.clone())
+                    .or_insert_with(|| about(&p.path));
+                info.description = about.description.clone();
+                info.company = about.company.clone();
+                info.version = about.version.clone();
+            }
+            info.path = p.path;
+            result.insert(p.pid, info);
+        }
+        self.owners = alive;
+        result
+    }
+}

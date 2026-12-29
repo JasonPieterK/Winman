@@ -1,19 +1,122 @@
-//! Every running app, with its processes one click away.
+//! Every running app and process: three views, the columns you choose, a
+//! details pane and the tools that go with a process.
 
+use std::cmp::Ordering;
+use std::collections::HashMap;
+
+use conn_core::procs::{self, Fields, Info, Node, WindowAction};
 use conn_core::{App as PcApp, Kind};
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
+    AnyElement, ClipboardItem, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*,
+    px, uniform_list,
 };
 
 use super::theme::Theme;
 use super::widgets::{Look, button, card, gigabytes, icon, rate, strong, text};
-use super::{Conn, Page, Sort};
+use super::{Conn, Dialog, Page};
+use crate::worker::{Command, Tool};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum View {
+    #[default]
+    Apps,
+    Tree,
+    List,
+}
+
+impl View {
+    const ALL: [View; 3] = [View::Apps, View::Tree, View::List];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            View::Apps => "Apps",
+            View::Tree => "Tree",
+            View::List => "List",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.name() == name)
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Col {
+    Name,
+    Count,
+    Pid,
+    User,
+    Cpu,
+    CpuTime,
+    Gpu,
+    Memory,
+    Private,
+    Disk,
+    Threads,
+    Handles,
+    Priority,
+    Arch,
+    Admin,
+    Session,
+    Started,
+    Title,
+    Description,
+    Company,
+    Version,
+    Path,
+    Command,
+    Controls,
+}
+
+/// Every column after the name, in the order they are shown.
+const COLUMNS: [(Col, &str, f32); 23] = [
+    (Col::Count, "Processes", 84.),
+    (Col::Pid, "PID", 70.),
+    (Col::User, "User", 110.),
+    (Col::Cpu, "CPU", 78.),
+    (Col::CpuTime, "CPU time", 90.),
+    (Col::Gpu, "GPU", 70.),
+    (Col::Memory, "Memory", 92.),
+    (Col::Private, "Private", 92.),
+    (Col::Disk, "Disk", 92.),
+    (Col::Threads, "Threads", 76.),
+    (Col::Handles, "Handles", 80.),
+    (Col::Priority, "Priority", 108.),
+    (Col::Arch, "Type", 62.),
+    (Col::Admin, "Admin", 66.),
+    (Col::Session, "Session", 70.),
+    (Col::Started, "Started", 90.),
+    (Col::Title, "Window", 190.),
+    (Col::Description, "Description", 190.),
+    (Col::Company, "Company", 160.),
+    (Col::Version, "Version", 120.),
+    (Col::Path, "Path", 320.),
+    (Col::Command, "Command line", 320.),
+    (Col::Controls, "Controls", 170.),
+];
+
+pub const DEFAULT_COLUMNS: &str = "Processes,CPU,GPU,Memory,Disk,Controls";
+
+/// The rows' height and the narrowest the name may get.
+const ROW: f32 = 40.0;
+const NAME: f32 = 230.0;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Picked {
+    pub key: String,
+    /// `None` is the whole app.
+    pub pid: Option<u32>,
+}
 
 #[derive(Clone)]
 struct Row {
+    /// A heading over a group of apps, with no process behind it.
+    section: bool,
     key: String,
     name: String,
-    /// `None` for an app row, the process id for a row under it.
     pid: Option<u32>,
     count: usize,
     kind: Kind,
@@ -21,264 +124,521 @@ struct Row {
     gpu: Option<f32>,
     ram: u64,
     disk: u64,
+    depth: u16,
+    /// Whether it can be opened, and is.
+    open: Option<bool>,
+    info: Info,
 }
 
-const COLUMN: f32 = 96.0;
+fn ago(started: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let seconds = now.saturating_sub(started);
+    match seconds {
+        _ if started == 0 => String::new(),
+        0..60 => format!("{seconds} s ago"),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..86400 => format!("{} h ago", seconds / 3600),
+        _ => format!("{} d ago", seconds / 86400),
+    }
+}
+
+fn duration(milliseconds: u64) -> String {
+    let s = milliseconds / 1000;
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn number(value: u64) -> String {
+    if value == 0 {
+        String::new()
+    } else {
+        value.to_string()
+    }
+}
+
+fn value(row: &Row, column: Col) -> String {
+    let info = &row.info;
+    let speed = |bytes: u64| {
+        let (v, u) = rate(bytes);
+        format!("{v} {u}")
+    };
+    match column {
+        Col::Name => row.name.clone(),
+        Col::Count => number(row.count as u64),
+        Col::Pid => row.pid.map_or_else(String::new, |p| p.to_string()),
+        Col::User => info.user.clone(),
+        Col::Cpu => format!("{:.1}%", row.cpu),
+        Col::CpuTime => duration(info.cpu_time),
+        Col::Gpu => row.gpu.map_or_else(|| "n/a".into(), |g| format!("{g:.1}%")),
+        Col::Memory => gigabytes(row.ram),
+        Col::Private => gigabytes(info.private),
+        Col::Disk => speed(row.disk),
+        Col::Threads => number(u64::from(info.threads)),
+        Col::Handles => number(u64::from(info.handles)),
+        Col::Priority => info.priority.to_owned(),
+        Col::Arch => info.arch.to_owned(),
+        Col::Admin => match info.elevated {
+            Some(true) => "Yes".into(),
+            Some(false) => "No".into(),
+            None => String::new(),
+        },
+        Col::Session => info.session.to_string(),
+        Col::Started => ago(info.started),
+        Col::Title => info.title.clone(),
+        Col::Description => info.description.clone(),
+        Col::Company => info.company.clone(),
+        Col::Version => info.version.clone(),
+        Col::Path => info.path.clone(),
+        Col::Command => info.command.clone(),
+        Col::Controls => String::new(),
+    }
+}
+
+/// Largest first for amounts, A to Z for words.
+fn order(a: &Row, b: &Row, column: Col) -> Ordering {
+    let words = |x: &str, y: &str| x.to_lowercase().cmp(&y.to_lowercase());
+    match column {
+        Col::Cpu => b.cpu.total_cmp(&a.cpu),
+        Col::Gpu => b.gpu.unwrap_or(0.0).total_cmp(&a.gpu.unwrap_or(0.0)),
+        Col::Memory => b.ram.cmp(&a.ram),
+        Col::Disk => b.disk.cmp(&a.disk),
+        Col::Private => b.info.private.cmp(&a.info.private),
+        Col::CpuTime => b.info.cpu_time.cmp(&a.info.cpu_time),
+        Col::Threads => b.info.threads.cmp(&a.info.threads),
+        Col::Handles => b.info.handles.cmp(&a.info.handles),
+        Col::Count => b.count.cmp(&a.count),
+        Col::Started => b.info.started.cmp(&a.info.started),
+        Col::Pid => a.pid.cmp(&b.pid),
+        Col::Session => a.info.session.cmp(&b.info.session),
+        Col::Name | Col::Controls => words(&a.name, &b.name),
+        _ => words(&value(a, column), &value(b, column)),
+    }
+}
 
 impl Conn {
-    fn rows(&self) -> Vec<Row> {
-        let needle = self.filter.to_lowercase();
-        let mut apps: Vec<&PcApp> = self
-            .apps
-            .iter()
-            .filter(|a| {
-                needle.is_empty()
-                    || a.name.to_lowercase().contains(&needle)
-                    || a.key.contains(&needle)
-                    || a.procs.iter().any(|p| p.pid.to_string() == needle)
-                    || a.exe
-                        .as_ref()
-                        .is_some_and(|e| e.to_string_lossy().to_lowercase().contains(&needle))
+    pub(super) fn shown_columns(&self) -> Vec<(Col, &'static str, f32)> {
+        let chosen = if self.settings.columns.is_empty() {
+            DEFAULT_COLUMNS
+        } else {
+            &self.settings.columns
+        };
+        COLUMNS
+            .into_iter()
+            .filter(|(_, name, _)| chosen.split(',').any(|c| c == *name))
+            // Process counts mean nothing in a list of single processes.
+            .filter(|(c, _, _)| *c != Col::Count || self.view() == View::Apps)
+            .filter(|(c, _, _)| {
+                *c != Col::Pid || self.view() != View::Apps || !self.expanded.is_empty()
             })
-            .collect();
-        apps.sort_by(|a, b| {
-            match self.sort {
-                Sort::Cpu => b.cpu.total_cmp(&a.cpu),
-                Sort::Memory => b.ram.cmp(&a.ram),
-                Sort::Disk => b.disk.cmp(&a.disk),
-                Sort::Gpu => b.gpu.unwrap_or(0.0).total_cmp(&a.gpu.unwrap_or(0.0)),
-                Sort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            }
-            .then_with(|| a.key.cmp(&b.key))
-        });
-        let mut rows = Vec::new();
-        for app in apps {
-            rows.push(Row {
-                key: app.key.clone(),
-                name: app.name.clone(),
-                pid: None,
-                count: app.procs.len(),
-                kind: app.kind,
-                cpu: app.cpu,
-                gpu: app.gpu,
-                ram: app.ram,
-                disk: app.disk,
-            });
-            if self.expanded.contains(&app.key) {
-                let mut procs = app.procs.clone();
-                procs.sort_by_key(|p| std::cmp::Reverse(p.ram));
-                rows.extend(procs.into_iter().map(|p| Row {
-                    key: app.key.clone(),
-                    name: app.key.clone(),
-                    pid: Some(p.pid),
-                    count: 1,
-                    kind: app.kind,
-                    cpu: p.cpu,
-                    gpu: p.gpu,
-                    ram: p.ram,
-                    disk: p.disk,
-                }));
-            }
-        }
-        rows
+            .collect()
     }
 
-    fn process_row(&self, i: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let number = |value: String| {
-            div()
-                .w(px(COLUMN))
-                .flex()
-                .justify_end()
-                .child(text(value, 13.5, t.t2))
+    pub(super) fn view(&self) -> View {
+        View::from_name(&self.settings.view)
+    }
+
+    /// The column sorted by, and whether it is turned around.
+    fn sorting(&self) -> (Col, bool) {
+        let (name, turned) = match self.settings.sort.strip_suffix(" reversed") {
+            Some(name) => (name, true),
+            None => (self.settings.sort.as_str(), false),
         };
-        let child = row.pid.is_some();
-        let open = self.expanded.contains(&row.key);
-        let toggle = row.key.clone();
-        let pick = row.key.clone();
-        let close = row.key.clone();
-        let summary = self.limits(&row.key).summary();
-        let status = if row.kind.locked() {
-            (
-                "lock",
-                t.t3,
-                match row.kind {
-                    Kind::Windows => "Windows".to_owned(),
-                    Kind::Shield => "Security".to_owned(),
-                    Kind::Game => "Protected game".to_owned(),
-                    _ => "Conn".to_owned(),
-                },
-            )
-        } else if summary.is_empty() {
-            ("controls", t.t3, "Neutral".to_owned())
+        let column = if name == "Name" {
+            Col::Name
         } else {
-            ("controls", t.acct, summary)
+            COLUMNS
+                .into_iter()
+                .find(|(_, n, _)| *n == name)
+                .map_or(Col::Cpu, |(c, _, _)| c)
         };
-        let changeable = row.kind == Kind::App && !child;
-        let file = (!child)
-            .then(|| self.app(&row.key).and_then(|a| a.exe.clone()))
-            .flatten();
+        (column, turned)
+    }
+
+    /// Stop or resume the list, so a row can be read before it moves.
+    pub(super) fn freeze(&mut self, on: bool) {
+        self.frozen = on.then(|| (self.apps.clone(), self.info.clone()));
+    }
+
+    fn source(&self) -> (&[PcApp], &HashMap<u32, Info>) {
+        match &self.frozen {
+            Some((apps, info)) => (apps, info),
+            None => (&self.apps, &self.info),
+        }
+    }
+
+    fn process_line(&self, app: &PcApp, proc: &conn_core::Proc, info: &HashMap<u32, Info>) -> Row {
+        let info = info.get(&proc.pid).cloned().unwrap_or_default();
+        Row {
+            section: false,
+            key: app.key.clone(),
+            name: if info.description.is_empty() {
+                app.name.clone()
+            } else {
+                info.description.clone()
+            },
+            pid: Some(proc.pid),
+            count: 0,
+            kind: app.kind,
+            cpu: proc.cpu,
+            gpu: proc.gpu,
+            ram: proc.ram,
+            disk: proc.disk,
+            depth: 0,
+            open: None,
+            info,
+        }
+    }
+
+    fn app_line(&self, app: &PcApp, info: &HashMap<u32, Info>) -> Row {
+        let found: Vec<&Info> = app.procs.iter().filter_map(|p| info.get(&p.pid)).collect();
+        // The process with a window speaks for the app.
+        let mut sum = found
+            .iter()
+            .find(|i| !i.title.is_empty())
+            .or_else(|| found.first())
+            .map(|i| (*i).clone())
+            .unwrap_or_default();
+        sum.private = found.iter().map(|i| i.private).sum();
+        sum.cpu_time = found.iter().map(|i| i.cpu_time).sum();
+        sum.threads = found.iter().map(|i| i.threads).sum();
+        sum.handles = found.iter().map(|i| i.handles).sum();
+        if let Some(exe) = &app.exe {
+            sum.path = exe.display().to_string();
+        }
+        Row {
+            section: false,
+            key: app.key.clone(),
+            name: app.name.clone(),
+            pid: None,
+            count: app.procs.len(),
+            kind: app.kind,
+            cpu: app.cpu,
+            gpu: app.gpu,
+            ram: app.ram,
+            disk: app.disk,
+            depth: 0,
+            open: Some(self.expanded.contains(&app.key)),
+            info: sum,
+        }
+    }
+
+    fn fits(&self, row: &Row) -> bool {
+        procs::matches(
+            &self.filter,
+            &Fields {
+                name: &format!("{} {}", row.name, row.key),
+                pid: row.pid,
+                info: Some(&row.info),
+            },
+        )
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let (apps, info) = self.source();
+        let (column, turned) = self.sorting();
+        let compare = |a: &Row, b: &Row| {
+            let found = order(a, b, column)
+                .then_with(|| a.key.cmp(&b.key))
+                .then_with(|| a.pid.cmp(&b.pid));
+            if turned { found.reverse() } else { found }
+        };
+        let apps = apps
+            .iter()
+            .filter(|a| !(self.settings.hide_windows && a.kind == Kind::Windows));
+        match self.view() {
+            View::Apps => {
+                let mut groups: [Vec<(Row, &PcApp)>; 3] = Default::default();
+                for app in apps {
+                    let row = self.app_line(app, info);
+                    let hit = self.fits(&row)
+                        || app
+                            .procs
+                            .iter()
+                            .any(|p| self.fits(&self.process_line(app, p, info)));
+                    if !hit {
+                        continue;
+                    }
+                    let windowed = app
+                        .procs
+                        .iter()
+                        .any(|p| info.get(&p.pid).is_some_and(|i| !i.title.is_empty()));
+                    let group = match (app.kind, windowed || info.is_empty()) {
+                        (Kind::Windows, _) => 2,
+                        (_, true) => 0,
+                        _ => 1,
+                    };
+                    groups[group].push((row, app));
+                }
+                let mut rows = Vec::new();
+                for (title, mut group) in ["Apps", "Background", "Windows"].into_iter().zip(groups)
+                {
+                    if group.is_empty() {
+                        continue;
+                    }
+                    group.sort_by(|a, b| compare(&a.0, &b.0));
+                    rows.push(Row {
+                        section: true,
+                        key: String::new(),
+                        name: title.to_owned(),
+                        pid: None,
+                        count: group.len(),
+                        kind: Kind::App,
+                        cpu: group.iter().map(|(r, _)| r.cpu).sum(),
+                        gpu: None,
+                        ram: group.iter().map(|(r, _)| r.ram).sum(),
+                        disk: group.iter().map(|(r, _)| r.disk).sum(),
+                        depth: 0,
+                        open: None,
+                        info: Info::default(),
+                    });
+                    for (row, app) in group {
+                        let open = row.open == Some(true);
+                        rows.push(row);
+                        if open {
+                            let mut lines: Vec<Row> = app
+                                .procs
+                                .iter()
+                                .map(|p| {
+                                    let mut line = self.process_line(app, p, info);
+                                    line.depth = 1;
+                                    line
+                                })
+                                .collect();
+                            lines.sort_by(&compare);
+                            rows.extend(lines);
+                        }
+                    }
+                }
+                rows
+            }
+            view => {
+                let lines: HashMap<u32, Row> = apps
+                    .flat_map(|app| {
+                        app.procs
+                            .iter()
+                            .map(|p| (p.pid, self.process_line(app, p, info)))
+                    })
+                    .collect();
+                // A search shows plain matches, since a tree would hide them.
+                if view == View::Tree && self.filter.is_empty() {
+                    let nodes: Vec<Node> = lines
+                        .values()
+                        .map(|r| Node {
+                            pid: r.pid.unwrap_or(0),
+                            parent: r.info.parent,
+                            started: r.info.started,
+                        })
+                        .collect();
+                    procs::tree(&nodes, |a, b| compare(&lines[&a], &lines[&b]), &self.closed)
+                        .into_iter()
+                        .map(|line| {
+                            let mut row = lines[&line.pid].clone();
+                            row.depth = line.depth;
+                            row.open = line.children.then(|| !self.closed.contains(&line.pid));
+                            row
+                        })
+                        .collect()
+                } else {
+                    let mut rows: Vec<Row> = lines.into_values().filter(|r| self.fits(r)).collect();
+                    rows.sort_by(&compare);
+                    rows
+                }
+            }
+        }
+    }
+
+    fn process_row(
+        &self,
+        i: usize,
+        row: &Row,
+        columns: &[(Col, &'static str, f32)],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = self.theme;
+        if row.section {
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(ROW))
+                .w_full()
+                .px(px(10.))
+                .border_b_1()
+                .border_color(t.line)
+                .child(strong(row.name.clone(), 13., t.acct))
+                .child(text(
+                    format!(
+                        "{} apps, {:.1}% CPU, {}",
+                        row.count,
+                        row.cpu,
+                        gigabytes(row.ram)
+                    ),
+                    12.,
+                    t.t3,
+                ))
+                .into_any_element();
+        }
+        let picked = Picked {
+            key: row.key.clone(),
+            pid: row.pid,
+        };
+        let on = self.picked.as_ref() == Some(&picked);
+        let arrow = row.open.map(|open| {
+            let (key, pid) = (row.key.clone(), row.pid);
+            div()
+                .id(("open", i))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(24.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|s| s.bg(Theme::alpha(t.t1, 0.12)))
+                .child(icon(if open { "down" } else { "chevron" }, 13., t.t3))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    match pid {
+                        Some(pid) => {
+                            if !this.closed.remove(&pid) {
+                                this.closed.insert(pid);
+                            }
+                        }
+                        None => {
+                            if !this.expanded.remove(&key) {
+                                this.expanded.insert(key.clone());
+                            }
+                        }
+                    }
+                    cx.notify();
+                }))
+        });
+        let tile = self.app_tile(&row.key, 24.);
+        let indent = f32::from(row.depth.min(12)) * 18.0;
+        let summary = self.limits(&row.key).summary();
+        let locked = match row.kind {
+            Kind::Windows => Some("Windows"),
+            Kind::Shield => Some("Security"),
+            Kind::Game => Some("Protected game"),
+            Kind::Conn => Some("Conn"),
+            Kind::App => None,
+        };
+        let cells = columns.iter().map(|&(column, _, width)| {
+            let cell = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(7.))
+                .w(px(width))
+                .pr(px(10.));
+            match column {
+                Col::Controls => {
+                    let (glyph, ink, words) = match locked {
+                        Some(words) => ("lock", t.t3, words.to_owned()),
+                        None if summary.is_empty() => ("controls", t.t3, "Neutral".to_owned()),
+                        None => ("controls", t.acct, summary.clone()),
+                    };
+                    cell.pl(px(14.))
+                        .child(icon(glyph, 14., ink))
+                        .child(text(words, 12.5, ink).min_w_0().truncate())
+                }
+                Col::User
+                | Col::Priority
+                | Col::Title
+                | Col::Description
+                | Col::Company
+                | Col::Version
+                | Col::Path
+                | Col::Command => cell
+                    .pl(px(14.))
+                    .child(text(value(row, column), 12.5, t.t2).min_w_0().truncate()),
+                _ => cell
+                    .justify_end()
+                    .child(text(value(row, column), 13., t.t2)),
+            }
+        });
         div()
             .id(("process", i))
             .flex()
             .items_center()
             .w_full()
-            .h(px(44.))
+            .h(px(ROW))
             .px(px(10.))
             .border_b_1()
             .border_color(t.line)
+            .cursor_pointer()
+            .when(on, |el| el.bg(t.well))
             .hover(|s| s.bg(Theme::alpha(t.t1, 0.06)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.picked = (this.picked.as_ref() != Some(&picked)).then(|| picked.clone());
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(NAME))
                     .items_center()
-                    .gap(px(10.))
-                    .when(child, |el| el.pl(px(62.)))
-                    .when(!child, |el| {
-                        el.child(
-                            div()
-                                .id(("expand", i))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(26.))
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Theme::alpha(t.t1, 0.1)))
-                                .child(icon(if open { "down" } else { "chevron" }, 14., t.t3))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.expanded.remove(&toggle) {
-                                        this.expanded.insert(toggle.clone());
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(self.app_tile(&row.key, 28.))
-                    })
-                    .child(
-                        strong(row.name.clone(), 13.5, if child { t.t3 } else { t.t1 }).truncate(),
-                    ),
+                    .gap(px(8.))
+                    .pl(px(indent))
+                    .child(div().w(px(24.)).flex_none().children(arrow))
+                    .child(tile)
+                    .child(strong(row.name.clone(), 13., t.t1).min_w_0().truncate()),
             )
-            .child(number(match row.pid {
-                Some(pid) => format!("PID {pid}"),
-                None => row.count.to_string(),
-            }))
-            .child(number(format!("{:.1}%", row.cpu)))
-            .child(number(
-                row.gpu
-                    .map_or_else(|| "n/a".to_owned(), |g| format!("{g:.1}%")),
-            ))
-            .child(number(gigabytes(row.ram)))
-            .child(number({
-                let (v, u) = rate(row.disk);
-                format!("{v} {u}")
-            }))
-            .child(
-                div()
-                    .id(("status", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .w(px(220.))
-                    .pl(px(22.))
-                    .when(changeable, |el| {
-                        el.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.selected.clone_from(&pick);
-                                this.open(Page::Controls);
-                                cx.notify();
-                            }))
-                    })
-                    .when(!child, |el| {
-                        el.child(icon(status.0, 14., status.1))
-                            .child(text(status.2, 12.5, status.1).min_w_0().truncate())
-                    }),
-            )
-            .child(div().w(px(34.)).when_some(file, |el, file| {
-                el.child(
-                    div()
-                        .id(("open-file", i))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(30.))
-                        .rounded(px(9.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(Theme::alpha(t.t1, 0.12)))
-                        .child(icon("folder", 14., t.t3))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.show_path(&file);
-                            cx.notify();
-                        })),
-                )
-            }))
-            .child(div().w(px(34.)).when(changeable, |el| {
-                el.child(
-                    div()
-                        .id(("end", i))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(30.))
-                        .rounded(px(9.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(t.badbg))
-                        .child(icon("x", 14., t.t3))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.ask_close(&close);
-                            cx.notify();
-                        })),
-                )
-            }))
+            .children(cells)
             .into_any_element()
     }
 
-    pub(super) fn processes(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn heading(&self, columns: &[(Col, &'static str, f32)], cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let rows = self.rows();
-        let search = div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .w(px(340.))
-            .h(px(40.))
-            .px(px(16.))
-            .rounded(px(20.))
-            .bg(t.well)
-            .border_1()
-            .border_color(if self.filter.is_empty() {
-                t.line
-            } else {
-                t.acc
-            })
-            .child(icon("search", 16., t.t3))
-            .child(if self.filter.is_empty() {
-                text("Type to search by name, PID or path", 13.5, t.t3)
-            } else {
-                strong(self.filter.clone(), 13.5, t.t1)
-            });
-        let head = |label: &'static str, sort: Option<Sort>, i: usize, cx: &mut Context<Self>| {
-            let on = sort == Some(self.sort);
+        let (sorted, turned) = self.sorting();
+        let head = |i: usize, column: Col, label: &'static str, right: bool| {
+            let on = sorted == column;
             div()
                 .id(("sort", i))
                 .flex()
-                .justify_end()
+                .flex_none()
                 .items_center()
                 .gap(px(4.))
-                .w(px(COLUMN))
-                .when(on, |el| el.child(icon("down", 12., t.acct)))
-                .child(strong(label, 12., if on { t.acct } else { t.t3 }))
-                .when_some(sort, |el, sort| {
-                    el.cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.sort = sort;
-                            cx.notify();
-                        }))
+                .pr(px(10.))
+                .when(right, |el| el.justify_end())
+                .when(!right, |el| el.pl(px(14.)))
+                .when(on, |el| {
+                    el.child(icon(if turned { "upload" } else { "down" }, 12., t.acct))
                 })
+                .child(strong(label, 12., if on { t.acct } else { t.t3 }))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings.sort = if on && !turned {
+                        format!("{label} reversed")
+                    } else {
+                        label.to_owned()
+                    };
+                    this.store_settings();
+                    cx.notify();
+                }))
         };
-        let header = div()
+        let name = head(99, Col::Name, "Name", false).flex_1().min_w(px(NAME));
+        let rest: Vec<_> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, &(column, label, width))| {
+                let words = matches!(
+                    column,
+                    Col::User
+                        | Col::Priority
+                        | Col::Title
+                        | Col::Description
+                        | Col::Company
+                        | Col::Version
+                        | Col::Path
+                        | Col::Command
+                        | Col::Controls
+                );
+                head(i, column, label, !words).w(px(width))
+            })
+            .collect();
+        div()
             .flex()
             .flex_none()
             .items_center()
@@ -286,67 +646,557 @@ impl Conn {
             .px(px(10.))
             .border_b_1()
             .border_color(t.line)
+            .child(name)
+            .children(rest)
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let small = |id: &'static str, glyph: &str, label: &'static str, on: bool| {
+            button(
+                &t,
+                id,
+                glyph,
+                label,
+                if on { Look::Main } else { Look::Quiet },
+            )
+            .h(px(38.))
+            .px(px(13.))
+        };
+        let view = View::ALL
+            .iter()
+            .position(|v| *v == self.view())
+            .unwrap_or(0);
+        let paused = self.frozen.is_some();
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
             .child(
-                div().flex_1().child(
-                    head("Name", Some(Sort::Name), 0, cx)
-                        .justify_start()
-                        .w_auto(),
+                self.search_box("Search: name, pid:, user:, cmd:")
+                    .w(px(270.)),
+            )
+            .child(self.segments(
+                "view",
+                &["Apps", "Tree", "List"],
+                view,
+                58.,
+                true,
+                |this, i| {
+                    this.settings.view = View::ALL[i].name().to_owned();
+                    this.picked = None;
+                    this.store_settings();
+                },
+                cx,
+            ))
+            .child(div().flex_1())
+            .child(
+                small("columns", "layers", "Columns", self.panel == Panel::Columns).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.panel = this.panel.toggle(Panel::Columns);
+                        cx.notify();
+                    }),
                 ),
             )
-            .child(head("Processes", None, 1, cx))
-            .child(head("CPU", Some(Sort::Cpu), 2, cx))
-            .child(head("GPU", Some(Sort::Gpu), 3, cx))
-            .child(head("Memory", Some(Sort::Memory), 4, cx))
-            .child(head("Disk", Some(Sort::Disk), 5, cx))
             .child(
-                div()
-                    .w(px(220.))
-                    .pl(px(22.))
-                    .child(strong("Controls", 12., t.t3)),
+                small(
+                    "freeze",
+                    if paused { "play" } else { "pause" },
+                    if paused { "Resume" } else { "Pause" },
+                    paused,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.freeze(!paused);
+                    cx.notify();
+                })),
             )
-            .child(div().w(px(68.)));
+            .child(
+                small("tools", "gear", "Tools", self.panel == Panel::Tools).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.panel = this.panel.toggle(Panel::Tools);
+                        cx.notify();
+                    },
+                )),
+            )
+    }
 
+    fn panel_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let strip = || {
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .p(px(10.))
+                .rounded(px(16.))
+                .border_1()
+                .border_color(t.line)
+                .bg(t.well)
+        };
+        let small = |id: &'static str, glyph: &str, label: &'static str| {
+            button(&t, id, glyph, label, Look::Quiet)
+                .h(px(32.))
+                .px(px(12.))
+        };
+        match self.panel {
+            Panel::None => None,
+            Panel::Columns => {
+                let chosen = if self.settings.columns.is_empty() {
+                    DEFAULT_COLUMNS.to_owned()
+                } else {
+                    self.settings.columns.clone()
+                };
+                let chips = COLUMNS.iter().enumerate().map(|(i, &(_, label, _))| {
+                    let on = chosen.split(',').any(|c| c == label);
+                    let chosen = chosen.clone();
+                    div()
+                        .id(("column", i))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(if on { t.acc } else { t.line })
+                        .cursor_pointer()
+                        .when(on, |el| el.child(icon("check", 12., t.acct)))
+                        .child(text(label, 12.5, if on { t.t1 } else { t.t3 }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut list: Vec<&str> =
+                                chosen.split(',').filter(|c| *c != label).collect();
+                            if !on {
+                                list.push(label);
+                            }
+                            this.settings.columns = list.join(",");
+                            this.store_settings();
+                            cx.notify();
+                        }))
+                });
+                Some(strip().children(chips).into_any_element())
+            }
+            Panel::Tools => {
+                let hide = self.settings.hide_windows;
+                Some(
+                    strip()
+                        .child(small("run", "play", "Run a program").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.input.clear();
+                                this.dialog = Some(Dialog::Run { admin: false });
+                                cx.notify();
+                            },
+                        )))
+                        .child(small("locks", "lock", "What is using a file?").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.input.clear();
+                                this.dialog = Some(Dialog::FindLock);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            small("shell", "undo", "Restart Explorer").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.dialog = Some(Dialog::RestartExplorer);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            small(
+                                "hide-windows",
+                                if hide { "check" } else { "window" },
+                                "Hide Windows processes",
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.settings.hide_windows = !hide;
+                                    this.store_settings();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            small("export", "download", "Export CSV").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.export();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+
+    /// The pane for the picked row: its facts and what can be done with it.
+    fn details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let picked = self.picked.clone()?;
+        let (apps, info) = self.source();
+        let app = apps.iter().find(|a| a.key == picked.key)?;
+        let row = match picked.pid {
+            Some(pid) => self.process_line(app, app.procs.iter().find(|p| p.pid == pid)?, info),
+            None => self.app_line(app, info),
+        };
+        // The process that actions on a whole app are aimed at.
+        let lead = picked.pid.or_else(|| {
+            app.procs
+                .iter()
+                .find(|p| info.get(&p.pid).is_some_and(|i| !i.title.is_empty()))
+                .or(app.procs.first())
+                .map(|p| p.pid)
+        })?;
+        let mut facts: Vec<(&str, String)> = Vec::new();
+        let mut fact = |label: &'static str, words: String| {
+            if !words.is_empty() {
+                facts.push((label, words));
+            }
+        };
+        match picked.pid {
+            Some(pid) => {
+                fact("PID", pid.to_string());
+                fact(
+                    "Parent",
+                    match info.get(&row.info.parent) {
+                        Some(parent) => format!("{} ({})", parent.description, parent.pid),
+                        None => number(u64::from(row.info.parent)),
+                    },
+                );
+            }
+            None => fact("Processes", app.procs.len().to_string()),
+        }
+        for column in [
+            Col::User,
+            Col::Cpu,
+            Col::CpuTime,
+            Col::Gpu,
+            Col::Memory,
+            Col::Private,
+            Col::Disk,
+            Col::Threads,
+            Col::Handles,
+            Col::Priority,
+            Col::Arch,
+            Col::Admin,
+            Col::Started,
+            Col::Title,
+            Col::Company,
+            Col::Version,
+            Col::Path,
+            Col::Command,
+        ] {
+            let label = COLUMNS
+                .iter()
+                .find(|(c, _, _)| *c == column)
+                .map_or("", |(_, n, _)| n);
+            fact(label, value(&row, column));
+        }
+
+        let small = |id: &'static str, glyph: &str, label: &'static str| {
+            button(&t, id, glyph, label, Look::Quiet)
+                .h(px(32.))
+                .px(px(11.))
+        };
+        // Windows, security software, protected games and Conn are only looked at.
+        let changeable = app.kind == Kind::App;
+        let mut actions = div().flex().flex_wrap().gap(px(6.));
+        if changeable {
+            let name = row.name.clone();
+            let key = app.key.clone();
+            let pid = picked.pid;
+            actions = actions.child(small("end", "x", "End task").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    match pid {
+                        Some(pid) => {
+                            this.dialog = Some(Dialog::End {
+                                pids: vec![pid],
+                                name: name.clone(),
+                            });
+                        }
+                        None => this.ask_close(&key),
+                    }
+                    cx.notify();
+                },
+            )));
+            // Every process below, leaving out any that must not be ended.
+            let nodes: Vec<Node> = apps
+                .iter()
+                .flat_map(|a| &a.procs)
+                .filter_map(|p| info.get(&p.pid))
+                .map(|i| Node {
+                    pid: i.pid,
+                    parent: i.parent,
+                    started: i.started,
+                })
+                .collect();
+            let below = procs::descendants(&nodes, lead);
+            if !below.is_empty() {
+                let pids: Vec<u32> = std::iter::once(lead)
+                    .chain(below)
+                    .filter(|pid| {
+                        apps.iter()
+                            .find(|a| a.procs.iter().any(|p| p.pid == *pid))
+                            .is_some_and(|a| a.kind == Kind::App)
+                    })
+                    .collect();
+                let name = row.name.clone();
+                actions = actions.child(small("tree", "x_box", "End tree").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.dialog = Some(Dialog::End {
+                            pids: pids.clone(),
+                            name: name.clone(),
+                        });
+                        cx.notify();
+                    },
+                )));
+            }
+        }
+        if changeable {
+            let on = self.suspended.contains(&lead);
+            actions = actions.child(
+                small(
+                    "suspend",
+                    if on { "play" } else { "pause" },
+                    if on { "Resume" } else { "Suspend" },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.send(Command::Tool(Tool::Suspend { pid: lead, on: !on }));
+                    cx.notify();
+                })),
+            );
+        }
+        let key = app.key.clone();
+        actions = actions.child(small("go", "controls", "Controls").on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.selected.clone_from(&key);
+                this.open(Page::Controls);
+                cx.notify();
+            },
+        )));
+        if !row.info.path.is_empty() {
+            let path = std::path::PathBuf::from(&row.info.path);
+            actions = actions.child(small("folder", "folder", "Open folder").on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.show_path(&path);
+                    cx.notify();
+                }),
+            ));
+        }
+        let copy = |id: &'static str, label: &'static str, words: String| {
+            small(id, "save", label).on_click(cx.listener(move |_, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
+            }))
+        };
+        if !row.info.path.is_empty() {
+            actions = actions.child(copy("copy-path", "Copy path", row.info.path.clone()));
+        }
+        if !row.info.command.is_empty() {
+            actions = actions.child(copy(
+                "copy-command",
+                "Copy command",
+                row.info.command.clone(),
+            ));
+        }
+        let all = facts
+            .iter()
+            .map(|(label, words)| format!("{label}: {words}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        actions = actions.child(copy(
+            "copy-all",
+            "Copy details",
+            format!("{}\n{all}", row.name),
+        ));
+        if !row.info.title.is_empty() {
+            let window = |id: &'static str, glyph: &str, label: &'static str, action| {
+                small(id, glyph, label).on_click(cx.listener(move |this, _, _, cx| {
+                    this.send(Command::Tool(Tool::Window { pid: lead, action }));
+                    cx.notify();
+                }))
+            };
+            actions = actions
+                .child(window("front", "window", "Show", WindowAction::Front))
+                .child(window("min", "down", "Minimize", WindowAction::Minimize))
+                .child(window("max", "upload", "Maximize", WindowAction::Maximize));
+            if changeable {
+                actions = actions.child(window(
+                    "close-window",
+                    "x",
+                    "Close window",
+                    WindowAction::Close,
+                ));
+            }
+        }
+        if app.kind == Kind::App {
+            let name = row.name.clone();
+            actions = actions
+                .child(
+                    small("modules", "layers", "Libraries").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.send(Command::Tool(Tool::Modules(lead)));
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(small("dump", "disk", "Memory dump").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.dialog = Some(Dialog::Dump {
+                            pid: lead,
+                            name: name.clone(),
+                        });
+                        cx.notify();
+                    },
+                )));
+        }
+
+        // One process's Windows priority. ALL OFF puts it back.
+        let priority = changeable.then(|| {
+            const CLASSES: [(&str, &str, usize); 5] = [
+                ("Low", "Low", 0x40),
+                ("Below normal", "Below", 0x4000),
+                ("Normal", "Normal", 0x20),
+                ("Above normal", "Above", 0x8000),
+                ("High", "High", 0x80),
+            ];
+            let now = info.get(&lead).map_or("", |i| i.priority);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(text("Priority", 12., t.t3).flex_1())
+                .children(
+                    CLASSES
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(name, short, class))| {
+                            let on = now == name;
+                            div()
+                                .id(("priority", i))
+                                .px(px(7.))
+                                .py(px(4.))
+                                .rounded(px(9.))
+                                .border_1()
+                                .border_color(if on { t.acc } else { t.line })
+                                .cursor_pointer()
+                                .child(text(short, 11.5, if on { t.t1 } else { t.t3 }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send(Command::Tool(Tool::Priority { pid: lead, class }));
+                                    cx.notify();
+                                }))
+                        }),
+                )
+        });
+
+        let lines = facts.into_iter().map(|(label, words)| {
+            div()
+                .flex()
+                .gap(px(10.))
+                .py(px(5.))
+                .border_b_1()
+                .border_color(t.line)
+                .child(text(label, 12., t.t3).w(px(92.)).flex_none())
+                .child(text(words, 12.5, t.t1).flex_1().min_w_0())
+        });
+        Some(
+            card(&t)
+                .w(px(330.))
+                .flex_none()
+                .h_full()
+                .p(px(14.))
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(self.app_tile(&app.key, 34.))
+                        .child(
+                            strong(row.name.clone(), 15., t.t1)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(
+                            div()
+                                .id("details-close")
+                                .cursor_pointer()
+                                .child(icon("x", 15., t.t3))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.picked = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(actions)
+                .children(priority)
+                .child(
+                    div()
+                        .id("facts")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(lines),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn processes(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let rows = self.rows();
+        let columns = self.shown_columns();
+        let width = columns.iter().map(|c| c.2).sum::<f32>() + NAME + 20.0;
+        let header = self.heading(&columns, cx);
         let count = rows.len();
         let list = uniform_list(
             "process-list",
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .filter_map(|i| rows.get(i).map(|r| this.process_row(i, r, cx)))
+                    .filter_map(|i| rows.get(i).map(|r| this.process_row(i, r, &columns, cx)))
                     .collect::<Vec<_>>()
             }),
         )
         .size_full();
-
+        // Many columns scroll sideways instead of squeezing the names away.
+        let table = card(&t).flex_1().min_w_0().min_h_0().p(px(6.)).child(
+            div()
+                .id("process-table")
+                .flex()
+                .size_full()
+                .overflow_x_scroll()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .h_full()
+                        .min_w(px(width))
+                        .child(header)
+                        .child(div().flex_1().min_h_0().child(list)),
+                ),
+        );
         div()
             .flex()
             .flex_col()
             .size_full()
-            .gap(px(12.))
+            .gap(px(10.))
+            .child(self.toolbar(cx))
+            .children(self.panel_row(cx))
             .child(
                 div()
                     .flex()
-                    .flex_none()
-                    .items_center()
-                    .child(search)
-                    .child(div().flex_1())
-                    .child(
-                        button(&t, "export", "download", "Export CSV", Look::Quiet)
-                            .h(px(40.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.export();
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                card(&t)
                     .flex_1()
                     .min_h_0()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .child(header)
-                    .child(div().flex_1().min_h_0().child(list)),
+                    .gap(px(10.))
+                    .child(table)
+                    .children(self.details(cx)),
             )
             .into_any_element()
     }
@@ -354,7 +1204,7 @@ impl Conn {
     /// Save the list as it stands to the user's Documents folder.
     fn export(&mut self) {
         let mut out = String::from(
-            "Name,Process count,CPU %,GPU %,Memory bytes,Disk bytes per second,Path\r\n",
+            "Name,PID,User,CPU %,GPU %,Memory bytes,Disk bytes per second,Path,Command line\r\n",
         );
         // A spreadsheet must not read a program's name as a formula.
         let field = |value: &str| {
@@ -365,36 +1215,58 @@ impl Conn {
             };
             format!("\"{}\"", safe.replace('"', "\"\""))
         };
-        for a in &self.apps {
-            let path = a
-                .exe
-                .as_ref()
-                .map_or_else(String::new, |e| e.display().to_string());
-            out += &format!(
-                "{},{},{:.1},{},{},{},{}\r\n",
-                field(&a.name),
-                a.procs.len(),
-                a.cpu,
-                a.gpu.map_or_else(String::new, |g| format!("{g:.1}")),
-                a.ram,
-                a.disk,
-                field(&path),
-            );
+        let (apps, info) = self.source();
+        for app in apps {
+            for proc in &app.procs {
+                let row = self.process_line(app, proc, info);
+                out += &format!(
+                    "{},{},{},{:.1},{},{},{},{},{}\r\n",
+                    field(&row.name),
+                    proc.pid,
+                    field(&row.info.user),
+                    proc.cpu,
+                    proc.gpu.map_or_else(String::new, |g| format!("{g:.1}")),
+                    proc.ram,
+                    proc.disk,
+                    field(&row.info.path),
+                    field(&row.info.command),
+                );
+            }
         }
+        self.save_document("conn-processes.csv", &out);
+    }
+
+    /// Write a file into the user's Documents folder and say where it went.
+    pub(super) fn save_document(&mut self, name: &str, words: &str) {
         let base = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
         let Some(folder) = base.map(|b| std::path::PathBuf::from(b).join("Documents")) else {
             self.notice = Some("No Documents folder to save to.".to_owned());
             return;
         };
-        let file = folder.join("conn-processes.csv");
+        let file = folder.join(name);
         if self.demo {
             self.notice = Some(format!("Would save the list to {}", file.display()));
             return;
         }
-        let saved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, out));
+        let saved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, words));
         self.notice = Some(match saved {
             Ok(()) => format!("Saved to {}", file.display()),
-            Err(e) => format!("The list could not be saved: {e}"),
+            Err(e) => format!("The file could not be saved: {e}"),
         });
+    }
+}
+
+/// Which strip is open under the toolbar.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Panel {
+    #[default]
+    None,
+    Columns,
+    Tools,
+}
+
+impl Panel {
+    fn toggle(self, other: Panel) -> Panel {
+        if self == other { Panel::None } else { other }
     }
 }

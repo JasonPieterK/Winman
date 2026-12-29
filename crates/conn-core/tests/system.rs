@@ -3,9 +3,11 @@
 
 use std::net::{TcpListener, TcpStream};
 
+use conn_core::Sampler;
+use conn_core::journal::Journal;
 use conn_core::services::{Action, State};
 use conn_core::startup::Place;
-use conn_core::win::{net, services, startup};
+use conn_core::win::{engine, net, services, startup, tools};
 
 #[test]
 fn services_are_listed_and_locks_hold() {
@@ -146,4 +148,81 @@ fn sensors_read_without_failing() {
     for disk in &machine.disks {
         assert!(disk.temperature.is_none_or(|c| c > 0 && c < 150));
     }
+}
+
+#[test]
+fn a_typed_command_splits_into_program_and_arguments() {
+    let split = |line| tools::split(line);
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(split("notepad"), pair("notepad", ""));
+    assert_eq!(split(r#""C:\a b\c.exe" -x"#), pair(r"C:\a b\c.exe", "-x"));
+    assert_eq!(split(r"C:\a b\c.exe /y z"), pair(r"C:\a b\c.exe", "/y z"));
+    assert_eq!(split("cmd /c echo"), pair("cmd", "/c echo"));
+}
+
+#[test]
+fn a_child_process_can_be_read_dumped_suspended_and_put_back() {
+    // `pause` waits for a key that never comes.
+    let mut child = std::process::Command::new("cmd.exe")
+        .args(["/c", "pause"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+
+    let mut sampler = Sampler::new();
+    let (_, apps) = sampler.sample();
+    let info = sampler.details(&apps).remove(&pid).expect("listed");
+    assert_eq!(info.parent, std::process::id());
+    assert!(info.threads > 0 && info.handles > 0 && info.private > 0);
+    assert!(!info.user.is_empty());
+    assert!(
+        info.path.to_lowercase().ends_with("cmd.exe"),
+        "{}",
+        info.path
+    );
+    assert!(info.command.contains("pause"), "{}", info.command);
+    assert!(!info.company.is_empty());
+    assert_eq!(info.priority, "Normal");
+
+    let modules = tools::modules(pid).unwrap();
+    assert!(
+        modules
+            .iter()
+            .any(|m| m.to_lowercase().ends_with("ntdll.dll"))
+    );
+
+    let folder = std::env::temp_dir().join(format!("conn-dump-{pid}"));
+    let dump = tools::dump(pid, "cmd", &folder).unwrap();
+    assert!(std::fs::metadata(&dump).unwrap().len() > 100_000);
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    let journal = std::env::temp_dir().join(format!("conn-journal-{pid}.txt"));
+    let mut engine = engine::Engine::new(journal.clone());
+    engine.set_process_priority(pid, 0x40).unwrap();
+    engine.set_suspended(pid, true).unwrap();
+    assert_eq!(engine.suspended(), [pid]);
+    let written = Journal::load(&journal).unwrap();
+    assert!(written.programs.iter().any(|p| p.pid == pid && p.paused));
+    assert_eq!(sampler.details(&apps)[&pid].priority, "Low");
+    assert!(engine.release_all().is_empty());
+    assert!(engine.suspended().is_empty());
+    assert_eq!(sampler.details(&apps)[&pid].priority, "Normal");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::fs::remove_file(journal).unwrap();
+}
+
+#[test]
+fn a_held_file_names_its_holder() {
+    let path = std::env::temp_dir().join(format!("conn-lock-{}.txt", std::process::id()));
+    let _held = std::fs::File::create(&path).unwrap();
+    let found = tools::locks(&path).unwrap();
+    assert!(
+        found.iter().any(|(pid, _)| *pid == std::process::id()),
+        "{found:?}"
+    );
 }

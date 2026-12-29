@@ -1,6 +1,7 @@
 //! A made-up PC, for trying the screens without changing anything.
 
 use conn_core::power::Plan;
+use conn_core::procs::Info;
 use conn_core::{App, Kind, Proc, Reading};
 
 const GB: u64 = 1024 * 1024 * 1024;
@@ -354,6 +355,63 @@ pub fn startup() -> Vec<Item> {
             true,
         ),
     ]
+}
+
+/// Made-up facts about the sample processes.
+pub fn details(apps: &[App]) -> std::collections::HashMap<u32, Info> {
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut found = std::collections::HashMap::new();
+    for (i, app) in apps.iter().enumerate() {
+        let first = app.procs.first().map_or(0, |p| p.pid);
+        let windowed = !matches!(
+            app.key.as_str(),
+            "steam.exe" | "spotify.exe" | "dwm.exe" | "msmpeng.exe" | "system"
+        );
+        for (k, p) in app.procs.iter().enumerate() {
+            let system = app.kind != Kind::App && app.kind != Kind::Game;
+            let path = if system {
+                format!(r"C:\Windows\System32\{}", app.key)
+            } else {
+                format!(r"C:\Program Files\{}\{}", app.name, app.key)
+            };
+            found.insert(
+                p.pid,
+                Info {
+                    pid: p.pid,
+                    parent: if k == 0 { 0 } else { first },
+                    started: started - 600 * (i as u64 + 1) + k as u64,
+                    command: format!("\"{path}\""),
+                    path,
+                    user: if system { "SYSTEM" } else { "you" }.to_owned(),
+                    session: u32::from(!system),
+                    priority: "Normal",
+                    threads: 8 + (p.pid % 40),
+                    handles: 200 + (p.pid % 900),
+                    private: p.ram * 4 / 5,
+                    cpu_time: u64::from(p.pid) * 97,
+                    elevated: Some(system),
+                    arch: "x64",
+                    title: if k == 0 && windowed {
+                        app.name.clone()
+                    } else {
+                        String::new()
+                    },
+                    description: app.name.clone(),
+                    company: "Sample company".to_owned(),
+                    version: "1.0.0".to_owned(),
+                },
+            );
+        }
+    }
+    found
+}
+
+pub fn modules() -> Vec<String> {
+    ["ntdll.dll", "kernel32.dll", "user32.dll", "d3d11.dll"]
+        .map(|name| format!(r"C:\Windows\System32\{name}"))
+        .to_vec()
 }
 
 /// Made-up power plans.
