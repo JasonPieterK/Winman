@@ -757,6 +757,7 @@ fn apply(
     if apps::has_ended(process) {
         return;
     }
+    let before = failed.len();
     let mut check = |what: &str, r: windows::core::Result<()>| {
         if let Err(e) = r {
             failed.push(format!("{name}: {what} refused, {}", e.message()));
@@ -935,6 +936,16 @@ fn put_back(
     }
     if o.ram_loaded {
         check("RAM cap", process::release_loaded_memory(process));
+    }
+    // One that is closing refuses changes a moment before it counts as gone.
+    if failed.len() > before {
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            if apps::has_ended(process) {
+                failed.truncate(before);
+                return;
+            }
+        }
     }
 }
 

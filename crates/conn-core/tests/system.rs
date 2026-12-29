@@ -489,6 +489,26 @@ fn limits_hold_a_whole_browser() {
     );
     println!("{story}");
     let failed = engine.release_all();
+    // For any that would not go back: is it still there, and what is it?
+    let stuck: Vec<String> = failed
+        .iter()
+        .filter_map(|words| {
+            let pid: u32 = words.strip_prefix("program ")?.split(':').next()?.parse().ok()?;
+            let shell = std::process::Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-Command",
+                    &format!(
+                        "$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; \
+                         if ($p) {{ \"alive, cores $((Get-Process -Id {pid}).ProcessorAffinity): $($p.CommandLine)\" }} else {{ 'gone' }}"
+                    ),
+                ])
+                .output()
+                .ok()?;
+            let answer = String::from_utf8_lossy(&shell.stdout);
+            Some(format!("{words} -> {}", answer.chars().take(300).collect::<String>()))
+        })
+        .collect();
     let _ = std::process::Command::new("taskkill")
         .args(["/T", "/F", "/PID", &child.id().to_string()])
         .output();
@@ -499,5 +519,5 @@ fn limits_hold_a_whole_browser() {
     assert!(before.cpu > 45.0, "{story}");
     assert!(after.cpu < 40.0, "{story}");
     assert!(after.ram < before.ram && after.ram < cap * 3 / 2, "{story}");
-    assert!(failed.is_empty(), "{failed:?}");
+    assert!(failed.is_empty(), "{stuck:#?}");
 }
