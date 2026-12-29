@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use conn_core::procs::{self, Fields, Info, Node, WindowAction};
 use conn_core::{App as PcApp, Kind};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*,
-    px, uniform_list,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, ExternalPaths, IntoElement, ParentElement,
+    Styled, div, prelude::*, px, relative, uniform_list,
 };
 
 use super::theme::Theme;
@@ -22,16 +22,20 @@ pub enum View {
     Apps,
     Tree,
     List,
+    Users,
+    Map,
 }
 
 impl View {
-    const ALL: [View; 3] = [View::Apps, View::Tree, View::List];
+    const ALL: [View; 5] = [View::Apps, View::Tree, View::List, View::Users, View::Map];
 
     pub fn name(self) -> &'static str {
         match self {
             View::Apps => "Apps",
             View::Tree => "Tree",
             View::List => "List",
+            View::Users => "Users",
+            View::Map => "Map",
         }
     }
 
@@ -294,14 +298,20 @@ impl Conn {
 
     fn process_line(&self, app: &PcApp, proc: &conn_core::Proc, info: &HashMap<u32, Info>) -> Row {
         let info = info.get(&proc.pid).cloned().unwrap_or_default();
+        let name = if info.description.is_empty() {
+            app.name.clone()
+        } else {
+            info.description.clone()
+        };
+        // A browser is many processes, each with its own job.
+        let name = match conn_core::marks::role(&info.command) {
+            Some(role) => format!("{name} ({role})"),
+            None => name,
+        };
         Row {
             section: false,
             key: app.key.clone(),
-            name: if info.description.is_empty() {
-                app.name.clone()
-            } else {
-                info.description.clone()
-            },
+            name,
             pid: Some(proc.pid),
             count: 0,
             kind: app.kind,
@@ -369,6 +379,18 @@ impl Conn {
         let (apps, info) = self.source();
         let (column, turned) = self.sorting();
         let compare = |a: &Row, b: &Row| {
+            // Rows stay where they are while the pointer is over the list.
+            if let Some(held) = &self.held {
+                let at = |r: &Row| {
+                    held.get(&(r.key.clone(), r.pid))
+                        .copied()
+                        .unwrap_or(usize::MAX)
+                };
+                let order = at(a).cmp(&at(b));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
             let found = order(a, b, column)
                 .then_with(|| a.key.cmp(&b.key))
                 .then_with(|| a.pid.cmp(&b.pid));
@@ -379,7 +401,7 @@ impl Conn {
             .filter(|a| !(self.settings.hide_windows && a.kind == Kind::Windows));
         match self.view() {
             View::Apps => {
-                let mut groups: [Vec<(Row, &PcApp)>; 3] = Default::default();
+                let mut groups: [Vec<(Row, &PcApp)>; 4] = Default::default();
                 for app in apps {
                     let row = self.app_line(app, info);
                     let hit = self.fits(&row)
@@ -395,14 +417,17 @@ impl Conn {
                         .iter()
                         .any(|p| info.get(&p.pid).is_some_and(|i| !i.title.is_empty()));
                     let group = match (app.kind, windowed || info.is_empty()) {
-                        (Kind::Windows, _) => 2,
-                        (_, true) => 0,
-                        _ => 1,
+                        _ if self.pinned(&app.key) => 0,
+                        (Kind::Windows, _) => 3,
+                        (_, true) => 1,
+                        _ => 2,
                     };
                     groups[group].push((row, app));
                 }
                 let mut rows = Vec::new();
-                for (title, mut group) in ["Apps", "Background", "Windows"].into_iter().zip(groups)
+                for (title, mut group) in ["Pinned", "Apps", "Background", "Windows"]
+                    .into_iter()
+                    .zip(groups)
                 {
                     if group.is_empty() {
                         continue;
@@ -473,7 +498,38 @@ impl Conn {
                 } else {
                     let mut rows: Vec<Row> = lines.into_values().filter(|r| self.fits(r)).collect();
                     rows.sort_by(&compare);
-                    rows
+                    if view != View::Users {
+                        return rows;
+                    }
+                    let mut users: std::collections::BTreeMap<String, Vec<Row>> =
+                        Default::default();
+                    for row in rows {
+                        let user = match row.info.user.as_str() {
+                            "" => "Not shown by Windows".to_owned(),
+                            user => user.to_owned(),
+                        };
+                        users.entry(user).or_default().push(row);
+                    }
+                    let mut grouped = Vec::new();
+                    for (user, rows) in users {
+                        grouped.push(Row {
+                            section: true,
+                            key: String::new(),
+                            name: user,
+                            pid: None,
+                            count: rows.len(),
+                            kind: Kind::App,
+                            cpu: rows.iter().map(|r| r.cpu).sum(),
+                            gpu: None,
+                            ram: rows.iter().map(|r| r.ram).sum(),
+                            disk: rows.iter().map(|r| r.disk).sum(),
+                            depth: 0,
+                            open: None,
+                            info: Info::default(),
+                        });
+                        grouped.extend(rows);
+                    }
+                    grouped
                 }
             }
         }
@@ -500,8 +556,13 @@ impl Conn {
                 .child(strong(row.name.clone(), 13., t.acct))
                 .child(text(
                     format!(
-                        "{} apps, {:.1}% CPU, {}",
+                        "{} {}, {:.1}% CPU, {}",
                         row.count,
+                        if self.view() == View::Users {
+                            "processes"
+                        } else {
+                            "apps"
+                        },
                         row.cpu,
                         gigabytes(row.ram)
                     ),
@@ -515,6 +576,7 @@ impl Conn {
             pid: row.pid,
         };
         let on = self.picked.as_ref() == Some(&picked);
+        let marked = self.marked.contains(&picked);
         let arrow = row.open.map(|open| {
             let (key, pid) = (row.key.clone(), row.pid);
             div()
@@ -565,6 +627,18 @@ impl Conn {
                 .gap(px(7.))
                 .w(px(width))
                 .pr(px(10.));
+            // Busier cells are tinted, so they stand out in a long list.
+            let level = match column {
+                Col::Cpu => row.cpu / 25.0,
+                Col::Gpu => row.gpu.unwrap_or(0.0) / 25.0,
+                Col::Memory => row.ram as f32 / (2u64 << 30) as f32,
+                Col::Disk => row.disk as f32 / (50u64 << 20) as f32,
+                _ => 0.0,
+            };
+            let cell = cell.when(self.settings.heat && level > 0.02, |el| {
+                el.h_full()
+                    .bg(Theme::alpha(t.acc, 0.05 + 0.30 * level.min(1.0)))
+            });
             match column {
                 Col::Controls => {
                     let (glyph, ink, words) = match locked {
@@ -601,10 +675,27 @@ impl Conn {
             .border_b_1()
             .border_color(t.line)
             .cursor_pointer()
-            .when(on, |el| el.bg(t.well))
+            .when(on || marked, |el| el.bg(t.well))
+            .when(marked, |el| el.border_color(t.acc))
             .hover(|s| s.bg(Theme::alpha(t.t1, 0.06)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.picked = (this.picked.as_ref() != Some(&picked)).then(|| picked.clone());
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.modifiers().control {
+                    // The row already open joins the first Ctrl+click.
+                    if this.marked.is_empty()
+                        && let Some(first) = this.picked.take()
+                    {
+                        this.marked.push(first);
+                    }
+                    match this.marked.iter().position(|m| *m == picked) {
+                        Some(at) => {
+                            this.marked.remove(at);
+                        }
+                        None => this.marked.push(picked.clone()),
+                    }
+                } else {
+                    this.marked.clear();
+                    this.picked = (this.picked.as_ref() != Some(&picked)).then(|| picked.clone());
+                }
                 cx.notify();
             }))
             .child(
@@ -618,6 +709,9 @@ impl Conn {
                     .child(div().w(px(24.)).flex_none().children(arrow))
                     .child(tile)
                     .child(strong(row.name.clone(), 13., t.t1).min_w_0().truncate())
+                    .when(row.pid.is_none() && self.growing.contains(&row.key), |el| {
+                        el.child(text("memory growing", 11., t.acct))
+                    })
                     .when(row.info.hung, |el| el.child(icon("hourglass", 13., t.bad)))
                     .when(row.pid.is_some_and(|p| self.suspended.contains(&p)), |el| {
                         el.child(icon("pause", 13., t.acct))
@@ -720,7 +814,7 @@ impl Conn {
             )
             .child(self.segments(
                 "view",
-                &["Apps", "Tree", "List"],
+                &["Apps", "Tree", "List", "Users", "Map"],
                 view,
                 58.,
                 true,
@@ -732,6 +826,32 @@ impl Conn {
                 cx,
             ))
             .child(div().flex_1())
+            .when(!self.marked.is_empty(), |el| {
+                let pids = self.marked_pids();
+                let many = self.marked.len();
+                el.child(
+                    small("end-many", "x", "End picked", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if !pids.is_empty() {
+                                this.dialog = Some(Dialog::End {
+                                    pids: pids.clone(),
+                                    name: format!("{many} picked rows"),
+                                });
+                                this.marked.clear();
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    small("drop-picks", "x_box", "Clear picks", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.marked.clear();
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .child(
                 small("columns", "layers", "Columns", self.panel == Panel::Columns).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -830,13 +950,22 @@ impl Conn {
                                 cx.notify();
                             },
                         )))
-                        .child(small("locks", "lock", "What is using a file?").on_click(
+                        .child(small("run-as", "play", "Run as another user").on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.input.clear();
-                                this.dialog = Some(Dialog::FindLock);
+                                this.dialog = Some(Dialog::RunOther);
                                 cx.notify();
                             }),
                         ))
+                        .child(
+                            small("locks", "lock", "What is using a file or folder?").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.input.clear();
+                                    this.dialog = Some(Dialog::FindLock);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
                         .child(
                             small("shell", "undo", "Restart Explorer").on_click(cx.listener(
                                 |this, _, _, cx| {
@@ -943,6 +1072,12 @@ impl Conn {
             })
             .collect();
         fact("Services", services.join(", "));
+        if self.growing.contains(&app.key) {
+            fact(
+                "Growth",
+                "Memory has grown steadily for ten minutes".to_owned(),
+            );
+        }
         for column in [
             Col::Status,
             Col::User,
@@ -1133,6 +1268,47 @@ impl Conn {
                 )));
         }
 
+        let pinned = self.pinned(&app.key);
+        let key = app.key.clone();
+        actions = actions.child(
+            small("pin", "upload", if pinned { "Unpin" } else { "Pin to top" }).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.pin(&key, !pinned);
+                    cx.notify();
+                }),
+            ),
+        );
+        actions = actions.child(small("threads", "layers", "Threads").on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.send(Command::Tool(Tool::Threads(lead)));
+                cx.notify();
+            },
+        )));
+        if !row.info.path.is_empty() {
+            let path = row.info.path.clone();
+            actions = actions.child(small("signed", "shield", "Check signature").on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.send(Command::Tool(Tool::Signature(path.clone())));
+                    cx.notify();
+                }),
+            ));
+        }
+        // Another user's Windows session can be signed out.
+        let own = info.get(&std::process::id()).map(|i| i.session);
+        let session = info.get(&lead).map_or(0, |i| i.session);
+        if session != 0 && own.is_some_and(|own| own != session) {
+            let user = row.info.user.clone();
+            actions = actions.child(small("sign-out", "power", "Sign out user").on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.dialog = Some(Dialog::SignOut {
+                        session,
+                        user: user.clone(),
+                    });
+                    cx.notify();
+                }),
+            ));
+        }
+
         // One process's Windows priority. ALL OFF puts it back.
         let priority = changeable.then(|| {
             // What Windows calls each, the button's word and the level.
@@ -1249,6 +1425,13 @@ impl Conn {
         )
         .size_full();
         // Many columns scroll sideways instead of squeezing the names away.
+        let counted: usize = self.apps.iter().map(|a| a.procs.len()).sum();
+        let status = format!(
+            "{counted} processes in {} apps. CPU {:.0}%, memory {}. Ctrl+click picks several.",
+            self.apps.len(),
+            self.reading.cpu,
+            gigabytes(self.reading.ram),
+        );
         let table = card(&t).flex_1().min_w_0().min_h_0().p(px(6.)).child(
             div()
                 .id("process-table")
@@ -1266,11 +1449,37 @@ impl Conn {
                         .child(div().flex_1().min_h_0().child(list)),
                 ),
         );
+        let table = div()
+            .id("held")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                this.hold(*over);
+                cx.notify();
+            }))
+            .child(table);
+        let main = if self.view() == View::Map {
+            self.map(cx).into_any_element()
+        } else {
+            table.into_any_element()
+        };
         div()
+            .id("processes")
             .flex()
             .flex_col()
             .size_full()
             .gap(px(10.))
+            // A file or folder dropped here: what is using it?
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(path) = paths.paths().first() {
+                    let path = path.display().to_string();
+                    this.send(Command::Tool(Tool::Locks(path)));
+                    cx.notify();
+                }
+            }))
             .child(self.toolbar(cx))
             .children(self.panel_row(cx))
             .child(
@@ -1279,10 +1488,134 @@ impl Conn {
                     .flex_1()
                     .min_h_0()
                     .gap(px(10.))
-                    .child(table)
+                    .child(main)
                     .children(self.details(cx)),
             )
+            .child(text(status, 12., t.t3))
             .into_any_element()
+    }
+
+    fn pinned(&self, key: &str) -> bool {
+        self.settings.pins.split('|').any(|p| p == key)
+    }
+
+    fn pin(&mut self, key: &str, on: bool) {
+        let mut pins: Vec<&str> = self
+            .settings
+            .pins
+            .split('|')
+            .filter(|p| !p.is_empty() && *p != key)
+            .collect();
+        if on {
+            pins.push(key);
+        }
+        self.settings.pins = pins.join("|");
+        self.store_settings();
+    }
+
+    /// Keep the list's order while the pointer is over it.
+    fn hold(&mut self, on: bool) {
+        self.held = None;
+        if on {
+            let order = self
+                .rows()
+                .iter()
+                .filter(|r| !r.section)
+                .enumerate()
+                .map(|(i, r)| ((r.key.clone(), r.pid), i))
+                .collect();
+            self.held = Some(order);
+        }
+    }
+
+    /// The ids of every process in the rows picked together, leaving out any
+    /// that must not be ended.
+    fn marked_pids(&self) -> Vec<u32> {
+        let (apps, _) = self.source();
+        let mut pids: Vec<u32> = self
+            .marked
+            .iter()
+            .filter_map(|m| apps.iter().find(|a| a.key == m.key).map(|a| (m, a)))
+            .filter(|(_, a)| a.kind == Kind::App)
+            .flat_map(|(m, a)| {
+                a.procs
+                    .iter()
+                    .map(|p| p.pid)
+                    .filter(move |pid| m.pid.is_none_or(|one| one == *pid))
+            })
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+
+    /// Boxes whose areas follow each app's memory, brighter when busier.
+    fn map(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let (apps, _) = self.source();
+        let mut shown: Vec<&PcApp> = apps
+            .iter()
+            .filter(|a| !(self.settings.hide_windows && a.kind == Kind::Windows))
+            .filter(|a| {
+                self.filter.is_empty()
+                    || a.name.to_lowercase().contains(&self.filter.to_lowercase())
+            })
+            .collect();
+        shown.sort_by_key(|a| std::cmp::Reverse(a.ram));
+        shown.truncate(60);
+        let sizes: Vec<f32> = shown.iter().map(|a| a.ram as f32).collect();
+        // Laid out in a box of this shape, then stretched to the space there is.
+        let (width, height) = (1600.0, 800.0);
+        let boxes = conn_core::treemap::layout(&sizes, width, height)
+            .into_iter()
+            .map(|tile| {
+                let app = shown[tile.index];
+                let picked = Picked {
+                    key: app.key.clone(),
+                    pid: None,
+                };
+                let roomy = tile.w > 120.0 && tile.h > 60.0;
+                div()
+                    .id(("box", tile.index))
+                    .absolute()
+                    .left(relative(tile.x / width))
+                    .top(relative(tile.y / height))
+                    .w(relative(tile.w / width))
+                    .h(relative(tile.h / height))
+                    .p(px(1.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .size_full()
+                            .overflow_hidden()
+                            .p(px(6.))
+                            .rounded(px(8.))
+                            .bg(Theme::alpha(t.acc, 0.10 + (app.cpu / 40.0).min(1.0) * 0.45))
+                            .when(roomy, |el| {
+                                el.child(strong(app.name.clone(), 12.5, t.t1).truncate())
+                                    .child(text(gigabytes(app.ram), 11.5, t.t2))
+                                    .child(text(format!("{:.1}% CPU", app.cpu), 11.5, t.t3))
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.picked = Some(picked.clone());
+                        cx.notify();
+                    }))
+            });
+        card(&t)
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .p(px(10.))
+            .gap(px(8.))
+            .child(text(
+                "Each box is an app: its size is memory, its colour is CPU.",
+                12.,
+                t.t3,
+            ))
+            .child(div().relative().flex_1().min_h_0().children(boxes))
     }
 
     /// Save the list as it stands to the user's Documents folder.

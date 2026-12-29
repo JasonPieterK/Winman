@@ -124,6 +124,11 @@ impl Conn {
     }
 
     fn fact(&self, label: &'static str, value: String) -> Div {
+        self.named_fact(label.to_owned(), value)
+    }
+
+    /// A fact whose label comes from the PC, such as a slot's name.
+    fn named_fact(&self, label: String, value: String) -> Div {
         let t = self.theme;
         div()
             .flex()
@@ -185,7 +190,7 @@ impl Conn {
         }));
 
         let device = self.device.clone();
-        let (title, sub, facts): (String, String, Vec<Div>) = match &device {
+        let (title, sub, mut facts): (String, String, Vec<Div>) = match &device {
             Device::Cpu => (
                 "CPU".into(),
                 m.cpu_name.clone(),
@@ -344,6 +349,52 @@ impl Conn {
                 None => ("Network".into(), "Removed".into(), Vec::new()),
             },
         };
+        let seldom = &self.facts;
+        match &device {
+            Device::Cpu => {
+                facts.extend(seldom.cpu.iter().map(|(n, v)| self.fact(n, v.clone())));
+            }
+            Device::Memory => {
+                for slot in &seldom.slots {
+                    let words = if slot.size == 0 {
+                        "Empty".to_owned()
+                    } else if slot.speed == 0 {
+                        gigabytes(slot.size)
+                    } else {
+                        format!("{}, {} MT/s", gigabytes(slot.size), slot.speed)
+                    };
+                    let part = format!("{} {}", slot.maker, slot.part);
+                    let label = match part.trim() {
+                        "" => format!("Slot {}", slot.name),
+                        part => format!("Slot {}: {part}", slot.name),
+                    };
+                    facts.push(self.named_fact(label, words));
+                }
+                for (path, used, total) in &seldom.page_files {
+                    let words = format!("{} of {}", gigabytes(*used), gigabytes(*total));
+                    facts.push(self.named_fact(path.clone(), words));
+                }
+            }
+            Device::Gpu => {
+                facts.extend(seldom.gpu.iter().map(|(n, v)| self.fact(n, v.clone())));
+            }
+            Device::Disk(mount) => {
+                if let Some((_, model, bus)) = seldom.drives.iter().find(|d| d.0 == *mount) {
+                    facts.push(self.fact("Model", model.clone()));
+                    facts.push(self.fact("Connected by", (*bus).to_owned()));
+                }
+            }
+            Device::Net(name) => {
+                if let Some((_, bits)) = seldom.links.iter().find(|l| l.0 == *name) {
+                    let words = if *bits >= 1_000_000_000 {
+                        format!("{:.1} Gbps", *bits as f64 / 1e9)
+                    } else {
+                        format!("{} Mbps", bits / 1_000_000)
+                    };
+                    facts.push(self.fact("Link speed", words));
+                }
+            }
+        }
 
         let list = card(&t)
             .id("devices")

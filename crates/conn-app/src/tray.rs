@@ -14,11 +14,11 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    FindWindowW, GetCursorPos, GetMessageW, IDI_APPLICATION, LoadIconW, MF_SEPARATOR, MF_STRING,
-    MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-    WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DispatchMessageW, FindWindowW, GetCursorPos, GetMessageW, HICON, IDI_APPLICATION,
+    LoadIconW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+    SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -29,6 +29,8 @@ const ICON_MESSAGE: u32 = WM_APP + 1;
 const HOTKEY_MESSAGE: u32 = WM_APP + 2;
 const HOTKEY: i32 = 1;
 static HOTKEY_WANTED: AtomicBool = AtomicBool::new(false);
+/// The number icon on show, or 0 for Conn's own.
+static DRAWN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static HOTKEY_KEY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(67);
 const OPEN: usize = 1;
 const ALL_OFF: usize = 2;
@@ -53,14 +55,19 @@ fn data(window: HWND) -> NOTIFYICONDATAW {
         uCallbackMessage: ICON_MESSAGE,
         ..Default::default()
     };
+    let drawn = DRAWN.load(Ordering::Relaxed);
     // Icon 1 is the program's own, put there by the build.
     // SAFETY: loading an icon from our own file, or a stock one.
-    data.hIcon = unsafe {
-        GetModuleHandleW(None)
-            .ok()
-            .and_then(|own| LoadIconW(Some(own.into()), PCWSTR(1 as _)).ok())
-            .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
-            .unwrap_or_default()
+    data.hIcon = if drawn != 0 {
+        HICON(drawn as *mut _)
+    } else {
+        unsafe {
+            GetModuleHandleW(None)
+                .ok()
+                .and_then(|own| LoadIconW(Some(own.into()), PCWSTR(1 as _)).ok())
+                .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
+                .unwrap_or_default()
+        }
     };
     for (to, from) in data.szTip.iter_mut().zip("Conn".encode_utf16()) {
         *to = from;
@@ -194,6 +201,32 @@ pub fn status(words: &str) {
         fill(&mut data.szTip, words);
         // SAFETY: as above.
         let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+    }
+}
+
+/// Show a number as the icon, or Conn's own picture again.
+pub fn number(percent: Option<f32>) {
+    let icon = percent.and_then(|percent| {
+        let side = conn_core::trayart::SIDE as i32;
+        let pixels = conn_core::trayart::number(percent, (255, 163, 61));
+        // One bit a pixel, all zero: every pixel is opaque.
+        let mask = [0u8; conn_core::trayart::SIDE * conn_core::trayart::SIDE / 8];
+        // SAFETY: the buffers hold one icon of the size given.
+        unsafe { CreateIcon(None, side, side, 1, 32, mask.as_ptr(), pixels.as_ptr()) }.ok()
+    });
+    let new = icon.map_or(0, |i| i.0 as isize);
+    let old = DRAWN.swap(new, Ordering::Relaxed);
+    if let Some(window) = own()
+        && (new != 0 || old != 0)
+    {
+        let mut data = data(window);
+        data.uFlags = NIF_ICON;
+        // SAFETY: the data describes our own icon.
+        let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+    }
+    if old != 0 {
+        // SAFETY: made by CreateIcon above and no longer shown.
+        let _ = unsafe { DestroyIcon(HICON(old as *mut _)) };
     }
 }
 

@@ -10,7 +10,7 @@ use gpui::{
 
 use super::theme::Theme;
 use super::widgets::{Look, button, card, gigabytes, icon, net_rate, rate, spark, strong, text};
-use super::{Conn, Metric};
+use super::{Conn, Dialog, Metric};
 
 /// Name and seconds.
 pub const RANGES: [(&str, u64); 6] = [
@@ -92,11 +92,17 @@ impl Conn {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let peak = slices
-            .iter()
-            .flatten()
-            .map(|r| value(r, metric))
-            .fold(0.0, f64::max);
+        // Following a program, the processor graph shows only its share.
+        let follow = self.follow.as_deref().filter(|_| metric == Metric::Cpu);
+        let read = |r: &Record| match follow {
+            Some(name) => r
+                .top
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(0.0, |(_, cpu)| f64::from(*cpu)),
+            None => value(r, metric),
+        };
+        let peak = slices.iter().flatten().map(|r| read(r)).fold(0.0, f64::max);
         let top = match metric {
             Metric::Cpu | Metric::Gpu => 100.0,
             Metric::Ram => self.reading.ram_total as f64,
@@ -106,7 +112,7 @@ impl Conn {
         .max(1.0);
         let line: Vec<f32> = slices
             .iter()
-            .map(|r| r.map_or(0.0, |r| (value(r, metric) / top) as f32))
+            .map(|r| r.map_or(0.0, |r| (read(r) / top) as f32))
             .collect();
         let entity = cx.entity();
         let count = slices.len();
@@ -175,7 +181,7 @@ impl Conn {
             .into_any_element()
     }
 
-    fn moment_panel(&self, slices: &[Option<&Record>]) -> AnyElement {
+    fn moment_panel(&self, slices: &[Option<&Record>], cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let end = self.records.last().map_or(0, |r| r.time);
         let picked = self
@@ -229,11 +235,19 @@ impl Conn {
                     .pt(px(10.))
                     .child(strong("Busiest apps, CPU", 13., t.acct)),
             )
-            .children(
-                r.top
-                    .iter()
-                    .map(|(name, cpu)| line(name.clone(), format!("{cpu:.1}%"))),
-            )
+            .child(text("Click one to follow it in the CPU graph.", 11.5, t.t3))
+            .children(r.top.iter().enumerate().map(|(i, (name, cpu))| {
+                let on = self.follow.as_ref() == Some(name);
+                let chosen = name.clone();
+                line(name.clone(), format!("{cpu:.1}%"))
+                    .id(("follow", i))
+                    .cursor_pointer()
+                    .when(on, |el| el.bg(t.well))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.follow = (!on).then(|| chosen.clone());
+                        cx.notify();
+                    }))
+            }))
             .into_any_element()
     }
 
@@ -364,50 +378,68 @@ impl Conn {
         );
         let span = RANGES[self.range].1;
         let heat = self.heat;
-        let toolbar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .child(ranges)
-            .child(
-                small("earlier", "undo", "Earlier", false).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        let first = this.records.first().map_or(0, |r| r.time);
-                        if this.range_end().saturating_sub(span) > first {
-                            this.back += span / 2;
+        let toolbar =
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .child(ranges)
+                .child(
+                    small("earlier", "undo", "Earlier", false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let first = this.records.first().map_or(0, |r| r.time);
+                            if this.range_end().saturating_sub(span) > first {
+                                this.back += span / 2;
+                                this.moment = None;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    small("later", "chevron", "Later", false)
+                        .when(self.back == 0, |el| el.opacity(0.4))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.back = this.back.saturating_sub(span / 2);
                             this.moment = None;
-                        }
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                small("later", "chevron", "Later", false)
-                    .when(self.back == 0, |el| el.opacity(0.4))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.back = this.back.saturating_sub(span / 2);
-                        this.moment = None;
-                        cx.notify();
-                    })),
-            )
-            .child(div().flex_1())
-            .child(
-                small("heat", "layers", "Heat map", heat).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.heat = !heat;
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                small("history-csv", "download", "Export CSV", false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.export_history();
-                        cx.notify();
-                    },
-                )),
-            );
+                            cx.notify();
+                        })),
+                )
+                .child(div().flex_1())
+                .when_some(self.follow.clone(), |el, name| {
+                    el.child(text(format!("Following {name}"), 12.5, t.acct))
+                        .child(small("unfollow", "x", "Stop following", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.follow = None;
+                                cx.notify();
+                            }),
+                        ))
+                })
+                .child(
+                    small("history-clear", "x_box", "Clear", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.dialog = Some(Dialog::ClearHistory);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    small("heat", "layers", "Heat map", heat).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.heat = !heat;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    small("history-csv", "download", "Export CSV", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.export_history();
+                            cx.notify();
+                        },
+                    )),
+                );
         let body = if heat {
             self.heat_map(cx)
         } else {
@@ -416,7 +448,7 @@ impl Conn {
                 .into_iter()
                 .map(|m| self.lane(m, &slices, cx))
                 .collect();
-            let panel = self.moment_panel(&slices);
+            let panel = self.moment_panel(&slices, cx);
             let end = self.range_end();
             let offset = when::local_offset();
             div()

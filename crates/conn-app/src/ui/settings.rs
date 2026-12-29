@@ -484,6 +484,36 @@ impl Conn {
             }))
             .into_any_element();
 
+        let heat = self.settings.heat;
+        let tint = self.segments(
+            "set-heat",
+            &["Off", "On"],
+            usize::from(heat),
+            60.,
+            true,
+            |this, i| {
+                this.settings.heat = i == 1;
+                this.store_settings();
+            },
+            cx,
+        );
+        const LOOKS: [&str; 3] = ["Logo", "CPU", "Memory"];
+        let look = LOOKS
+            .iter()
+            .position(|l| *l == self.settings.tray_look)
+            .unwrap_or(0);
+        let icon_look = self.segments(
+            "set-tray-look",
+            &LOOKS,
+            look,
+            66.,
+            true,
+            |this, i| {
+                this.settings.tray_look = LOOKS[i].to_owned();
+                this.store_settings();
+            },
+            cx,
+        );
         let window = card(&t)
             .p(px(18.))
             .child(heading("Window"))
@@ -503,7 +533,14 @@ impl Conn {
             ))
             .child(self.setting("overview", "Open on", "The first page shown.", first))
             .child(self.setting("window", "Text size", "All words in the window.", text_size))
-            .child(self.setting("gauge", "Graphs", "Calm redraws less.", motion));
+            .child(self.setting("gauge", "Graphs", "Calm redraws less.", motion))
+            .child(self.setting("layers", "Tint busy cells", "In Processes.", tint))
+            .child(self.setting(
+                "window",
+                "Icon beside the clock",
+                "The logo, or a live percentage.",
+                icon_look,
+            ));
 
         let readings = card(&t)
             .p(px(18.))

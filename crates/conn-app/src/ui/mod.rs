@@ -240,6 +240,12 @@ enum Dialog {
         admin: bool,
     },
     FindLock,
+    RunOther,
+    ClearHistory,
+    SignOut {
+        session: u32,
+        user: String,
+    },
     /// A list to read.
     Found {
         title: String,
@@ -335,6 +341,17 @@ pub struct Conn {
     pub active_plan: Option<u128>,
     pub card_power: Option<CardPower>,
     pub cpu_ceiling: Option<u32>,
+    /// Hardware that seldom changes, read when Performance is opened.
+    pub facts: conn_core::detail::Facts,
+    /// Rows picked together with Ctrl+click.
+    marked: Vec<processes::Picked>,
+    /// The order of the list while the pointer is over it.
+    held: Option<std::collections::HashMap<(String, Option<u32>), usize>>,
+    trend: conn_core::marks::Trend,
+    /// The program whose share the history's processor graph shows.
+    follow: Option<String>,
+    /// Apps whose memory has grown steadily.
+    growing: std::collections::HashSet<String>,
     /// Graphics cards in this PC, and the card chosen per program path.
     pub cards: usize,
     pub card_choices: HashMap<String, usize>,
@@ -455,6 +472,12 @@ impl Conn {
             active_plan: None,
             card_power: None,
             cpu_ceiling: None,
+            facts: conn_core::detail::Facts::default(),
+            marked: Vec::new(),
+            held: None,
+            trend: conn_core::marks::Trend::default(),
+            follow: None,
+            growing: std::collections::HashSet::new(),
             cards: 0,
             card_choices: HashMap::new(),
             #[cfg(windows)]
@@ -520,6 +543,7 @@ impl Conn {
             crate::tray::hotkey(true, &this.settings.hotkey_key);
         }
         this.send(Command::Watch(this.page.watch()));
+        this.send(Command::ReadFacts);
         this.send(Command::Helper(None));
         if this.settings.guard_off {
             this.send(Command::Guard(false));
@@ -604,6 +628,7 @@ impl Conn {
             Event::Found { title, lines } => self.dialog = Some(Dialog::Found { title, lines }),
             Event::CardPower(card) => self.card_power = card,
             Event::CpuCeiling(percent) => self.cpu_ceiling = percent,
+            Event::Facts(facts) => self.facts = *facts,
             Event::GpuChoices { cards, choices } => {
                 self.cards = cards;
                 self.card_choices = choices;
@@ -762,6 +787,12 @@ impl Conn {
             self.history.pop_front();
         }
         self.samples += 1;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.growing = self
+            .trend
+            .growing(now, apps.iter().map(|a| (a.key.as_str(), a.ram)));
         for app in &apps {
             let line = self.app_history.entry(app.key.clone()).or_default();
             line.push_back((app.cpu, app.gpu.unwrap_or(0.0), app.ram));
@@ -796,6 +827,11 @@ impl Conn {
         #[cfg(windows)]
         if !self.demo {
             crate::tray::status(&format!("Conn\nCPU {:.0}%  RAM {memory:.0}%", r.cpu));
+            crate::tray::number(match self.settings.tray_look.as_str() {
+                "CPU" => Some(r.cpu),
+                "Memory" => Some(memory),
+                _ => None,
+            });
         }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1047,6 +1083,27 @@ impl Conn {
                     self.send(Command::Tool(Tool::Locks(path)));
                 }
             }
+            Some(Dialog::RunOther) => {
+                let line = self.input.trim().to_owned();
+                if line.is_empty() {
+                    self.dialog = Some(Dialog::RunOther);
+                } else {
+                    self.note(&format!("Ran {line} as another user"));
+                    self.send(Command::Tool(Tool::RunAs(line)));
+                }
+            }
+            Some(Dialog::SignOut { session, user }) => {
+                self.note(&format!("Signed out {user}"));
+                self.picked = None;
+                self.send(Command::Tool(Tool::SignOut(session)));
+            }
+            Some(Dialog::ClearHistory) => {
+                self.records.clear();
+                self.follow = None;
+                self.moment = None;
+                self.note("Cleared the history");
+                self.send(Command::ClearHistory);
+            }
             Some(Dialog::Found { .. }) => {}
             Some(Dialog::Cut(connection)) => {
                 if let Some(remote) = connection.remote {
@@ -1101,7 +1158,12 @@ impl Conn {
             self.picked = None;
             self.frozen = None;
             self.panel = processes::Panel::None;
+            self.marked.clear();
+            self.held = None;
             self.send(Command::Watch(page.watch()));
+            if page == Page::Performance {
+                self.send(Command::ReadFacts);
+            }
         }
     }
 
@@ -1229,7 +1291,10 @@ impl Conn {
             }
             return;
         }
-        if matches!(self.dialog, Some(Dialog::Run { .. } | Dialog::FindLock)) {
+        if matches!(
+            self.dialog,
+            Some(Dialog::Run { .. } | Dialog::RunOther | Dialog::FindLock)
+        ) {
             self.type_input(event, cx);
             return;
         }
@@ -1655,7 +1720,7 @@ impl Conn {
         }
         match dialog {
             Dialog::Run { admin } => return Some(self.input_sheet(Some(*admin), cx)),
-            Dialog::FindLock => return Some(self.input_sheet(None, cx)),
+            Dialog::RunOther | Dialog::FindLock => return Some(self.input_sheet(None, cx)),
             Dialog::Found { title, lines } => return Some(self.found_sheet(title, lines, cx)),
             _ => {}
         }
@@ -1793,6 +1858,18 @@ impl Conn {
                 "Unsaved work in this program is lost. There is no undo.",
                 "End it",
             ),
+            Dialog::SignOut { user, .. } => (
+                format!("Sign out {user}?"),
+                vec![row("power", "Their programs", "All closed")],
+                "Everything they have not saved is lost. There is no undo.",
+                "Sign them out",
+            ),
+            Dialog::ClearHistory => (
+                "Clear the history?".to_owned(),
+                vec![row("x_box", "Records removed", "All of them")],
+                "The last thirty days of readings are deleted. There is no undo.",
+                "Clear it",
+            ),
             Dialog::Dump { name, .. } => (
                 format!("Save the memory of {name}?"),
                 vec![row("folder", "Saved in", "Conn's folder, dumps")],
@@ -1806,7 +1883,11 @@ impl Conn {
                 "Restart it",
             ),
             // Shown above with their own sheets.
-            Dialog::Run { .. } | Dialog::FindLock | Dialog::Found { .. } | Dialog::Hotkey => {
+            Dialog::Run { .. }
+            | Dialog::RunOther
+            | Dialog::FindLock
+            | Dialog::Found { .. }
+            | Dialog::Hotkey => {
                 return None;
             }
             Dialog::Close { key } => {
@@ -1895,15 +1976,20 @@ impl Conn {
     /// Ask for a program to run, or for a file to look up.
     fn input_sheet(&self, run: Option<bool>, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let (title, hint, yes) = match run {
-            Some(_) => (
+        let (title, hint, yes) = match (run, &self.dialog) {
+            (Some(_), _) => (
                 "Run a program",
                 "A program, folder, document or command",
                 "Run",
             ),
-            None => (
-                "What is using a file?",
-                "The full path of the file. Ctrl+V pastes.",
+            (None, Some(Dialog::RunOther)) => (
+                "Run as another user",
+                "A program. Windows then asks for the name and password.",
+                "Run",
+            ),
+            (None, _) => (
+                "What is using it?",
+                "The full path of a file or folder. Ctrl+V pastes.",
                 "Look",
             ),
         };

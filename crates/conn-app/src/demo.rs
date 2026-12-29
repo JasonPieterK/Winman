@@ -578,3 +578,35 @@ pub fn connections() -> Vec<Connection> {
     }
     list
 }
+
+pub fn facts() -> conn_core::detail::Facts {
+    let slot = |name: &str, gigabytes: u64| conn_core::smbios::Slot {
+        name: name.to_owned(),
+        size: gigabytes << 30,
+        speed: if gigabytes > 0 { 3200 } else { 0 },
+        maker: if gigabytes > 0 { "Kingston" } else { "" }.to_owned(),
+        part: String::new(),
+    };
+    conn_core::detail::Facts {
+        cpu: vec![
+            ("L1 cache", "480 KB".to_owned()),
+            ("L2 cache", "7 MB".to_owned()),
+            ("L3 cache", "25 MB".to_owned()),
+            ("Virtualization", "On".to_owned()),
+        ],
+        slots: vec![
+            slot("DIMM_A1", 0),
+            slot("DIMM_A2", 16),
+            slot("DIMM_B1", 0),
+            slot("DIMM_B2", 16),
+        ],
+        page_files: vec![("C:\\pagefile.sys".to_owned(), 600 << 20, 4 << 30)],
+        links: vec![("Ethernet".to_owned(), 1_000_000_000)],
+        drives: vec![("C:\\".to_owned(), "Samsung SSD 970".to_owned(), "NVMe")],
+        gpu: vec![
+            ("Core clock", "1582 MHz".to_owned()),
+            ("Memory clock", "5505 MHz".to_owned()),
+            ("PCI Express", "Gen 3 x16".to_owned()),
+        ],
+    }
+}

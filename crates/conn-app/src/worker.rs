@@ -54,6 +54,10 @@ pub enum Command {
     GpuPower(Option<u32>),
     /// Cap the processor's speed as a percentage; `None` puts it back.
     CpuCeiling(Option<u32>),
+    /// Read the hardware facts that seldom change.
+    ReadFacts,
+    /// Delete every record of the past.
+    ClearHistory,
     /// Which card a program draws with: 0 lets Windows decide.
     GpuChoice {
         path: String,
@@ -90,6 +94,12 @@ pub enum Tool {
         admin: bool,
     },
     Locks(String),
+    /// Ask Windows to start this as another user.
+    RunAs(String),
+    Threads(u32),
+    Signature(String),
+    /// Sign out the user of this Windows session.
+    SignOut(u32),
     RestartExplorer,
     Modules(u32),
     Dump {
@@ -122,6 +132,7 @@ pub enum Tray {
 }
 
 pub enum Event {
+    Facts(Box<conn_core::detail::Facts>),
     Details(HashMap<u32, Info>),
     /// The processes suspended one by one.
     Suspended(Vec<u32>),
@@ -366,6 +377,9 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             Ok(Some(Command::CpuCeiling(wanted))) => {
                 send(Event::CpuCeiling(Some(wanted.unwrap_or(100))));
             }
+            Ok(Some(Command::ReadFacts)) => {
+                send(Event::Facts(Box::new(crate::demo::facts())));
+            }
             Ok(Some(Command::Helper(change))) => {
                 send(Event::Helper(change.filter(|on| *on), None));
             }
@@ -490,6 +504,19 @@ fn run_tool(tool: Tool, shells: Vec<u32>) -> Event {
             Ok(()) => Event::Refused(Vec::new()),
             Err(e) => Event::Refused(vec![e]),
         },
+        Tool::RunAs(line) => done(tools::run_as_other(&line), &format!("Started {line}")),
+        Tool::Threads(pid) => match tools::threads(pid) {
+            Ok(lines) => Event::Found {
+                title: format!("Threads of process {pid}"),
+                lines,
+            },
+            Err(e) => Event::Refused(vec![e]),
+        },
+        Tool::Signature(path) => Event::Found {
+            lines: vec![tools::signature(std::path::Path::new(&path))],
+            title: path,
+        },
+        Tool::SignOut(session) => done(tools::sign_out(session), "Signed that user out."),
         Tool::Locks(path) => match tools::locks(std::path::Path::new(&path)) {
             Ok(found) => Event::Found {
                 title: format!("Using {path}"),
@@ -749,6 +776,14 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     }
                 }
                 send(Event::Plans(win::power::list(), win::power::active()));
+            }
+            Ok(Some(Command::ReadFacts)) => {
+                send(Event::Facts(Box::new(win::facts::read())));
+            }
+            Ok(Some(Command::ClearHistory)) => {
+                if history::rewrite(&history_file, &[]).is_err() {
+                    send(Event::Notice("History could not be cleared.".to_owned()));
+                }
             }
             Ok(Some(Command::CpuCeiling(wanted))) => {
                 if let Err(e) = engine.set_cpu_ceiling(wanted) {
