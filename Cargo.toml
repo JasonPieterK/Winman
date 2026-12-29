@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/conn-app", "crates/conn-core", "crates/conn-power", "crates/conn-proof"]
+members = [
+    "crates/conn-app",
+    "crates/conn-core",
+    "crates/conn-power",
+    "crates/conn-proof",
+    "crates/conn-release",
+]
 resolver = "2"
 
 [workspace.package]

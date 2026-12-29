@@ -112,13 +112,27 @@ pub struct Settings {
     pub start_page: String,
     /// Read the processor temperature through the PawnIO driver.
     pub cpu_sensor: bool,
+    /// Do not look for updates when Conn starts.
+    pub no_update_check: bool,
+    /// Also offer test versions.
+    pub beta: bool,
+    /// A version the user chose not to be told about.
+    pub skipped: String,
 }
 
 impl Settings {
     pub fn to_text(&self) -> String {
         format!(
-            "light={}\nclose_to_tray={}\non_top={}\nstart_page={}\ncpu_sensor={}\n",
-            self.light, self.close_to_tray, self.on_top, self.start_page, self.cpu_sensor
+            "light={}\nclose_to_tray={}\non_top={}\nstart_page={}\ncpu_sensor={}\n\
+             no_update_check={}\nbeta={}\nskipped={}\n",
+            self.light,
+            self.close_to_tray,
+            self.on_top,
+            self.start_page,
+            self.cpu_sensor,
+            self.no_update_check,
+            self.beta,
+            self.skipped
         )
     }
 
@@ -131,6 +145,9 @@ impl Settings {
                 "on_top" => settings.on_top = value == "true",
                 "start_page" => settings.start_page = value.to_owned(),
                 "cpu_sensor" => settings.cpu_sensor = value == "true",
+                "no_update_check" => settings.no_update_check = value == "true",
+                "beta" => settings.beta = value == "true",
+                "skipped" => value.clone_into(&mut settings.skipped),
                 _ => {}
             }
         }
@@ -194,6 +211,9 @@ mod tests {
             on_top: false,
             start_page: "Controls".to_owned(),
             cpu_sensor: true,
+            no_update_check: true,
+            beta: true,
+            skipped: "1.2.3".to_owned(),
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

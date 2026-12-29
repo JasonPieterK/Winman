@@ -12,6 +12,7 @@ mod sys;
 #[cfg(windows)]
 mod tray;
 mod ui;
+mod updater;
 mod worker;
 
 use std::path::PathBuf;
@@ -84,6 +85,7 @@ fn main() {
     if options.shot.is_none() && !sys::only_one(options.demo, again) {
         return;
     }
+    updater::tidy();
     ui::run(options);
 }
 

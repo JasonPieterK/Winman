@@ -2,10 +2,12 @@
 
 use conn_core::journal::data_dir;
 use conn_core::saved;
+use conn_core::update::SOURCE;
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
 use super::widgets::{Look, button, card, icon, strong, text};
 use super::{Conn, Dialog, Page};
+use crate::updater;
 use crate::worker::Command;
 
 /// The pages Conn can open on.
@@ -217,7 +219,7 @@ impl Conn {
             )
             .child(text(
                 format!(
-                    "{} apps with saved values. Conn does not update itself yet.",
+                    "{} apps with saved values.",
                     self.saved.len()
                 ),
                 12.,
@@ -262,6 +264,97 @@ impl Conn {
             )
             .child(text(self.sensor.words(), 12., t.t3));
 
+        let configured = SOURCE.configured();
+        let automatic = self.on_off(
+            "set-update-auto",
+            !self.settings.no_update_check,
+            |this, on| {
+                this.settings.no_update_check = !on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let beta = self.on_off(
+            "set-update-beta",
+            self.settings.beta,
+            |this, on| {
+                this.settings.beta = on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let available = match &self.update {
+            updater::State::Available(release) => Some(release.clone()),
+            _ => None,
+        };
+        let mut actions = div().flex().flex_wrap().gap(px(8.)).child(
+            button(&t, "update-check", "undo", "Check now", Look::Quiet)
+                .h(px(36.))
+                .when(!configured, |el| el.opacity(0.4))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if configured {
+                        this.update = updater::State::Checking;
+                        this.send(Command::CheckUpdate {
+                            beta: this.settings.beta,
+                        });
+                    }
+                    cx.notify();
+                })),
+        );
+        if let Some(release) = available {
+            let version = release.version.clone();
+            actions = actions
+                .child(
+                    button(&t, "update-install", "download", "Update now", Look::Main)
+                        .h(px(36.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update = updater::State::Installing;
+                            this.send(Command::InstallUpdate(release.clone()));
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    button(&t, "update-skip", "x", "Skip", Look::Quiet)
+                        .h(px(36.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings.skipped.clone_from(&version);
+                            this.update = updater::State::Idle;
+                            this.store_settings();
+                            cx.notify();
+                        })),
+                );
+        }
+        let line = |words: &'static str, control: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .child(text(words, 13., t.t2).flex_1())
+                .child(control)
+        };
+        let updates = card(&t)
+            .p(px(18.))
+            .gap(px(10.))
+            .child(heading("Updates"))
+            .child(text(
+                if configured {
+                    format!(
+                        "You have {}. {}",
+                        env!("CARGO_PKG_VERSION"),
+                        self.update.words()
+                    )
+                } else {
+                    format!(
+                        "You have {}. Updates are not set up: no release is published yet.",
+                        env!("CARGO_PKG_VERSION")
+                    )
+                },
+                12.5,
+                t.t2,
+            ))
+            .child(actions)
+            .child(line("Check when Conn starts", automatic))
+            .child(line("Include test versions", beta));
+
         div()
             .id("settings")
             .flex()
@@ -269,7 +362,16 @@ impl Conn {
             .size_full()
             .gap(px(12.))
             .overflow_y_scroll()
-            .child(window.flex_1().min_w_0())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(12.))
+                    .child(window)
+                    .child(updates),
+            )
             .child(
                 div()
                     .flex()

@@ -29,6 +29,7 @@ use conn_core::saved::{self, Saved, Settings};
 use conn_core::services::{Action, Service};
 use conn_core::startup::{Item, Place};
 use conn_core::thermal::Sensor;
+use conn_core::update::SOURCE;
 use conn_core::{App as PcApp, Connection, Kind, Limits, Machine, Reading};
 use futures::StreamExt;
 use gpui::{
@@ -41,6 +42,7 @@ use self::theme::Theme;
 use self::widgets::{Look, button, card, icon, strong, text, tile};
 use crate::Options;
 use crate::assets::{Assets, FONTS};
+use crate::updater;
 use crate::worker::{self, Command, Event, Tray, Watch};
 
 /// The key under which all other apps share limits. Matches the engine.
@@ -285,6 +287,7 @@ pub struct Conn {
     pub active_plan: Option<u128>,
     pub at_sign_in: bool,
     pub sensor: Sensor,
+    pub update: updater::State,
     pub installed: bool,
     check: Option<check::Check>,
     check_report: Option<check::Report>,
@@ -380,6 +383,7 @@ impl Conn {
             #[cfg(not(windows))]
             installed: false,
             sensor: Sensor::Off,
+            update: updater::State::Idle,
             check: None,
             check_report: None,
             tween_from: Instant::now(),
@@ -406,6 +410,12 @@ impl Conn {
         }
 
         this.send(Command::Watch(this.page.watch()));
+        if !this.demo && SOURCE.configured() && !this.settings.no_update_check {
+            this.update = updater::State::Checking;
+            this.send(Command::CheckUpdate {
+                beta: this.settings.beta,
+            });
+        }
         if this.settings.cpu_sensor {
             this.send(Command::CpuSensor(true));
         }
@@ -458,6 +468,21 @@ impl Conn {
             Event::Tray(Tray::AllOff) => self.all_off(),
             Event::Tray(Tray::Quit) => cx.quit(),
             Event::Sensor(sensor) => self.sensor = sensor,
+            Event::Update(state) => {
+                if let updater::State::Available(release) = &state
+                    && release.version != self.settings.skipped
+                {
+                    self.notice = Some(format!(
+                        "Conn {} is ready. Install it from Settings.",
+                        release.version
+                    ));
+                }
+                let restart = state == updater::State::Restart;
+                self.update = state;
+                if restart {
+                    cx.quit();
+                }
+            }
             Event::Sample { reading, apps } => self.sample(reading, apps),
             Event::Icons(icons) => self.icons.extend(icons),
             Event::Refused(list) => {

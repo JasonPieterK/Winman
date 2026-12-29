@@ -10,9 +10,12 @@ use conn_core::power::Plan;
 use conn_core::services::{Action, Service};
 use conn_core::startup::{Item, Place};
 use conn_core::thermal::Sensor;
+use conn_core::update::Release;
 use conn_core::{App, Connection, Limits, Machine, Reading};
 use futures::channel::mpsc::UnboundedSender;
 use gpui::RenderImage;
+
+use crate::updater;
 
 pub enum Command {
     Want {
@@ -39,6 +42,10 @@ pub enum Command {
     },
     PowerPlan(u128),
     CpuSensor(bool),
+    CheckUpdate {
+        beta: bool,
+    },
+    InstallUpdate(Release),
     Close(Connection),
     /// The hang guard already put things back.
     Released(String),
@@ -85,6 +92,7 @@ pub enum Event {
     /// Something chosen from the icon beside the clock.
     Tray(Tray),
     Sensor(Sensor),
+    Update(updater::State),
 }
 
 pub fn start(demo: bool, events: UnboundedSender<Event>) -> Sender<Command> {
@@ -161,6 +169,9 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             }
             Ok(Some(Command::PowerPlan(id))) => {
                 send(Event::Plans(crate::demo::plans(), Some(id)));
+            }
+            Ok(Some(Command::CheckUpdate { .. })) => {
+                send(Event::Update(updater::State::UpToDate));
             }
             Ok(Some(Command::CpuSensor(on))) => {
                 sensor = on;
@@ -346,6 +357,19 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             }
             Ok(Some(Command::CpuSensor(on))) => {
                 send(Event::Sensor(sampler.cpu_sensor(on)));
+            }
+            // The network can be slow, so these have their own threads.
+            Ok(Some(Command::CheckUpdate { beta })) => {
+                let events = events.clone();
+                std::thread::spawn(move || {
+                    let _ = events.unbounded_send(Event::Update(updater::check(beta)));
+                });
+            }
+            Ok(Some(Command::InstallUpdate(release))) => {
+                let events = events.clone();
+                std::thread::spawn(move || {
+                    let _ = events.unbounded_send(Event::Update(updater::install(&release)));
+                });
             }
             Ok(Some(Command::PowerPlan(id))) => {
                 let before = win::power::active();
