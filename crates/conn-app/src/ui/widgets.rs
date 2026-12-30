@@ -306,3 +306,28 @@ fn scaled(per_second: f64, big: &'static str, small: &'static str) -> (String, &
         (format!("{:.0}", per_second / 1000.0), small)
     }
 }
+
+/// A thing to press, by mouse, finger or keyboard: Tab reaches it, Enter and
+/// Space press it, and a ring shows where the keys are.
+pub trait Press: gpui::StatefulInteractiveElement + Sized {
+    fn on_press(
+        self,
+        pressed: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> Self {
+        self.tab_index(0)
+            .focus_visible(|style| {
+                style.shadow(vec![gpui::BoxShadow {
+                    color: gpui::rgb(0x00ff_a54a).into(),
+                    offset: gpui::point(gpui::px(0.), gpui::px(0.)),
+                    blur_radius: gpui::px(0.),
+                    spread_radius: gpui::px(2.),
+                    // Inside the edge, so a see through button shows a ring,
+                    // not a filled shape.
+                    inset: true,
+                }])
+            })
+            .on_click(pressed)
+    }
+}
+
+impl<T: gpui::StatefulInteractiveElement> Press for T {}

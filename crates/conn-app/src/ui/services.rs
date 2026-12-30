@@ -9,7 +9,7 @@ use gpui::{
 use super::processes::csv;
 use super::table::{Column, cell, empty, frame, row};
 use super::theme::Theme;
-use super::widgets::{Look, button, icon, strong, text};
+use super::widgets::{Look, Press as _, button, icon, strong, text};
 use super::{Conn, Dialog};
 
 const COLUMNS: [Column; 5] = [
@@ -55,7 +55,7 @@ impl Conn {
             .cursor_pointer()
             .when(on, |el| el.bg(t.well))
             .hover(|x| x.bg(Theme::alpha(t.t1, 0.07)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_press(cx.listener(move |this, _, _, cx| {
                 this.service.clone_from(&name);
                 cx.notify();
             }))
@@ -102,7 +102,7 @@ impl Conn {
             .child(
                 button(&t, "service-csv", "download", "Export", Look::Quiet)
                     .h(px(36.))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         let mut out = String::from("Service,Name,State,Start,Command\r\n");
                         for s in &this.services {
                             out += &format!(
@@ -136,7 +136,7 @@ impl Conn {
         }
         let act = |id: &'static str, glyph: &str, label: &'static str, action: Action| {
             let name = s.name.clone();
-            button(&t, id, glyph, label, Look::Quiet).on_click(cx.listener(
+            button(&t, id, glyph, label, Look::Quiet).on_press(cx.listener(
                 move |this, _, _, cx| {
                     this.ask_service(&name, action);
                     cx.notify();

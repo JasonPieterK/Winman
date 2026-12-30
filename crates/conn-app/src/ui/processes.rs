@@ -13,7 +13,9 @@ use gpui::{
 };
 
 use super::theme::Theme;
-use super::widgets::{Look, area, button, card, gigabytes, icon, rate, spaced, strong, text};
+use super::widgets::{
+    Look, Press as _, area, button, card, gigabytes, icon, rate, spaced, strong, text,
+};
 use super::{Conn, Dialog, Page, Words};
 use crate::worker::{Command, Tool};
 
@@ -964,7 +966,7 @@ impl Conn {
                 )
                 .child(icon("window", 13., t.t3))
                 .child(text(title.clone(), 12.5, t.t2).min_w_0().truncate())
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     if let Some(pid) = pid {
                         this.send(Command::Tool(Tool::Window {
                             pid,
@@ -993,7 +995,7 @@ impl Conn {
                 .cursor_pointer()
                 .hover(|s| s.bg(Theme::alpha(t.t1, 0.12)))
                 .child(icon(if open { "down" } else { "chevron" }, 13., t.t3))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     match pid {
                         Some(pid) => {
@@ -1082,7 +1084,7 @@ impl Conn {
             .when(on || marked, |el| el.bg(t.well))
             .when(marked, |el| el.border_color(t.acc))
             .hover(|s| s.bg(Theme::alpha(t.t1, 0.06)))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .on_press(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.modifiers().control {
                     // The row already open joins the first Ctrl+click.
                     if this.marked.is_empty()
@@ -1183,7 +1185,7 @@ impl Conn {
                 })
                 .child(strong(label, 12., if on { t.acct } else { t.t3 }))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     this.settings.sort = if on && !turned {
                         format!("{label} reversed")
                     } else {
@@ -1270,7 +1272,7 @@ impl Conn {
                 let pids = self.marked_pids();
                 let many = self.marked.len();
                 el.child(
-                    small("end-many", "x", "End picked", true).on_click(cx.listener(
+                    small("end-many", "x", "End picked", true).on_press(cx.listener(
                         move |this, _, _, cx| {
                             if !pids.is_empty() {
                                 this.dialog = Some(Dialog::End {
@@ -1284,7 +1286,7 @@ impl Conn {
                     )),
                 )
                 .child(
-                    small("drop-picks", "x_box", "Clear picks", false).on_click(cx.listener(
+                    small("drop-picks", "x_box", "Clear picks", false).on_press(cx.listener(
                         |this, _, _, cx| {
                             this.marked.clear();
                             cx.notify();
@@ -1293,7 +1295,7 @@ impl Conn {
                 )
             })
             .child(
-                small("columns", "layers", "Columns", self.panel == Panel::Columns).on_click(
+                small("columns", "layers", "Columns", self.panel == Panel::Columns).on_press(
                     cx.listener(|this, _, _, cx| {
                         this.panel = this.panel.toggle(Panel::Columns);
                         cx.notify();
@@ -1307,13 +1309,13 @@ impl Conn {
                     if paused { "Resume" } else { "Pause" },
                     paused,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     this.freeze(!paused);
                     cx.notify();
                 })),
             )
             .child(
-                small("tools", "gear", "Tools", self.panel == Panel::Tools).on_click(cx.listener(
+                small("tools", "gear", "Tools", self.panel == Panel::Tools).on_press(cx.listener(
                     |this, _, _, cx| {
                         this.panel = this.panel.toggle(Panel::Tools);
                         cx.notify();
@@ -1354,7 +1356,7 @@ impl Conn {
                     .border_color(t.line)
                     .cursor_pointer()
                     .child(text(full.clone(), 12., t.t2))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.filter.clone_from(&full);
                         cx.notify();
                     }))
@@ -1413,7 +1415,7 @@ impl Conn {
                         .cursor_pointer()
                         .when(on, |el| el.child(icon("check", 12., t.acct)))
                         .child(text(label, 12.5, if on { t.t1 } else { t.t3 }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             let mut list: Vec<&str> =
                                 chosen.split(',').filter(|c| *c != label).collect();
                             if !on {
@@ -1437,7 +1439,7 @@ impl Conn {
                             .py(px(3.))
                             .cursor_pointer()
                             .child(text(glyph, 13., t.acct))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.arrange(shown.clone(), i, what, width);
                                 cx.notify();
                             }))
@@ -1469,13 +1471,13 @@ impl Conn {
                         )
                         .children(arranged)
                         .child(div().w_full().flex_rtl().gap(px(6.)).children([
-                            small("fit", "layers", "Fit widths").on_click(cx.listener(
+                            small("fit", "layers", "Fit widths").on_press(cx.listener(
                                 |this, _, _, cx| {
                                     this.fit_columns();
                                     cx.notify();
                                 },
                             )),
-                            small("reset-columns", "undo", "Reset").on_click(cx.listener(
+                            small("reset-columns", "undo", "Reset").on_press(cx.listener(
                                 |this, _, _, cx| {
                                     this.settings.columns.clear();
                                     this.settings.widths.clear();
@@ -1488,7 +1490,7 @@ impl Conn {
                         .child(div().w_full().child(text("Marks", 12., t.t3)))
                         .children(MARKS.iter().enumerate().map(|(i, &mark)| {
                             let on = self.marks_on(mark);
-                            chip(&t, ("mark", i), mark, on).on_click(cx.listener(
+                            chip(&t, ("mark", i), mark, on).on_press(cx.listener(
                                 move |this, _, _, cx| {
                                     this.settings.marks_off =
                                         toggled(&this.settings.marks_off, mark, !on);
@@ -1505,7 +1507,7 @@ impl Conn {
                                 "Memory as a share",
                                 self.settings.percent,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.settings.percent = !this.settings.percent;
                                 this.store_settings();
                                 cx.notify();
@@ -1521,7 +1523,7 @@ impl Conn {
                             .enumerate()
                             .map(|(i, (value, label))| {
                                 let on = self.settings.details_mode == value;
-                                chip(&t, ("pane", i), label, on).on_click(cx.listener(
+                                chip(&t, ("pane", i), label, on).on_press(cx.listener(
                                     move |this, _, _, cx| {
                                         this.settings.details_mode = value.to_owned();
                                         this.store_settings();
@@ -1537,14 +1539,14 @@ impl Conn {
                 let hide = self.settings.hide_windows;
                 Some(
                     strip()
-                        .child(small("run", "play", "Run a program").on_click(cx.listener(
+                        .child(small("run", "play", "Run a program").on_press(cx.listener(
                             |this, _, _, cx| {
                                 this.input.clear();
                                 this.dialog = Some(Dialog::Run { who: 0, all: false });
                                 cx.notify();
                             },
                         )))
-                        .child(small("run-as", "play", "Run as another user").on_click(
+                        .child(small("run-as", "play", "Run as another user").on_press(
                             cx.listener(|this, _, _, cx| {
                                 this.input.clear();
                                 this.dialog = Some(Dialog::RunOther);
@@ -1552,7 +1554,7 @@ impl Conn {
                             }),
                         ))
                         .child(
-                            small("locks", "lock", "What is using a file or folder?").on_click(
+                            small("locks", "lock", "What is using a file or folder?").on_press(
                                 cx.listener(|this, _, _, cx| {
                                     this.input.clear();
                                     this.dialog = Some(Dialog::FindLock);
@@ -1561,14 +1563,14 @@ impl Conn {
                             ),
                         )
                         .child(
-                            small("shell", "undo", "Restart Explorer").on_click(cx.listener(
+                            small("shell", "undo", "Restart Explorer").on_press(cx.listener(
                                 |this, _, _, cx| {
                                     this.dialog = Some(Dialog::RestartExplorer);
                                     cx.notify();
                                 },
                             )),
                         )
-                        .child(small("open-all", "down", "Open all").on_click(cx.listener(
+                        .child(small("open-all", "down", "Open all").on_press(cx.listener(
                             |this, _, _, cx| {
                                 this.expanded = this.apps.iter().map(|a| a.key.clone()).collect();
                                 this.closed.clear();
@@ -1576,7 +1578,7 @@ impl Conn {
                             },
                         )))
                         .child(
-                            small("close-all", "chevron", "Close all").on_click(cx.listener(
+                            small("close-all", "chevron", "Close all").on_press(cx.listener(
                                 |this, _, _, cx| {
                                     this.expanded.clear();
                                     this.closed = this
@@ -1595,7 +1597,7 @@ impl Conn {
                                 if hide { "check" } else { "window" },
                                 "Hide Windows processes",
                             )
-                            .on_click(cx.listener(
+                            .on_press(cx.listener(
                                 move |this, _, _, cx| {
                                     this.settings.hide_windows = !hide;
                                     this.store_settings();
@@ -1613,13 +1615,13 @@ impl Conn {
                                 },
                                 "Only pinned",
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.settings.only_pinned = !this.settings.only_pinned;
                                 this.store_settings();
                                 cx.notify();
                             })),
                         )
-                        .child(small("hide-list", "x_box", "Hidden programs").on_click(
+                        .child(small("hide-list", "x_box", "Hidden programs").on_press(
                             cx.listener(|this, _, _, cx| {
                                 this.input = this.settings.hide_rules.clone();
                                 this.dialog = Some(Dialog::Words(Words::HideRules));
@@ -1636,7 +1638,7 @@ impl Conn {
                                 },
                                 "Ask before ending",
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.settings.no_ask_end = !this.settings.no_ask_end;
                                 this.store_settings();
                                 cx.notify();
@@ -1655,14 +1657,14 @@ impl Conn {
                                 }),
                             ),
                         )
-                        .child(small("file-manager", "folder", "File manager").on_click(
+                        .child(small("file-manager", "folder", "File manager").on_press(
                             cx.listener(|this, _, _, cx| {
                                 this.input = this.settings.file_manager.clone();
                                 this.dialog = Some(Dialog::Words(Words::FileManager));
                                 cx.notify();
                             }),
                         ))
-                        .child(small("accounts", "shield", "Manage accounts").on_click(
+                        .child(small("accounts", "shield", "Manage accounts").on_press(
                             cx.listener(|this, _, _, cx| {
                                 this.send(Command::Tool(Tool::Run {
                                     line: "ms-settings:otherusers".to_owned(),
@@ -1672,7 +1674,7 @@ impl Conn {
                             }),
                         ))
                         .child(
-                            small("export", "download", "Export CSV").on_click(cx.listener(
+                            small("export", "download", "Export CSV").on_press(cx.listener(
                                 |this, _, _, cx| {
                                     this.export();
                                     cx.notify();
@@ -1716,7 +1718,7 @@ impl Conn {
                 div().flex_rtl().child(
                     button(&t, "copy-specs", "save", "Copy specs", Look::Quiet)
                         .h(px(32.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(all.clone()));
                             this.notice = Some("Copied. It has no serial numbers.".to_owned());
                             cx.notify();
@@ -1881,7 +1883,7 @@ impl Conn {
             let name = row.name.clone();
             let key = app.key.clone();
             let pid = picked.pid;
-            actions = actions.child(small("end", "x", "End task").on_click(cx.listener(
+            actions = actions.child(small("end", "x", "End task").on_press(cx.listener(
                 move |this, event: &ClickEvent, _, cx| {
                     // Shift skips the question, as does switching it off.
                     let skip = this.settings.no_ask_end || event.modifiers().shift;
@@ -1924,7 +1926,7 @@ impl Conn {
                     })
                     .collect();
                 let name = row.name.clone();
-                actions = actions.child(small("tree", "x_box", "End tree").on_click(cx.listener(
+                actions = actions.child(small("tree", "x_box", "End tree").on_press(cx.listener(
                     move |this, _, _, cx| {
                         this.dialog = Some(Dialog::End {
                             pids: pids.clone(),
@@ -1943,14 +1945,14 @@ impl Conn {
                     if on { "play" } else { "pause" },
                     if on { "Resume" } else { "Suspend" },
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     this.send(Command::Tool(Tool::Suspend { pid: lead, on: !on }));
                     cx.notify();
                 })),
             );
         }
         let key = app.key.clone();
-        actions = actions.child(small("go", "controls", "Controls").on_click(cx.listener(
+        actions = actions.child(small("go", "controls", "Controls").on_press(cx.listener(
             move |this, _, _, cx| {
                 this.selected.clone_from(&key);
                 this.open(Page::Controls);
@@ -1959,7 +1961,7 @@ impl Conn {
         )));
         if !row.info.path.is_empty() {
             let path = std::path::PathBuf::from(&row.info.path);
-            actions = actions.child(small("folder", "folder", "Open folder").on_click(
+            actions = actions.child(small("folder", "folder", "Open folder").on_press(
                 cx.listener(move |this, _, _, cx| {
                     this.show_path(&path);
                     cx.notify();
@@ -1967,7 +1969,7 @@ impl Conn {
             ));
         }
         let copy = |id: &'static str, label: &'static str, words: String| {
-            small(id, "save", label).on_click(cx.listener(move |_, _, _, cx| {
+            small(id, "save", label).on_press(cx.listener(move |_, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(words.clone()));
             }))
         };
@@ -1993,7 +1995,7 @@ impl Conn {
         ));
         if !row.info.title.is_empty() {
             let window = |id: &'static str, glyph: &str, label: &'static str, action| {
-                small(id, glyph, label).on_click(cx.listener(move |this, _, _, cx| {
+                small(id, glyph, label).on_press(cx.listener(move |this, _, _, cx| {
                     this.send(Command::Tool(Tool::Window { pid: lead, action }));
                     cx.notify();
                 }))
@@ -2018,20 +2020,20 @@ impl Conn {
             actions =
                 actions
                     .child(
-                        small("modules", "layers", "Libraries").on_click(cx.listener(
+                        small("modules", "layers", "Libraries").on_press(cx.listener(
                             move |this, _, _, cx| {
                                 this.send(Command::Tool(Tool::Modules(lead)));
                                 cx.notify();
                             },
                         )),
                     )
-                    .child(small("handles", "lock", "Open files and handles").on_click(
+                    .child(small("handles", "lock", "Open files and handles").on_press(
                         cx.listener(move |this, _, _, cx| {
                             this.send(Command::Tool(Tool::Handles(lead)));
                             cx.notify();
                         }),
                     ))
-                    .child(small("dump", "disk", "Memory dump").on_click(cx.listener(
+                    .child(small("dump", "disk", "Memory dump").on_press(cx.listener(
                         move |this, _, _, cx| {
                             this.dialog = Some(Dialog::Dump {
                                 pid: lead,
@@ -2045,7 +2047,7 @@ impl Conn {
         let pinned = self.pinned(&app.key);
         let key = app.key.clone();
         actions = actions.child(
-            small("pin", "upload", if pinned { "Unpin" } else { "Pin to top" }).on_click(
+            small("pin", "upload", if pinned { "Unpin" } else { "Pin to top" }).on_press(
                 cx.listener(move |this, _, _, cx| {
                     this.pin(&key, !pinned);
                     cx.notify();
@@ -2053,14 +2055,14 @@ impl Conn {
             ),
         );
         let key = app.key.clone();
-        actions = actions.child(small("note", "save", "Note").on_click(cx.listener(
+        actions = actions.child(small("note", "save", "Note").on_press(cx.listener(
             move |this, _, _, cx| {
                 this.input = this.note_of(&key).to_owned();
                 this.dialog = Some(Dialog::Note { key: key.clone() });
                 cx.notify();
             },
         )));
-        actions = actions.child(small("threads", "layers", "Threads").on_click(cx.listener(
+        actions = actions.child(small("threads", "layers", "Threads").on_press(cx.listener(
             move |this, _, _, cx| {
                 this.send(Command::Tool(Tool::Threads(lead)));
                 cx.notify();
@@ -2068,7 +2070,7 @@ impl Conn {
         )));
         if !row.info.path.is_empty() {
             let path = row.info.path.clone();
-            actions = actions.child(small("signed", "shield", "Check signature").on_click(
+            actions = actions.child(small("signed", "shield", "Check signature").on_press(
                 cx.listener(move |this, _, _, cx| {
                     this.send(Command::Tool(Tool::Signature(path.clone())));
                     cx.notify();
@@ -2079,7 +2081,7 @@ impl Conn {
         let own = info.get(&std::process::id()).map(|i| i.session);
         let session = info.get(&lead).map_or(0, |i| i.session);
         if app.kind == Kind::App {
-            actions = actions.child(small("debug", "gear", "Attach debugger").on_click(
+            actions = actions.child(small("debug", "gear", "Attach debugger").on_press(
                 cx.listener(move |this, _, _, cx| {
                     this.send(Command::Tool(Tool::Debug(lead)));
                     cx.notify();
@@ -2087,7 +2089,7 @@ impl Conn {
             ));
             if self.growth_of(&app.key).is_some() {
                 let key = app.key.clone();
-                actions = actions.child(small("ignore", "x_box", "Ignore growth").on_click(
+                actions = actions.child(small("ignore", "x_box", "Ignore growth").on_press(
                     cx.listener(move |this, _, _, cx| {
                         this.settings.ignore_growth =
                             toggled(&this.settings.ignore_growth, &key, true);
@@ -2099,7 +2101,7 @@ impl Conn {
         }
         if session != 0 && own.is_some_and(|own| own != session) {
             let user = row.info.user.clone();
-            actions = actions.child(small("sign-out", "power", "Sign out user").on_click(
+            actions = actions.child(small("sign-out", "power", "Sign out user").on_press(
                 cx.listener(move |this, _, _, cx| {
                     this.dialog = Some(Dialog::SignOut {
                         session,
@@ -2141,7 +2143,7 @@ impl Conn {
                                 .border_color(if on { t.acc } else { t.line })
                                 .cursor_pointer()
                                 .child(text(short, 11.5, if on { t.t1 } else { t.t3 }))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_press(cx.listener(move |this, _, _, cx| {
                                     this.send(Command::Tool(Tool::Priority { pid: lead, level }));
                                     cx.notify();
                                 }))
@@ -2156,7 +2158,7 @@ impl Conn {
                 .id(("fact", i))
                 .cursor_pointer()
                 .hover(|s| s.bg(Theme::alpha(t.t1, 0.06)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
                     this.notice = Some("Copied".to_owned());
                     cx.notify();
@@ -2193,7 +2195,7 @@ impl Conn {
                                 .id("details-close")
                                 .cursor_pointer()
                                 .child(icon("x", 15., t.t3))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_press(cx.listener(|this, _, _, cx| {
                                     this.picked = None;
                                     cx.notify();
                                 })),
@@ -2354,7 +2356,7 @@ impl Conn {
         let other = key.clone();
         [
             small("pin", "pin", pinned)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     let on = !this.pinned(&key);
                     this.pin(&key, on);
@@ -2362,7 +2364,7 @@ impl Conn {
                 }))
                 .into_any_element(),
             small("note", "note", noted)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.input = this.note_of(&other).to_owned();
                     this.dialog = Some(Dialog::Note { key: other.clone() });
@@ -2453,7 +2455,7 @@ impl Conn {
         let act =
             |id: &'static str, glyph: &'static str, label: &'static str, tool: fn(u32) -> Tool| {
                 let pids = pids.clone();
-                small(id, glyph, label).on_click(cx.listener(move |this, _, _, cx| {
+                small(id, glyph, label).on_press(cx.listener(move |this, _, _, cx| {
                     for pid in &pids {
                         this.send(Command::Tool(tool(*pid)));
                     }
@@ -2672,7 +2674,7 @@ impl Conn {
                     )
                     .when_some(picked, |el, picked| {
                         el.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.picked = Some(picked.clone());
                                 cx.notify();
                             }))

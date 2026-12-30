@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::theme::Theme;
-use super::widgets::{Look, area, button, icon, net_rate, rate, strong, text};
+use super::widgets::{Look, Press as _, area, button, icon, net_rate, rate, strong, text};
 use super::{Conn, Metric, font_of};
 use conn_core::saved::Settings;
 
@@ -155,7 +155,7 @@ impl Render for Mini {
                 .occlude()
                 .child(icon(glyph, 13., if lit { t.acct } else { t.t3 }))
         };
-        let zoom = button("mini-zoom", if big { "down" } else { "upload" }, false).on_click(
+        let zoom = button("mini-zoom", if big { "down" } else { "upload" }, false).on_press(
             cx.listener(move |mini, _, _, cx| {
                 mini.main.update(cx, |main, cx| {
                     main.settings.monitor_big = !big;
@@ -165,7 +165,7 @@ impl Render for Mini {
             }),
         );
         let lock =
-            button("mini-lock", "lock", locked).on_click(cx.listener(move |mini, _, _, cx| {
+            button("mini-lock", "lock", locked).on_press(cx.listener(move |mini, _, _, cx| {
                 mini.main.update(cx, |main, cx| {
                     main.settings.monitor_locked = !locked;
                     main.store_settings();
@@ -173,7 +173,7 @@ impl Render for Mini {
                 });
             }));
         let close =
-            button("mini-close", "x", false).on_click(|_, window, _| window.remove_window());
+            button("mini-close", "x", false).on_press(|_, window, _| window.remove_window());
         let frame = div()
             .id("mini")
             .flex_rtl()
@@ -277,7 +277,7 @@ impl Mini {
                     .flex_rtl()
                     .gap(px(8.))
                     .child(
-                        press("panel-open", "window", "Open Conn", Look::Quiet).on_click(
+                        press("panel-open", "window", "Open Conn", Look::Quiet).on_press(
                             |_, window, _| {
                                 window.remove_window();
                                 #[cfg(windows)]
@@ -286,7 +286,7 @@ impl Mini {
                         ),
                     )
                     .child(
-                        press("panel-off", "power", "ALL OFF", Look::Danger).on_click(
+                        press("panel-off", "power", "ALL OFF", Look::Danger).on_press(
                             move |_, window, cx| {
                                 owner.update(cx, |this, cx| {
                                     this.all_off();

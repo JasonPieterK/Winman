@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use widgets::Mirror as _;
+use widgets::Press as _;
 
 use conn_core::history::Record;
 use conn_core::limits::REALTIME;
@@ -441,6 +442,8 @@ pub struct Conn {
     check_report: Option<check::Report>,
     tween_from: Instant,
     focus: FocusHandle,
+    /// Holds the keys inside the dialog that is open.
+    dialog_focus: FocusHandle,
 }
 
 fn accepted_file() -> std::path::PathBuf {
@@ -623,6 +626,7 @@ impl Conn {
             check_report: None,
             tween_from: Instant::now(),
             focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
         };
         if options.demo {
             this.cores = 12;
@@ -1622,9 +1626,27 @@ impl Conn {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let keys = &event.keystroke.modifiers;
+        // Tab walks the things to press; in a dialog, only the dialog's.
+        if key == "tab" && !keys.control {
+            for _ in 0..500 {
+                if keys.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                if self.dialog.is_none() || self.dialog_focus.contains_focused(window, cx) {
+                    break;
+                }
+            }
+            return;
+        }
+        // Enter and Space on a button are the button's.
+        if matches!(key, "enter" | "space") && window.focused(cx).is_some_and(|f| f != self.focus) {
+            return;
+        }
         if matches!(self.dialog, Some(Dialog::Hotkey)) {
             // Ctrl+Alt and one letter or digit, but not 0, which is ALL OFF's.
             let usable = key.len() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric());
@@ -1808,7 +1830,7 @@ impl Conn {
                     if high < 50. { 10.5 } else { 11.5 },
                     ink,
                 ))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     this.open(page);
                     cx.notify();
                 }))
@@ -1854,7 +1876,7 @@ impl Conn {
                 .when(!on, |el| el.hover(|s| s.bg(Theme::alpha(t.t1, 0.08))))
                 .child(icon(page.icon(), 16., ink))
                 .child(strong(page.short(), 11.5, ink))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     this.open(page);
                     cx.notify();
                 }))
@@ -1958,7 +1980,7 @@ impl Conn {
                         .border_color(t.bad)
                         .bg(t.badbg)
                         .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_press(cx.listener(|this, _, _, cx| {
                             this.open(Page::Safety);
                             cx.notify();
                         }))
@@ -1984,7 +2006,7 @@ impl Conn {
             })
             .when(!self.demo && !self.elevated, |el| {
                 el.child(
-                    button(&t, "admin", "shield", "Run as administrator", Look::Quiet).on_click(
+                    button(&t, "admin", "shield", "Run as administrator", Look::Quiet).on_press(
                         cx.listener(|_, _, _, _cx| {
                             #[cfg(windows)]
                             if crate::sys::restart_as_admin() {
@@ -2002,7 +2024,7 @@ impl Conn {
                     if t.light { "Dark" } else { "Light" },
                     Look::Quiet,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_press(cx.listener(|this, _, _, cx| {
                     this.switch_theme();
                     cx.notify();
                 })),
@@ -2010,13 +2032,13 @@ impl Conn {
             .child(
                 button(&t, "undo", "undo", "Undo", Look::Quiet)
                     .when(!can_undo, |el| el.opacity(0.4))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         this.undo_last();
                         cx.notify();
                     })),
             )
             .child(
-                button(&t, "all-off", "power", "ALL OFF", Look::Danger).on_click(cx.listener(
+                button(&t, "all-off", "power", "ALL OFF", Look::Danger).on_press(cx.listener(
                     |this, _, _, cx| {
                         this.all_off();
                         cx.notify();
@@ -2115,7 +2137,7 @@ impl Conn {
                     .child(
                         button(&t, "keep", "check", "Keep", Look::Main)
                             .h(px(34.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.keep = None;
                                 cx.notify();
                             })),
@@ -2123,7 +2145,7 @@ impl Conn {
                     .child(
                         button(&t, "revert", "undo", "Put back", Look::Quiet)
                             .h(px(34.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.revert();
                                 cx.notify();
                             })),
@@ -2146,7 +2168,7 @@ impl Conn {
                     .child(
                         button(&t, "bar-off", "power", "ALL OFF", Look::Danger)
                             .h(px(34.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.all_off();
                                 cx.notify();
                             })),
@@ -2167,7 +2189,7 @@ impl Conn {
                     .child(
                         button(&t, "dismiss", "x", "Dismiss", Look::Quiet)
                             .h(px(34.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.notice = None;
                                 cx.notify();
                             })),
@@ -2201,6 +2223,7 @@ impl Conn {
             .occlude()
             .child(
                 div()
+                    .track_focus(&self.dialog_focus)
                     .w(px(560.))
                     .p(px(28.))
                     .rounded(px(28.))
@@ -2499,7 +2522,7 @@ impl Conn {
                     .justify_end()
                     .gap(px(10.))
                     .child(
-                        button(&t, "no", "x", "Cancel", Look::Quiet).on_click(cx.listener(
+                        button(&t, "no", "x", "Cancel", Look::Quiet).on_press(cx.listener(
                             |this, _, _, cx| {
                                 this.dialog = None;
                                 cx.notify();
@@ -2507,7 +2530,7 @@ impl Conn {
                         )),
                     )
                     .child(
-                        button(&t, "yes", "bolt", yes.to_owned(), Look::Main).on_click(
+                        button(&t, "yes", "bolt", yes.to_owned(), Look::Main).on_press(
                             cx.listener(|this, _, _, cx| {
                                 this.agree();
                                 cx.notify();
@@ -2636,7 +2659,7 @@ impl Conn {
                                     }),
                             )
                             .child(text("With every privilege switched on", 14., t.t2))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.dialog = Some(Dialog::Run { who, all: !all });
                                 cx.notify();
                             })),
@@ -2656,7 +2679,7 @@ impl Conn {
                     .justify_end()
                     .gap(px(10.))
                     .child(
-                        button(&t, "no", "x", "Cancel", Look::Quiet).on_click(cx.listener(
+                        button(&t, "no", "x", "Cancel", Look::Quiet).on_press(cx.listener(
                             |this, _, _, cx| {
                                 this.dialog = None;
                                 cx.notify();
@@ -2664,7 +2687,7 @@ impl Conn {
                         )),
                     )
                     .child(
-                        button(&t, "yes", "check", yes, Look::Main).on_click(cx.listener(
+                        button(&t, "yes", "check", yes, Look::Main).on_press(cx.listener(
                             |this, _, _, cx| {
                                 this.agree();
                                 cx.notify();
@@ -2706,14 +2729,14 @@ impl Conn {
                         .flex_rtl()
                         .justify_end()
                         .gap(px(10.))
-                        .child(button(&t, "copy", "save", "Copy", Look::Quiet).on_click(
+                        .child(button(&t, "copy", "save", "Copy", Look::Quiet).on_press(
                             cx.listener(move |_, _, _, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     copy.clone(),
                                 ));
                             }),
                         ))
-                        .child(button(&t, "no", "check", "Close", Look::Main).on_click(
+                        .child(button(&t, "no", "check", "Close", Look::Main).on_press(
                             cx.listener(|this, _, _, cx| {
                                 this.dialog = None;
                                 cx.notify();
@@ -2778,7 +2801,7 @@ impl Conn {
                             }),
                     )
                     .child(strong("I understand", 15., t.t1))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         this.ticked = !this.ticked;
                         cx.notify();
                     })),
@@ -2787,7 +2810,7 @@ impl Conn {
                 div().flex_rtl().justify_end().child(
                     button(&t, "continue", "check", "Continue", Look::Main)
                         .when(!ticked, |el| el.opacity(0.4))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_press(cx.listener(|this, _, _, cx| {
                             if this.ticked {
                                 this.accept();
                                 cx.notify();
@@ -2844,8 +2867,8 @@ impl Render for Conn {
                 ..gpui::rgb(t.bg)
             })
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event, _, cx| {
-                this.key(event, cx);
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                this.key(event, window, cx);
                 cx.notify();
             }))
             // Holding Ctrl stops the process list so a row can be clicked.

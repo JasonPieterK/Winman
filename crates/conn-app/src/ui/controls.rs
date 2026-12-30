@@ -13,7 +13,9 @@ use gpui::{
 };
 
 use super::theme::{self, Theme};
-use super::widgets::{Look, area, button, card, gigabytes, icon, net_rate, spaced, strong, text};
+use super::widgets::{
+    Look, Press as _, area, button, card, gigabytes, icon, net_rate, spaced, strong, text,
+};
 use super::{Conn, Dialog, Lever, OTHERS};
 use crate::worker::Command;
 
@@ -326,7 +328,7 @@ impl Conn {
                 .child(strong(*label, 12.5, ink))
                 .when(enabled, |el| {
                     el.cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             choose(this, i);
                             cx.notify();
                         }))
@@ -411,7 +413,7 @@ impl Conn {
                     ))
                     .when(enabled, |el| {
                         el.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 let mut next = this.limits(&key);
                                 let now = if next.cores == 0 { all } else { next.cores };
                                 let flipped = now ^ (1 << core);
@@ -466,7 +468,7 @@ impl Conn {
                     .child(text(name, 12., if on { t.t1 } else { t.t3 }))
                     .when(enabled, |el| {
                         el.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 let mut next = this.limits(&key);
                                 next.cores = if set_to == all { 0 } else { set_to };
                                 this.propose(&key, next);
@@ -545,7 +547,7 @@ impl Conn {
                             button(&t, "game-check", "gauge", "Check in your game", Look::Quiet)
                                 .h(px(32.))
                                 .px(px(12.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_press(cx.listener(move |this, _, _, cx| {
                                     this.dialog = Some(Dialog::GameCheck { key: key.clone() });
                                     cx.notify();
                                 })),
@@ -713,7 +715,7 @@ impl Conn {
                             .child(strong(name, 13.5, t.t1).truncate())
                             .child(text(sub, 12., t.t3).truncate()),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.selected.clone_from(&key);
                         cx.notify();
                     }))
@@ -874,7 +876,7 @@ impl Conn {
             );
         if self.wanted.contains_key(&key) {
             header = header.child(
-                button(&t, "reset", "undo", "Neutral", Look::Quiet).on_click(cx.listener(
+                button(&t, "reset", "undo", "Neutral", Look::Quiet).on_press(cx.listener(
                     move |this, _, _, cx| {
                         this.propose(&reset_key, Limits::default());
                         cx.notify();
@@ -893,7 +895,7 @@ impl Conn {
                             if paused { "Resume" } else { "Pause" },
                             Look::Quiet,
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             let mut next = this.limits(&pause_key);
                             next.paused = !next.paused;
                             this.propose(&pause_key, next);
@@ -901,7 +903,7 @@ impl Conn {
                         })),
                     )
                     .child(
-                        button(&t, "close", "x_box", "Close app", Look::Quiet).on_click(
+                        button(&t, "close", "x_box", "Close app", Look::Quiet).on_press(
                             cx.listener(move |this, _, _, cx| {
                                 this.ask_close(&close_key);
                                 cx.notify();
@@ -911,7 +913,7 @@ impl Conn {
             }
             if enabled || kind == Kind::Game {
                 header = header.child(
-                    button(&t, "give-all", "bolt", "Give all", Look::Main).on_click(cx.listener(
+                    button(&t, "give-all", "bolt", "Give all", Look::Main).on_press(cx.listener(
                         move |this, _, _, cx| {
                             this.ask_give_all(&give_key);
                             cx.notify();

@@ -8,7 +8,7 @@ use gpui::{
 
 use super::theme::Theme;
 use super::widgets::{
-    Look, area, button, card, icon, net_rate, paint_area, rate, strong, text, tile,
+    Look, Press as _, area, button, card, icon, net_rate, paint_area, rate, strong, text, tile,
 };
 use super::{Conn, HISTORY, Metric, Page};
 
@@ -72,7 +72,7 @@ impl Conn {
             .cursor_pointer()
             .when(on, |el| el.border_color(t.acc))
             .hover(|s| s.bg(Theme::alpha(t.t1, 0.09)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_press(cx.listener(move |this, _, _, cx| {
                 this.metric = metric;
                 cx.notify();
             }))
@@ -265,7 +265,7 @@ impl Conn {
         };
         let given = chosen.is_some() && self.wanted.contains_key(super::OTHERS);
         let words = if app.kind == conn_core::Kind::Game {
-            "Anti-cheat protects this game, so Conn turns down the other apps and leaves the game alone."
+            "Anti-cheat game: Conn only turns down other apps."
         } else if given {
             "It runs at high priority and every other app is turned down."
         } else {
@@ -326,7 +326,7 @@ impl Conn {
         })
         .child(div().flex_1())
         .child(div().flex_rtl().flex_col().flex_none().child(if given {
-            button(&t, "stop-give", "power", "Stop giving all", Look::Quiet).on_click(cx.listener(
+            button(&t, "stop-give", "power", "Stop giving all", Look::Quiet).on_press(cx.listener(
                 |this, _, _, cx| {
                     this.all_off();
                     cx.notify();
@@ -340,7 +340,7 @@ impl Conn {
                 format!("Give all to {}", app.name),
                 Look::Main,
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_press(cx.listener(move |this, _, _, cx| {
                 this.ask_give_all(&key);
                 cx.notify();
             }))
@@ -364,7 +364,7 @@ impl Conn {
             .gap(px(14.))
             .px(px(20.))
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_press(cx.listener(|this, _, _, cx| {
                 this.open(Page::Safety);
                 cx.notify();
             }))
@@ -422,7 +422,7 @@ impl Conn {
                     .cursor_pointer()
                     .hover(|s| s.bg(Theme::alpha(t.t1, 0.07)))
                     .when(i > 0, |el| el.border_t_1().border_color(t.line))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.selected.clone_from(&key);
                         this.open(Page::Controls);
                         cx.notify();

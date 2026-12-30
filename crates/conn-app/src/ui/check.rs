@@ -8,9 +8,9 @@ use super::widgets::Mirror as _;
 use std::time::Instant;
 
 use conn_core::limits::{GPU_HIGH, GPU_LOW, GPU_NORMAL};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
-use super::widgets::{Look, button, strong, text};
+use super::widgets::{Look, Press as _, button, strong, text};
 use super::{Conn, OTHERS, Plan};
 
 /// Seconds to switch to the game, then to measure each side.
@@ -195,7 +195,7 @@ impl Conn {
                 .child(
                     button(&t, "check-stop", "x", "Stop the check", Look::Quiet)
                         .h(px(34.))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_press(cx.listener(|this, _, _, cx| {
                             this.stop_check();
                             cx.notify();
                         })),
@@ -241,7 +241,7 @@ impl Conn {
                 t.t3,
             ))
             .child(div().flex_rtl().justify_end().child(
-                button(&t, "check-done", "check", "Done", Look::Main).on_click(cx.listener(
+                button(&t, "check-done", "check", "Done", Look::Main).on_press(cx.listener(
                     |this, _, _, cx| {
                         this.check_report = None;
                         cx.notify();

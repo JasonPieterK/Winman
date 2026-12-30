@@ -11,7 +11,8 @@ use gpui::{
 
 use super::theme::Theme;
 use super::widgets::{
-    Look, area, button, card, gigabytes, icon, net_rate, rate, spaced, spark, strong, text,
+    Look, Press as _, area, button, card, gigabytes, icon, net_rate, rate, spaced, spark, strong,
+    text,
 };
 use super::{Conn, Dialog, Metric, Words};
 use crate::worker::Command;
@@ -520,7 +521,7 @@ impl Conn {
                     .w(px(128.))
                     .flex_none()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.settings.lanes_tall ^= 1 << number;
                         this.store_settings();
                         cx.notify();
@@ -678,7 +679,7 @@ impl Conn {
                             .id(("follow", i))
                             .cursor_pointer()
                             .when(on, |el| el.bg(t.well))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.follow = (!on).then(|| chosen.clone());
                                 cx.notify();
                             }))
@@ -904,7 +905,7 @@ impl Conn {
             .child(
                 button(&t, "history-folder", "folder", "Move folder", Look::Quiet)
                     .h(px(32.))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         this.input = this.settings.history_folder.clone();
                         this.dialog = Some(Dialog::Words(Words::HistoryFolder));
                         cx.notify();
@@ -947,7 +948,7 @@ impl Conn {
                 square
                     .bg(Theme::alpha(t.acc, 0.12 + 0.88 * share))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         // The graphs of the hour that was clicked.
                         let last = this.records.last().map_or(0, |r| r.time);
                         this.back = last.saturating_sub(time);
@@ -1046,7 +1047,7 @@ impl Conn {
             .gap(px(8.))
             .child(ranges)
             .child(
-                small("dates", "history", "Dates", false).on_click(cx.listener(
+                small("dates", "history", "Dates", false).on_press(cx.listener(
                     |this, _, _, cx| {
                         this.input.clear();
                         this.dialog = Some(Dialog::Words(Words::HistoryDates));
@@ -1055,7 +1056,7 @@ impl Conn {
                 )),
             )
             .child(
-                small("zoom-in", "search", "Zoom in", false).on_click(cx.listener(
+                small("zoom-in", "search", "Zoom in", false).on_press(cx.listener(
                     |this, _, _, cx| {
                         this.zoom(true);
                         cx.notify();
@@ -1063,7 +1064,7 @@ impl Conn {
                 )),
             )
             .child(
-                small("zoom-out", "layers", "Zoom out", false).on_click(cx.listener(
+                small("zoom-out", "layers", "Zoom out", false).on_press(cx.listener(
                     |this, _, _, cx| {
                         this.zoom(false);
                         cx.notify();
@@ -1071,7 +1072,7 @@ impl Conn {
                 )),
             )
             .child(
-                small("earlier", "undo", "Earlier", false).on_click(cx.listener(
+                small("earlier", "undo", "Earlier", false).on_press(cx.listener(
                     move |this, _, _, cx| {
                         let first = this.records.first().map_or(0, |r| r.time);
                         if this.range_end().saturating_sub(span) > first {
@@ -1085,14 +1086,14 @@ impl Conn {
             .child(
                 small("later", "chevron", "Later", false)
                     .when(self.back == 0, |el| el.opacity(0.4))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.back = this.back.saturating_sub(span / 2);
                         this.moment = None;
                         cx.notify();
                     })),
             )
             .child(
-                small("live", "bolt", "Live", self.back == 0).on_click(cx.listener(
+                small("live", "bolt", "Live", self.back == 0).on_press(cx.listener(
                     |this, _, _, cx| {
                         this.back = 0;
                         this.moment = None;
@@ -1103,7 +1104,7 @@ impl Conn {
             .child(div().flex_1());
         let chips = Metric::ALL.into_iter().enumerate().map(|(i, m)| {
             let on = self.lanes_off & (1 << i) == 0;
-            small_chip(&t, i, m.name(), on).on_click(cx.listener(move |this, _, _, cx| {
+            small_chip(&t, i, m.name(), on).on_press(cx.listener(move |this, _, _, cx| {
                 this.lanes_off ^= 1 << i;
                 cx.notify();
             }))
@@ -1119,7 +1120,7 @@ impl Conn {
                 .gap(px(8.))
                 .children(chips)
                 .child(
-                    small("overlay", "perf", "One graph", overlay).on_click(cx.listener(
+                    small("overlay", "perf", "One graph", overlay).on_press(cx.listener(
                         move |this, _, _, cx| {
                             this.overlay = !overlay;
                             cx.notify();
@@ -1130,14 +1131,14 @@ impl Conn {
                 .when_some(self.follow.clone(), |el, name| {
                     let wanted = name.clone();
                     el.child(text(format!("Following {name}"), 12.5, t.acct))
-                        .child(small("unfollow", "x", "Stop following", false).on_click(
+                        .child(small("unfollow", "x", "Stop following", false).on_press(
                             cx.listener(|this, _, _, cx| {
                                 this.follow = None;
                                 cx.notify();
                             }),
                         ))
                         .child(
-                            small("go-to", "processes", "Show in Processes", false).on_click(
+                            small("go-to", "processes", "Show in Processes", false).on_press(
                                 cx.listener(move |this, _, _, cx| {
                                     this.go_to(&wanted);
                                     cx.notify();
@@ -1146,7 +1147,7 @@ impl Conn {
                         )
                 })
                 .child(
-                    small("history-options", "gear", "Options", options).on_click(cx.listener(
+                    small("history-options", "gear", "Options", options).on_press(cx.listener(
                         move |this, _, _, cx| {
                             this.history_options = !options;
                             cx.notify();
@@ -1154,7 +1155,7 @@ impl Conn {
                     )),
                 )
                 .child(
-                    small("history-clear", "x_box", "Clear", false).on_click(cx.listener(
+                    small("history-clear", "x_box", "Clear", false).on_press(cx.listener(
                         |this, _, _, cx| {
                             this.dialog = Some(Dialog::ClearHistory);
                             cx.notify();
@@ -1162,7 +1163,7 @@ impl Conn {
                     )),
                 )
                 .child(
-                    small("heat", "layers", "Heat map", heat).on_click(cx.listener(
+                    small("heat", "layers", "Heat map", heat).on_press(cx.listener(
                         move |this, _, _, cx| {
                             this.heat = !heat;
                             cx.notify();
@@ -1170,7 +1171,7 @@ impl Conn {
                     )),
                 )
                 .child(
-                    small("history-csv", "download", "Export CSV", false).on_click(cx.listener(
+                    small("history-csv", "download", "Export CSV", false).on_press(cx.listener(
                         |this, _, _, cx| {
                             this.export_history();
                             cx.notify();

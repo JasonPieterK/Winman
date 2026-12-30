@@ -11,7 +11,7 @@ use gpui::{
 
 use super::processes::csv;
 use super::table::{Column, cell, empty, frame, row};
-use super::widgets::{Look, button, icon, net_rate, strong, text};
+use super::widgets::{Look, Press as _, button, icon, net_rate, strong, text};
 use super::{Conn, Dialog};
 
 const BY_APP: [Column; 6] = [
@@ -79,7 +79,7 @@ impl Conn {
                         .cursor_pointer()
                         .hover(|s| s.bg(t.badbg))
                         .child(icon("x", 14., t.t3))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.dialog = Some(Dialog::Cut(c));
                             cx.notify();
                         })),
@@ -153,7 +153,7 @@ impl Conn {
                     .child(cell(BY_APP[4]).child(text(found.1.to_string(), 13., t.t2)))
                     .child(cell(BY_APP[5]).child(text(found.2.len().to_string(), 13., t.t2)))
                     // Its own connections.
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.filter.clone_from(&wanted);
                         this.group_network = false;
                         cx.notify();
@@ -249,7 +249,7 @@ impl Conn {
                     .child(
                         button(&t, "network-csv", "download", "Export", Look::Quiet)
                             .h(px(36.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 let mut out = String::from("App,Protocol,Local,Remote,State\r\n");
                                 for c in &this.connections {
                                     out += &format!(

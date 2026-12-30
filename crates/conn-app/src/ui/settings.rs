@@ -12,7 +12,7 @@ const GUIDE: &str = include_str!("../../../../docs/CONN-APP.txt");
 
 use super::lang;
 use super::strip;
-use super::widgets::{Look, button, card, icon, strong, text};
+use super::widgets::{Look, Press as _, button, card, icon, strong, text};
 use super::{Conn, Dialog, Page};
 use crate::updater;
 use crate::worker::Command;
@@ -278,7 +278,7 @@ impl Conn {
                             .border_color(if on { t.acc } else { t.line })
                             .cursor_pointer()
                             .child(text(name, 12., if on { t.t1 } else { t.t3 }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_press(cx.listener(move |this, _, _, cx| {
                                 this.settings.monitor_off =
                                     super::processes::toggled(&this.settings.monitor_off, name, on);
                                 this.store_settings();
@@ -291,7 +291,7 @@ impl Conn {
                                 .p(px(3.))
                                 .cursor_pointer()
                                 .child(icon("upload", 12., t.t3))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_press(cx.listener(move |this, _, _, cx| {
                                     let mut names: Vec<&str> =
                                         super::mini::ordered(&this.settings.monitor_order)
                                             .iter()
@@ -400,7 +400,7 @@ impl Conn {
                         .border_color(if on { t.acc } else { t.line })
                         .cursor_pointer()
                         .child(text(name, 12., if on { t.t1 } else { t.t3 }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.settings.strip_off =
                                 super::processes::toggled(&this.settings.strip_off, name, on);
                             this.store_settings();
@@ -589,7 +589,7 @@ impl Conn {
             Look::Quiet,
         )
         .h(px(36.))
-        .on_click(cx.listener(|this, _, _, cx| {
+        .on_press(cx.listener(|this, _, _, cx| {
             this.dialog = Some(Dialog::Hotkey);
             cx.notify();
         }))
@@ -655,7 +655,7 @@ impl Conn {
         );
         let copy = button(&t, "set-ai-copy", "file", "Copy setup", Look::Quiet)
             .h(px(36.))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_press(cx.listener(|this, _, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(crate::mcp::setup()));
                 this.notice = Some("Setup copied. Paste it into your assistant.".to_owned());
                 cx.notify();
@@ -675,7 +675,7 @@ impl Conn {
         let part = |id: &'static str, glyph: &str, label: &'static str, on: bool| {
             button(&t, id, glyph, label, Look::Quiet)
                 .h(px(36.))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     this.send(Command::Helper(Some(on)));
                     cx.notify();
                 }))
@@ -798,7 +798,7 @@ impl Conn {
                     .border_color(if on { t.acc } else { t.line })
                     .cursor_pointer()
                     .child(text(name, 12.5, if on { t.t1 } else { t.t3 }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.settings.language = code.to_owned();
                         this.apply_language();
                         this.store_settings();
@@ -825,7 +825,7 @@ impl Conn {
                         Look::Quiet,
                     )
                     .h(px(36.))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_press(cx.listener(|this, _, _, cx| {
                         let code = match this.settings.language.as_str() {
                             "" => "en",
                             chosen => chosen,
@@ -839,7 +839,7 @@ impl Conn {
 
         let monitor = button(&t, "set-mini", "window", "Open", Look::Quiet)
             .h(px(36.))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_press(cx.listener(|this, _, _, cx| {
                 this.open_mini(cx);
             }))
             .into_any_element();
@@ -925,7 +925,7 @@ impl Conn {
                         .border_color(if on { t.acc } else { t.line })
                         .cursor_pointer()
                         .child(text(name, 12., if on { t.t1 } else { t.t3 }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.settings.overview_off =
                                 super::processes::toggled(&this.settings.overview_off, band, on);
                             this.store_settings();
@@ -1113,7 +1113,7 @@ impl Conn {
                 if on { Look::Main } else { Look::Quiet },
             )
             .h(px(36.))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_press(cx.listener(move |this, _, _, cx| {
                 this.send(Command::PowerPlan(id));
                 this.note("Changed the power plan");
                 cx.notify();
@@ -1138,7 +1138,7 @@ impl Conn {
                         if on { Look::Main } else { Look::Quiet },
                     )
                     .h(px(36.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.send(Command::GpuPower((percent < 100).then_some(mw)));
                         this.note("Changed the graphics power limit");
                         cx.notify();
@@ -1168,7 +1168,7 @@ impl Conn {
                         if on { Look::Main } else { Look::Quiet },
                     )
                     .h(px(36.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.send(Command::CpuCeiling((percent < 100).then_some(percent)));
                         this.note("Changed the processor ceiling");
                         cx.notify();
@@ -1237,20 +1237,20 @@ impl Conn {
                             "download",
                             if self.installed { "Install again" } else { "Install" },
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_press(cx.listener(|this, _, _, cx| {
                             this.install();
                             cx.notify();
                         })),
                     )
                     .child(
-                        small("remove-parts", "x_box", "Remove system parts").on_click(
+                        small("remove-parts", "x_box", "Remove system parts").on_press(
                             cx.listener(|this, _, _, cx| {
                                 this.dialog = Some(Dialog::RemoveParts);
                                 cx.notify();
                             }),
                         ),
                     )
-                    .child(small("data", "folder", "Open Conn's folder").on_click(
+                    .child(small("data", "folder", "Open Conn's folder").on_press(
                         cx.listener(|this, _, _, _cx| {
                             let folder = data_dir();
                             let _ = std::fs::create_dir_all(&folder);
@@ -1295,7 +1295,7 @@ impl Conn {
                     .child(
                         button(&t, "get-driver", "download", "Get the driver", Look::Quiet)
                             .h(px(36.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.dialog = Some(Dialog::GetDriver);
                                 cx.notify();
                             })),
@@ -1332,7 +1332,7 @@ impl Conn {
             button(&t, "update-check", "undo", "Check now", Look::Quiet)
                 .h(px(36.))
                 .when(!configured, |el| el.opacity(0.4))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     if configured {
                         this.update = updater::State::Checking;
                         this.send(Command::CheckUpdate {
@@ -1348,7 +1348,7 @@ impl Conn {
                 .child(
                     button(&t, "update-install", "download", "Update now", Look::Main)
                         .h(px(36.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.update = updater::State::Installing;
                             this.send(Command::InstallUpdate(release.clone()));
                             cx.notify();
@@ -1357,7 +1357,7 @@ impl Conn {
                 .child(
                     button(&t, "update-skip", "x", "Skip", Look::Quiet)
                         .h(px(36.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.settings.skipped.clone_from(&version);
                             this.update = updater::State::Idle;
                             this.store_settings();
@@ -1410,13 +1410,13 @@ impl Conn {
                 div()
                     .flex_rtl()
                     .gap(px(8.))
-                    .child(small("backup", "upload", "Export").on_click(cx.listener(
+                    .child(small("backup", "upload", "Export").on_press(cx.listener(
                         |this, _, _, cx| {
                             this.export_settings();
                             cx.notify();
                         },
                     )))
-                    .child(small("restore", "download", "Import").on_click(cx.listener(
+                    .child(small("restore", "download", "Import").on_press(cx.listener(
                         |this, _, _, cx| {
                             this.import_settings();
                             cx.notify();
@@ -1436,7 +1436,7 @@ impl Conn {
                 t.t2,
             ))
             .child(div().flex_rtl().child(
-                small("diagnostics", "save", "Copy a diagnostic summary").on_click(cx.listener(
+                small("diagnostics", "save", "Copy a diagnostic summary").on_press(cx.listener(
                     |this, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.diagnostics()));
                         this.notice = Some(
@@ -1453,21 +1453,21 @@ impl Conn {
                     .flex_wrap()
                     .gap(px(8.))
                     .child(
-                        small("source", "star", "Project page").on_click(cx.listener(
+                        small("source", "star", "Project page").on_press(cx.listener(
                             |this, _, _, cx| {
                                 this.open_link("https://github.com/JasonPieterK/conn");
                                 cx.notify();
                             },
                         )),
                     )
-                    .child(small("guide", "file", "User guide").on_click(cx.listener(
+                    .child(small("guide", "file", "User guide").on_press(cx.listener(
                         |this, _, _, cx| {
                             this.save_document("conn-guide.txt", GUIDE);
                             cx.notify();
                         },
                     )))
                     .child(
-                        small("report", "cpu", "Hardware report").on_click(cx.listener(
+                        small("report", "cpu", "Hardware report").on_press(cx.listener(
                             |this, _, _, cx| {
                                 let report = this.hardware_report();
                                 this.save_document("conn-hardware.txt", &report);
@@ -1475,7 +1475,7 @@ impl Conn {
                             },
                         )),
                     )
-                    .child(small("log", "folder", "Log").on_click(cx.listener(
+                    .child(small("log", "folder", "Log").on_press(cx.listener(
                         |this, _, _, _cx| {
                             let folder = data_dir();
                             let _ = std::fs::create_dir_all(&folder);
@@ -1483,7 +1483,7 @@ impl Conn {
                         },
                     )))
                     .child(
-                        small("website", "net", "Website and support").on_click(cx.listener(
+                        small("website", "net", "Website and support").on_press(cx.listener(
                             |this, _, _, cx| {
                                 if WEBSITE.starts_with("https://") {
                                     this.open_link(WEBSITE);
@@ -1577,7 +1577,7 @@ impl Conn {
                     .child(
                         button(&t, "windows-one", "window", "Open Windows' one", Look::Quiet)
                             .h(px(36.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 this.open_windows_taskmgr();
                                 cx.notify();
                             })),
@@ -1589,7 +1589,7 @@ impl Conn {
                 div().flex_rtl().child(
                     button(&t, "taskmgr-recover", "save", "Save a recovery file", Look::Quiet)
                         .h(px(36.))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_press(cx.listener(|this, _, _, cx| {
                             this.save_document("Restore Task Manager.cmd", RECOVERY);
                             cx.notify();
                         })),

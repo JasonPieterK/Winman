@@ -3,9 +3,9 @@
 use super::widgets::Mirror as _;
 use conn_core::Limits;
 use conn_core::saved::{self, Saved};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
-use super::widgets::{Look, button, icon, text};
+use super::widgets::{Look, Press as _, button, icon, text};
 use super::{Conn, OTHERS};
 
 impl Conn {
@@ -96,7 +96,7 @@ impl Conn {
             .child(text(words, 13., t.t2).flex_1().min_w_0().truncate());
         if differs {
             let key = owned.clone();
-            strip = strip.child(small("save", "save", "Save").on_click(cx.listener(
+            strip = strip.child(small("save", "save", "Save").on_press(cx.listener(
                 move |this, _, _, cx| {
                     this.save_values(&key);
                     cx.notify();
@@ -107,7 +107,7 @@ impl Conn {
             if s.limits != now {
                 let key = owned.clone();
                 let limits = s.limits.clone();
-                strip = strip.child(small("use", "play", "Use").on_click(cx.listener(
+                strip = strip.child(small("use", "play", "Use").on_press(cx.listener(
                     move |this, _, _, cx| {
                         this.propose(&key, limits.clone());
                         cx.notify();
@@ -127,7 +127,7 @@ impl Conn {
                             "On at start: no"
                         },
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         if let Some(s) = this.saved.get_mut(&key) {
                             s.at_start = !s.at_start;
                         }
@@ -136,7 +136,7 @@ impl Conn {
                         cx.notify();
                     })),
                 )
-                .child(small("forget", "trash", "Forget").on_click(cx.listener(
+                .child(small("forget", "trash", "Forget").on_press(cx.listener(
                     move |this, _, _, cx| {
                         this.saved.remove(&owned);
                         this.store_saved();

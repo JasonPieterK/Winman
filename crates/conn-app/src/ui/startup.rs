@@ -9,7 +9,7 @@ use gpui::{
 use super::processes::csv;
 use super::table::{Column, cell, empty, frame, row};
 use super::theme::Theme;
-use super::widgets::{Look, button, icon, strong, text};
+use super::widgets::{Look, Press as _, button, icon, strong, text};
 use super::{Conn, Dialog};
 
 const COLUMNS: [Column; 5] = [
@@ -47,7 +47,7 @@ impl Conn {
             .when(locked, |el| el.opacity(0.4))
             .when(!locked, |el| {
                 el.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         this.do_startup(place, &name, !on);
                         cx.notify();
                     }))
@@ -63,7 +63,7 @@ impl Conn {
                 .cursor_pointer()
                 .hover(|s| s.bg(Theme::alpha(t.bad, 0.25)))
                 .child(icon("trash", 15., t.t3))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_press(cx.listener(move |this, _, _, cx| {
                     this.dialog = Some(Dialog::DeleteStartup {
                         place,
                         name: gone.clone(),
@@ -157,7 +157,7 @@ impl Conn {
                     .child(
                         button(&t, "startup-csv", "download", "Export", Look::Quiet)
                             .h(px(36.))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_press(cx.listener(|this, _, _, cx| {
                                 let mut out = String::from("Name,From,On,Command\r\n");
                                 for i in &this.startup {
                                     out += &format!(

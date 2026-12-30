@@ -4,7 +4,7 @@ use super::widgets::Mirror as _;
 use conn_core::limits::{CPU_FLOOR, OTHERS_CPU_FLOOR, RAM_FLOOR};
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
-use super::widgets::{Look, button, card, gigabytes, icon, strong, text, tile};
+use super::widgets::{Look, Press as _, button, card, gigabytes, icon, strong, text, tile};
 use super::{Conn, Dialog};
 use crate::worker::Command;
 
@@ -49,7 +49,7 @@ impl Conn {
                             if off { Look::Main } else { Look::Quiet },
                         )
                         .h(px(36.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.ask_guard(off);
                             cx.notify();
                         })),
@@ -79,7 +79,7 @@ impl Conn {
                             if ends { Look::Danger } else { Look::Quiet },
                         )
                         .h(px(36.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_press(cx.listener(move |this, _, _, cx| {
                             this.settings.guard_end = !ends;
                             this.send(Command::GuardEnds(!ends));
                             this.store_settings();
@@ -165,7 +165,7 @@ impl Conn {
                     )),
             )
             .child(div().flex_rtl().child(
-                button(&t, "safety-off", "power", "ALL OFF now", Look::Danger).on_click(
+                button(&t, "safety-off", "power", "ALL OFF now", Look::Danger).on_press(
                     cx.listener(|this, _, _, cx| {
                         this.all_off();
                         cx.notify();
@@ -232,7 +232,7 @@ impl Conn {
                         },
                         Look::Main,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_press(cx.listener(move |this, _, _, cx| {
                         if !running {
                             this.dialog = Some(Dialog::SelfTest);
                             cx.notify();

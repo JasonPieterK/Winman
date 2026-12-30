@@ -11,7 +11,7 @@ use gpui::{
 
 use super::theme::Theme;
 use super::widgets::{
-    Look, area, button, card, gigabytes, icon, net_rate, rate, spaced, strong, text,
+    Look, Press as _, area, button, card, gigabytes, icon, net_rate, rate, spaced, strong, text,
 };
 use super::{Conn, Dialog, Metric, Words};
 use crate::worker::Command;
@@ -117,7 +117,7 @@ impl Conn {
         let step = |id: &'static str, glyph: &'static str, label: &'static str, down: bool| {
             let key = key.clone();
             let keys = keys.clone();
-            small(id, glyph, label).on_click(cx.listener(move |this, _, _, cx| {
+            small(id, glyph, label).on_press(cx.listener(move |this, _, _, cx| {
                 let mut keys = keys.clone();
                 if let Some(at) = keys.iter().position(|k| *k == key) {
                     let to = if down {
@@ -140,14 +140,14 @@ impl Conn {
             .gap(px(6.))
             .child(step("device-up", "upload", "Move up", false))
             .child(step("device-down", "down", "Move down", true))
-            .child(small("device-name", "save", "Rename").on_click(cx.listener(
+            .child(small("device-name", "save", "Rename").on_press(cx.listener(
                 move |this, _, _, cx| {
                     this.input = this.device_name(&rename).unwrap_or_default();
                     this.dialog = Some(Dialog::Words(Words::DeviceName(rename.clone())));
                     cx.notify();
                 },
             )))
-            .child(small("device-hide", "x_box", "Hide").on_click(cx.listener(
+            .child(small("device-hide", "x_box", "Hide").on_press(cx.listener(
                 move |this, _, _, cx| {
                     this.settings.hidden_devices =
                         super::processes::toggled(&this.settings.hidden_devices, &hide, true)
@@ -157,7 +157,7 @@ impl Conn {
                 },
             )))
             .child(
-                small("copy-specs", "save", "Copy specs").on_click(cx.listener(
+                small("copy-specs", "save", "Copy specs").on_press(cx.listener(
                     |this, _, _, cx| {
                         let all = this
                             .this_pc()
@@ -172,7 +172,7 @@ impl Conn {
                 )),
             )
             .child(
-                small("device-csv", "download", "Export CSV").on_click(cx.listener(
+                small("device-csv", "download", "Export CSV").on_press(cx.listener(
                     |this, _, _, cx| {
                         this.export_machine();
                         cx.notify();
@@ -184,7 +184,7 @@ impl Conn {
         {
             let words = adapter.addresses.join(", ");
             row = row.child(
-                small("copy-address", "save", "Copy addresses").on_click(cx.listener(
+                small("copy-address", "save", "Copy addresses").on_press(cx.listener(
                     move |this, _, _, cx| {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.clone()));
                         this.notice = Some("Copied.".to_owned());
@@ -303,7 +303,7 @@ impl Conn {
                 Theme::alpha(t.acc, 0.18),
                 t.acc,
             )))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_press(cx.listener(move |this, _, _, cx| {
                 this.device = device.clone();
                 cx.notify();
             }))
@@ -808,7 +808,7 @@ impl Conn {
                     button(&t, "show-devices", "layers", "Show hidden", Look::Quiet)
                         .h(px(32.))
                         .flex_none()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_press(cx.listener(|this, _, _, cx| {
                             this.settings.hidden_devices.clear();
                             this.store_settings();
                             cx.notify();
@@ -845,7 +845,7 @@ impl Conn {
         let retry = (!m.skipped.is_empty()).then(|| {
             button(&t, "retry-probes", "undo", "Read them again", Look::Quiet)
                 .h(px(30.))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_press(cx.listener(|this, _, _, cx| {
                     this.send(Command::RetryProbes);
                     cx.notify();
                 }))
