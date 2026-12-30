@@ -116,6 +116,10 @@ pub enum Col {
     OtherBytes,
     PeakThreads,
     GpuMemory,
+    GpuEngine,
+    NpuEngine,
+    ReadRate,
+    WriteRate,
     Receiving,
     Sending,
     Loopback,
@@ -124,7 +128,7 @@ pub enum Col {
 }
 
 /// Every column after the name, in the order they are shown.
-const COLUMNS: [(Col, &str, f32); 59] = [
+const COLUMNS: [(Col, &str, f32); 63] = [
     (Col::Count, "Processes", 84.),
     (Col::Pid, "PID", 70.),
     (Col::User, "User", 110.),
@@ -178,6 +182,10 @@ const COLUMNS: [(Col, &str, f32); 59] = [
     (Col::OtherBytes, "Other bytes", 108.0),
     (Col::PeakThreads, "Peak threads", 108.0),
     (Col::GpuMemory, "GPU memory", 108.0),
+    (Col::GpuEngine, "GPU engine", 100.0),
+    (Col::NpuEngine, "NPU engine", 100.0),
+    (Col::ReadRate, "Read speed", 100.0),
+    (Col::WriteRate, "Write speed", 100.0),
     (Col::Receiving, "Receiving", 100.0),
     (Col::Sending, "Sending", 100.0),
     (Col::Loopback, "Loopback", 100.0),
@@ -405,6 +413,10 @@ fn value(row: &Row, column: Col) -> String {
         Col::OtherBytes => gigabytes(info.counters.other_bytes),
         Col::PeakThreads => number(u64::from(info.counters.peak_threads)),
         Col::GpuMemory => info.gpu_memory.map_or_else(|| "n/a".into(), gigabytes),
+        Col::GpuEngine => info.gpu_engine.clone(),
+        Col::NpuEngine => info.npu_engine.clone(),
+        Col::ReadRate => speed(info.read_rate),
+        Col::WriteRate => speed(info.write_rate),
         Col::Receiving => row.net.map_or_else(String::new, |n| speed(n.0)),
         Col::Sending => row.net.map_or_else(String::new, |n| speed(n.1)),
         Col::Loopback => row.net.map_or_else(String::new, |n| speed(n.2)),
@@ -436,6 +448,8 @@ fn amount(row: &Row, column: Col) -> Option<f64> {
         Col::OtherBytes => exact(c.other_bytes),
         Col::PeakThreads => exact(u64::from(c.peak_threads)),
         Col::GpuMemory => exact(row.info.gpu_memory.unwrap_or(0)),
+        Col::ReadRate => exact(row.info.read_rate),
+        Col::WriteRate => exact(row.info.write_rate),
         Col::Receiving => exact(row.net.map_or(0, |n| n.0)),
         Col::Sending => exact(row.net.map_or(0, |n| n.1)),
         Col::Loopback => exact(row.net.map_or(0, |n| n.2)),
@@ -467,6 +481,9 @@ fn order(a: &Row, b: &Row, column: Col) -> Ordering {
         Col::PageFaults => b.info.page_faults.cmp(&a.info.page_faults),
         Col::ReadTotal => b.info.read.cmp(&a.info.read),
         Col::WrittenTotal => b.info.written.cmp(&a.info.written),
+        Col::ReadRate => b.info.read_rate.cmp(&a.info.read_rate),
+        Col::WriteRate => b.info.write_rate.cmp(&a.info.write_rate),
+        Col::GpuMemory => b.info.gpu_memory.cmp(&a.info.gpu_memory),
         Col::Status => b.info.hung.cmp(&a.info.hung),
         Col::Npu => b
             .info
@@ -597,6 +614,18 @@ impl Conn {
         sum.peak = found.iter().map(|i| i.peak).sum();
         sum.page_faults = found.iter().map(|i| i.page_faults).sum();
         sum.read = found.iter().map(|i| i.read).sum();
+        sum.read_rate = found.iter().map(|i| i.read_rate).sum();
+        sum.write_rate = found.iter().map(|i| i.write_rate).sum();
+        sum.gpu_engine = found
+            .iter()
+            .map(|i| i.gpu_engine.clone())
+            .find(|e| !e.is_empty())
+            .unwrap_or_default();
+        sum.npu_engine = found
+            .iter()
+            .map(|i| i.npu_engine.clone())
+            .find(|e| !e.is_empty())
+            .unwrap_or_default();
         sum.written = found.iter().map(|i| i.written).sum();
         sum.hung = found.iter().any(|i| i.hung);
         sum.npu = found

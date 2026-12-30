@@ -60,6 +60,13 @@ pub struct Info {
     /// Bytes since it started.
     pub read: u64,
     pub written: u64,
+    /// Bytes a second, since the last look.
+    pub read_rate: u64,
+    pub write_rate: u64,
+    /// The kind of graphics engine it keeps busiest ("3D"), empty when idle.
+    pub gpu_engine: String,
+    /// The same for the neural processor.
+    pub npu_engine: String,
     /// Its window has stopped answering.
     pub hung: bool,
     /// Use of the neural processor, percent, on PCs that have one.

@@ -99,6 +99,8 @@ pub struct Sampler {
     /// Each program's use of the neural processor, from the last reading.
     #[cfg(windows)]
     npu_by_pid: HashMap<u32, f32>,
+    engine_by_pid: HashMap<u32, String>,
+    npu_engine_by_pid: HashMap<u32, String>,
     #[cfg(windows)]
     vram_by_pid: HashMap<u32, u64>,
     /// The last power and idle readings, for the Performance page.
@@ -158,6 +160,8 @@ impl Sampler {
             gpu: crate::win::gpu::GpuCounters::open(),
             #[cfg(windows)]
             npu_by_pid: HashMap::new(),
+            engine_by_pid: HashMap::new(),
+            npu_engine_by_pid: HashMap::new(),
             #[cfg(windows)]
             vram_by_pid: HashMap::new(),
             #[cfg(windows)]
@@ -402,6 +406,16 @@ impl Sampler {
                 info.npu = Some(self.npu_by_pid.get(pid).copied().unwrap_or(0.0));
             }
         }
+        for (pid, info) in &mut found {
+            if let Some(process) = self.system.process(sysinfo::Pid::from_u32(*pid)) {
+                // What the last reading counted, over the time it covered.
+                let io = process.disk_usage();
+                info.read_rate = (io.read_bytes as f64 / self.seconds) as u64;
+                info.write_rate = (io.written_bytes as f64 / self.seconds) as u64;
+            }
+            info.gpu_engine = self.engine_by_pid.get(pid).cloned().unwrap_or_default();
+            info.npu_engine = self.npu_engine_by_pid.get(pid).cloned().unwrap_or_default();
+        }
         found
     }
 
@@ -489,6 +503,8 @@ impl Sampler {
             reading.vram_total = counters.vram_total;
             gpu_by_pid = sample.by_pid;
             self.vram_by_pid = sample.vram_by_pid;
+            self.engine_by_pid = sample.engine_by_pid;
+            self.npu_engine_by_pid = sample.npu_engine_by_pid;
             (reading.npu, self.npu_by_pid) = match sample.npu {
                 Some((total, by_pid)) => (Some(total), by_pid),
                 None => (None, HashMap::new()),

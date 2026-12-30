@@ -17,6 +17,10 @@ pub struct GpuSample {
     /// Each kind of engine ("3D", "Copy", "VideoDecode") and how busy.
     pub engines: Vec<(String, f32)>,
     pub by_pid: HashMap<u32, f32>,
+    /// The kind of engine each program keeps busiest.
+    pub engine_by_pid: HashMap<u32, String>,
+    /// The same on the neural processor.
+    pub npu_engine_by_pid: HashMap<u32, String>,
     /// Dedicated GPU memory in use, bytes.
     pub vram: Option<u64>,
     /// Each program's own graphics memory, bytes.
@@ -132,9 +136,27 @@ impl GpuCounters {
             .map(|(k, v)| (k.to_owned(), v as f32))
             .collect();
         let mut by_pid: HashMap<u32, f32> = HashMap::new();
-        for ((pid, _), value) in by_pid_engine {
+        let mut engine_by_pid: HashMap<u32, String> = HashMap::new();
+        let mut npu_engine_by_pid: HashMap<u32, String> = HashMap::new();
+        let mut busiest: HashMap<(u32, bool), f64> = HashMap::new();
+        let npu_tag = self.npu.as_ref().map(|(_, tag)| tag.as_str());
+        for ((pid, engine), value) in by_pid_engine {
             let best = by_pid.entry(pid).or_default();
             *best = best.max(value.min(100.0) as f32);
+            let npu = npu_tag.is_some_and(|tag| engine.contains(tag));
+            let most = busiest.entry((pid, npu)).or_default();
+            if value > *most
+                && let Some((_, kind)) = engine.split_once("engtype_")
+                && !kind.is_empty()
+            {
+                *most = value;
+                let names = if npu {
+                    &mut npu_engine_by_pid
+                } else {
+                    &mut engine_by_pid
+                };
+                names.insert(pid, kind.to_owned());
+            }
         }
         let vram = values(self.memory).map(|v| v.iter().map(|(_, b)| *b as u64).sum());
         let npu = self.npu.as_ref().map(|(_, tag)| {
@@ -172,6 +194,8 @@ impl GpuCounters {
             }
         }
         Some(GpuSample {
+            engine_by_pid,
+            npu_engine_by_pid,
             vram_by_pid,
             engines: kinds,
             npu,

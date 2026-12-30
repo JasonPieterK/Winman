@@ -29,9 +29,10 @@ use windows::Win32::System::Threading::{
     OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, ProcessMemoryPriority,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible,
+    EnumWindows, FindWindowExW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsWindowVisible,
 };
-use windows::core::{BOOL, HSTRING, PWSTR};
+use windows::core::{BOOL, HSTRING, PWSTR, w};
 
 use crate::procs::Info;
 use crate::win::signature::Signed;
@@ -84,6 +85,17 @@ fn titles() -> HashMap<u32, (Vec<String>, bool)> {
                 let length = GetWindowTextW(window, &mut title);
                 let mut pid = 0;
                 GetWindowThreadProcessId(window, Some(&mut pid));
+                // A Store app's window belongs to a shared frame program; the
+                // app itself owns the window inside it.
+                if let Ok(inner) =
+                    FindWindowExW(Some(window), None, w!("Windows.UI.Core.CoreWindow"), None)
+                {
+                    let mut inside = 0;
+                    GetWindowThreadProcessId(inner, Some(&mut inside));
+                    if inside != 0 {
+                        pid = inside;
+                    }
+                }
                 if length > 0 {
                     // The pointer is the map passed to `EnumWindows` below.
                     let list = &mut *(list.0 as *mut HashMap<u32, (Vec<String>, bool)>);
