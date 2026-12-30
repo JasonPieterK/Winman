@@ -164,6 +164,8 @@ jobs:
           CODESIGN_PFX: ${{ secrets.CODESIGN_PFX_BASE64 }}
           CODESIGN_PASSWORD: ${{ secrets.CODESIGN_PASSWORD }}
         run: |
+          # Logs cannot always be read, so a failure names itself.
+          trap { Write-Output "::error::installer step, line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"; exit 1 }
           $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (-not (Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
           $programs = @(Get-ChildItem app\*.exe | ForEach-Object FullName)
@@ -176,12 +178,13 @@ jobs:
 
           # The winget files for this installer, ready apart from the address.
           ./packaging/winget.ps1 -Version $version -Installer installer\conn-setup.exe -Out installer\winget
-          if (Get-Command winget -ErrorAction SilentlyContinue) {
+          # winget may be listed on a build machine and still not start there.
+          try {
             ./packaging/winget.ps1 -Version $version -Installer installer\conn-setup.exe -Out winget-check -Url https://example.com/conn-setup.exe
             $checked = winget validate --manifest winget-check --disable-interactivity | Out-String
-            Write-Output "::notice::winget validate ended with $LASTEXITCODE $($checked -replace '\s+', ' ')"
-          } else {
-            Write-Output "::notice::winget is not on this machine, so the manifests were not validated"
+            Write-Output "::warning::winget validate ended with $LASTEXITCODE $($checked -replace '\s+', ' ')"
+          } catch {
+            Write-Output "::warning::winget could not check the manifests: $($_.Exception.Message)"
           }
 
           $folder = "$env:LOCALAPPDATA\Programs\Conn"
@@ -227,6 +230,8 @@ jobs:
           $share = [int](100 * $dark / $all)
           Write-Output "::notice::installer window ${w}x${h}, $share% dark, $($colors.Count) colours"
           if ($share -lt 50 -or $colors.Count -lt 8) { Write-Output "::error::the installer window does not look like Conn's"; exit 1 }
+          # winget's own exit code is not this step's.
+          exit 0
       - uses: actions/upload-artifact@v7
         with:
           name: conn-setup
