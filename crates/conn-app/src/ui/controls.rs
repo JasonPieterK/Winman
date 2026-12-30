@@ -153,7 +153,9 @@ impl Conn {
         };
         let at = self.position(lever, &shown);
         let changed = at < 0.995;
-        let fill = if changed { t.acc } else { t.c3 };
+        // With no cap the lever looks off: no fill, a hollow knob.
+        let off = !changed;
+        let clear = Theme::alpha(t.t1, 0.0);
         let dragging = matches!(self.drag, Some((l, _)) if l == lever);
 
         let entity = cx.entity();
@@ -217,7 +219,7 @@ impl Conn {
             .left_0()
             .right_0()
             .rounded(px(24.))
-            .bg(fill)
+            .bg(if off { clear } else { t.acc.into() })
             .flex_rtl()
             .justify_center()
             .child(
@@ -227,7 +229,13 @@ impl Conn {
                     .flex_rtl()
                     .items_center()
                     .justify_center()
-                    .child(icon(glyph, 17., t.accink)),
+                    .when(off, |el| {
+                        el.rounded_full()
+                            .border_2()
+                            .border_color(t.line)
+                            .bg(t.solid)
+                    })
+                    .child(icon(glyph, 17., if off { t.t3 } else { t.accink })),
             );
         let height = move |v: f32| px(KNOB + v * (TRACK - KNOB - 6.));
         // Under the pointer it follows at once; otherwise it glides to its place.
@@ -256,7 +264,11 @@ impl Conn {
                     .child(icon(glyph, 15., t.acct))
                     .child(strong(name, 13.5, t.t1)),
             )
-            .child(strong(self.lever_value(lever, &shown), 22., t.t1))
+            .child(strong(
+                self.lever_value(lever, &shown),
+                22.,
+                if off { t.t3 } else { t.t1 },
+            ))
             .child(self.badge(level))
             .child(
                 div()

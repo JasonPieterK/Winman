@@ -1378,6 +1378,68 @@ impl Conn {
         )
     }
 
+    pub(super) fn columns_open(&self) -> bool {
+        self.page == super::Page::Processes && self.panel == Panel::Columns
+    }
+
+    /// The column choices, over the page. A click outside or Esc closes them.
+    pub(super) fn columns_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.columns_open() {
+            return None;
+        }
+        let t = self.theme;
+        let body = self.panel_row(cx)?;
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.panel = Panel::None;
+            cx.notify();
+        };
+        let done = button(&t, "columns-done", "check", "Done", Look::Quiet)
+            .h(px(32.))
+            .on_press(cx.listener(move |this, _, _, cx| close(this, cx)));
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex_rtl()
+                .items_center()
+                .justify_center()
+                .bg(t.veil)
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| close(this, cx)),
+                )
+                .child(
+                    div()
+                        .id("columns-popup")
+                        .track_focus(&self.dialog_focus)
+                        .w(px(760.))
+                        .max_h(gpui::relative(0.86))
+                        .overflow_y_scroll()
+                        .flex_rtl()
+                        .flex_col()
+                        .gap(px(12.))
+                        .p(px(20.))
+                        .rounded(px(24.))
+                        .bg(t.solid)
+                        .border_1()
+                        .border_color(t.line)
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex_rtl()
+                                .items_center()
+                                .child(strong("Columns", 20., t.t1).flex_1())
+                                .child(done),
+                        )
+                        .child(body),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn panel_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let strip = || {
@@ -2303,7 +2365,12 @@ impl Conn {
             }))
             .child(self.toolbar(cx))
             .children(self.suggestions(cx))
-            .children(self.panel_row(cx))
+            // Columns opens as a popup over the page; Tools stays a row.
+            .children(
+                (self.panel == Panel::Tools)
+                    .then(|| self.panel_row(cx))
+                    .flatten(),
+            )
             .child(
                 div()
                     .flex_rtl()

@@ -78,18 +78,22 @@ pub enum Page {
 }
 
 impl Page {
+    /// In the order shown, grouped: control, watch, manage, settings.
     const ALL: [Page; 10] = [
         Page::Overview,
         Page::Controls,
-        Page::Processes,
         Page::Safety,
+        Page::Processes,
         Page::Performance,
+        Page::History,
         Page::Services,
         Page::Startup,
         Page::Network,
-        Page::History,
         Page::Settings,
     ];
+
+    /// The places in `ALL` where a new group starts.
+    const GROUPS: [usize; 3] = [3, 6, 9];
 
     fn watch(self) -> Watch {
         match self {
@@ -1656,7 +1660,8 @@ impl Conn {
                 } else {
                     window.focus_next(cx);
                 }
-                if self.dialog.is_none() || self.dialog_focus.contains_focused(window, cx) {
+                let held = self.dialog.is_some() || self.columns_open();
+                if !held || self.dialog_focus.contains_focused(window, cx) {
                     break;
                 }
             }
@@ -1717,7 +1722,9 @@ impl Conn {
             return;
         }
         if key == "escape" {
-            if self.dialog.take().is_none() {
+            if self.dialog.take().is_none()
+                && std::mem::take(&mut self.panel) == processes::Panel::None
+            {
                 let nothing = self.filter.is_empty() && self.picked.is_none();
                 self.remember_search();
                 self.filter.clear();
@@ -1817,6 +1824,10 @@ impl Conn {
             (58., 6.)
         };
         let at = Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0);
+        // The room a line between two groups takes, under the item's gap.
+        let line = 1. + gap;
+        let before = Page::GROUPS.iter().filter(|g| **g <= at).count();
+        let top = at as f32 * (high + gap) + before as f32 * line;
         let highlight = div()
             .absolute()
             .left(px(7.))
@@ -1824,8 +1835,8 @@ impl Conn {
             .h(px(high))
             .rounded(px(16.))
             .bg(t.pill)
-            .with_spring("nav-glide", theme::glide().to(at as f32), move |el, v| {
-                el.top(px(v * (high + gap)))
+            .with_spring("nav-glide", theme::glide().to(top), move |el, v| {
+                el.top(px(v))
             });
         let items = Page::ALL.into_iter().enumerate().map(|(i, page)| {
             let ink = if page == self.page { t.pill_ink } else { t.t2 };
@@ -1854,6 +1865,17 @@ impl Conn {
                     this.open(page);
                     cx.notify();
                 }))
+        });
+        let items = items.enumerate().flat_map(|(i, item)| {
+            let divider = Page::GROUPS.contains(&i).then(|| {
+                div()
+                    .h(px(1.))
+                    .mx(px(18.))
+                    .mb(px(gap))
+                    .bg(t.line)
+                    .into_any_element()
+            });
+            divider.into_iter().chain([item.into_any_element()])
         });
         card(&t)
             .w(px(86.))
@@ -1900,6 +1922,12 @@ impl Conn {
                     this.open(page);
                     cx.notify();
                 }))
+        });
+        let items = items.enumerate().flat_map(|(i, item)| {
+            let divider = Page::GROUPS
+                .contains(&i)
+                .then(|| div().w(px(1.)).my(px(6.)).bg(t.line).into_any_element());
+            divider.into_iter().chain([item.into_any_element()])
         });
         card(&t)
             .flex_none()
@@ -2266,7 +2294,7 @@ impl Conn {
             return Some(self.first_run(cx));
         }
         if self.dialog.is_none() {
-            return self.check_sheet(cx);
+            return self.check_sheet(cx).or_else(|| self.columns_popup(cx));
         }
         let dialog = self.dialog.as_ref()?;
         if matches!(dialog, Dialog::Hotkey) {

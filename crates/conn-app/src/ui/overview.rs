@@ -238,7 +238,7 @@ impl Conn {
         let mut body = card(&t)
             .w(px(300.))
             .p(px(if tight { 16. } else { 20. }))
-            .gap(px(if tight { 10. } else { 14. }))
+            .gap(px(if tight { 10. } else { 12. }))
             .flex_1()
             .min_h_0()
             .overflow_hidden();
@@ -295,14 +295,9 @@ impl Conn {
                 .child(self.app_tile(&app.key, 48.))
                 .child(strong(app.name.clone(), 26., t.t1).min_w_0().truncate()),
         )
-        // The words give way first, so the button below is never cut off.
+        // A short window leaves the words out whole, never half a line.
         .when(!tight, |el| {
-            el.child(
-                div()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(text(words, 13.5, t.t2)),
-            )
+            el.child(div().flex_none().child(text(words, 13.5, t.t2)))
         })
         .when(!tight, |el| {
             el.child(
@@ -324,27 +319,33 @@ impl Conn {
                     )),
             )
         })
-        .child(div().flex_1())
-        .child(div().flex_rtl().flex_col().flex_none().child(if given {
-            button(&t, "stop-give", "power", "Stop giving all", Look::Quiet).on_press(cx.listener(
-                |this, _, _, cx| {
-                    this.all_off();
-                    cx.notify();
-                },
-            ))
-        } else {
-            button(
-                &t,
-                "give",
-                "bolt",
-                format!("Give all to {}", app.name),
-                Look::Main,
-            )
-            .on_press(cx.listener(move |this, _, _, cx| {
-                this.ask_give_all(&key);
-                cx.notify();
-            }))
-        }))
+        .child(
+            div()
+                .flex_rtl()
+                .flex_col()
+                .flex_none()
+                .mt_auto()
+                .child(if given {
+                    button(&t, "stop-give", "power", "Stop giving all", Look::Quiet).on_press(
+                        cx.listener(|this, _, _, cx| {
+                            this.all_off();
+                            cx.notify();
+                        }),
+                    )
+                } else {
+                    button(
+                        &t,
+                        "give",
+                        "bolt",
+                        format!("Give all to {}", app.name),
+                        Look::Main,
+                    )
+                    .on_press(cx.listener(move |this, _, _, cx| {
+                        this.ask_give_all(&key);
+                        cx.notify();
+                    }))
+                }),
+        )
         .into_any_element()
     }
 
