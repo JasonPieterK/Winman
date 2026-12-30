@@ -576,12 +576,12 @@ fn windows_own_files_count_as_signed() {
     // Signed by catalog, not inside the file.
     for file in ["notepad.exe", "cmd.exe"] {
         assert_eq!(
-            check(&system.join(file).display().to_string()),
+            check(&system.join(file).display().to_string()).0,
             Signed::Yes,
             "{file}"
         );
     }
     // This test program is nobody's.
     let own = std::env::current_exe().unwrap().display().to_string();
-    assert_eq!(check(&own), Signed::No);
+    assert_eq!(check(&own).0, Signed::No);
 }
