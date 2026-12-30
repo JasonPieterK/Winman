@@ -251,6 +251,8 @@ enum Dialog {
         name: String,
     },
     RestartExplorer,
+    /// Take out everything Conn put into Windows.
+    RemoveParts,
     Run {
         /// 0 ordinary, 1 administrator, 2 SYSTEM, 3 TrustedInstaller.
         who: u8,
@@ -1350,6 +1352,11 @@ impl Conn {
             }
             Some(Dialog::GameCheck { key }) => self.start_check(&key),
             Some(Dialog::GetDriver) => self.open_link(DRIVER_PAGE),
+            Some(Dialog::RemoveParts) => {
+                self.set_at_sign_in(false);
+                self.send(Command::Helper(Some(false)));
+                self.set_taskmgr(false);
+            }
             Some(Dialog::End { pids, name }) => {
                 self.note(&format!("Ended {name}"));
                 self.picked = None;
@@ -2322,6 +2329,16 @@ impl Conn {
                 ],
                 "A limit that is too hard can freeze the PC and nothing will lift it for you. You may have to hold the power button and lose unsaved work.",
                 "Turn it off",
+            ),
+            Dialog::RemoveParts => (
+                "Remove Conn's system parts?".to_owned(),
+                vec![
+                    row("x_box", "Background service", "Removed"),
+                    row("x_box", "Task Manager", "Windows' own again"),
+                    row("x_box", "Start at sign in", "Off"),
+                ],
+                "Your settings and history stay. Removing the service needs administrator rights.",
+                "Remove them",
             ),
             Dialog::Cut(connection) => (
                 "Cut this connection?".to_owned(),

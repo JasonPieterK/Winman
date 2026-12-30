@@ -1078,6 +1078,14 @@ impl Conn {
                             cx.notify();
                         })),
                     )
+                    .child(
+                        small("remove-parts", "x_box", "Remove system parts").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.dialog = Some(Dialog::RemoveParts);
+                                cx.notify();
+                            }),
+                        ),
+                    )
                     .child(small("data", "folder", "Open Conn's folder").on_click(
                         cx.listener(|this, _, _, _cx| {
                             let folder = data_dir();
@@ -1425,7 +1433,7 @@ impl Conn {
             )
     }
 
-    fn set_taskmgr(&mut self, on: bool) {
+    pub(super) fn set_taskmgr(&mut self, on: bool) {
         if self.demo {
             self.replaces_taskmgr = on;
             return;
@@ -1593,7 +1601,7 @@ impl Conn {
         self.notice = Some(format!("Would open {url}"));
     }
 
-    fn set_at_sign_in(&mut self, on: bool) {
+    pub(super) fn set_at_sign_in(&mut self, on: bool) {
         if self.demo {
             self.at_sign_in = on;
             return;
