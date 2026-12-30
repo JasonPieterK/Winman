@@ -10,6 +10,7 @@ use windows::Win32::Globalization::{
     DATE_SHORTDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, GetUserDefaultLocaleName,
     LOCALE_SDECIMAL, TIME_NOSECONDS,
 };
+use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
@@ -237,6 +238,22 @@ pub fn window_state() -> u8 {
         } else {
             u8::from(IsIconic(window).as_bool())
         }
+    }
+}
+
+/// Whether Windows animates the window as it opens, closes and minimizes.
+pub fn set_window_motion(on: bool) {
+    if let Some(window) = own_window() {
+        let off = BOOL::from(!on);
+        // SAFETY: the attribute takes one BOOL of our own window.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                window,
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                (&raw const off).cast(),
+                size_of::<BOOL>() as u32,
+            )
+        };
     }
 }
 

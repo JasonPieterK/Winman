@@ -1,5 +1,6 @@
 //! Colours and the motion curves. Every fill is one flat colour.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{Animation, Hsla, Rgba, SpringAnimation, SpringConfig, ease_out_quint, rgb, rgba};
@@ -85,13 +86,27 @@ impl Theme {
     }
 }
 
+static STILL: AtomicBool = AtomicBool::new(false);
+
+/// Switch the interface's own movement off or on.
+pub fn set_motion(on: bool) {
+    STILL.store(!on, Ordering::Relaxed);
+}
+
 /// A spring with no bounce, for things that move from place to place.
 pub fn glide() -> SpringAnimation {
-    // Damping of 2·√stiffness is exactly critical: no overshoot.
-    SpringAnimation::new(SpringConfig::new(320.0, 35.8, 1.0))
+    // Damping of 2·√stiffness is exactly critical: no overshoot. Very stiff,
+    // it arrives at once.
+    let (stiffness, damping) = if STILL.load(Ordering::Relaxed) {
+        (1_000_000.0, 2000.0)
+    } else {
+        (320.0, 35.8)
+    };
+    SpringAnimation::new(SpringConfig::new(stiffness, damping, 1.0))
 }
 
 /// For pages and dialogs that arrive.
 pub fn enter(ms: u64) -> Animation {
+    let ms = if STILL.load(Ordering::Relaxed) { 1 } else { ms };
     Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint())
 }

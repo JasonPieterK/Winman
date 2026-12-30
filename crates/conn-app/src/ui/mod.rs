@@ -661,6 +661,7 @@ impl Conn {
         widgets::set_comma(crate::sys::decimal_comma());
         widgets::set_units(this.settings.decimal, this.settings.bits, this.settings.iec);
         widgets::set_text_size(this.settings.text_size);
+        theme::set_motion(!this.settings.no_motion);
         this.apply_language();
         this.apply_warnings();
         this.send(Command::Rate(this.settings.every.max(1)));
@@ -3092,6 +3093,9 @@ pub fn run(options: Options) {
                     });
                     if this.settings.on_top {
                         crate::sys::set_on_top(true);
+                    }
+                    if this.settings.no_window_motion {
+                        crate::sys::set_window_motion(false);
                     }
                     if this.settings.tray_hidden {
                         crate::tray::visible(false);

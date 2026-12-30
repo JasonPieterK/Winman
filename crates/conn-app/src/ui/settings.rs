@@ -903,6 +903,29 @@ impl Conn {
                 cx,
             )
         });
+        let movement = self.on_off(
+            "set-movement",
+            !self.settings.no_motion,
+            |this, on| {
+                this.settings.no_motion = !on;
+                super::theme::set_motion(on);
+                this.store_settings();
+            },
+            cx,
+        );
+        let window_movement = self.on_off(
+            "set-window-movement",
+            !self.settings.no_window_motion,
+            |this, on| {
+                this.settings.no_window_motion = !on;
+                #[cfg(windows)]
+                if !this.demo {
+                    crate::sys::set_window_motion(on);
+                }
+                this.store_settings();
+            },
+            cx,
+        );
         let software = self.on_off(
             "set-software",
             self.settings.software_drawing,
@@ -999,6 +1022,18 @@ impl Conn {
             .child(self.setting("overview", "Open on", "The first page shown.", first))
             .child(self.setting("window", "Text size", "All words in the window.", text_size))
             .child(self.setting("gauge", "Graphs", "Calm redraws less.", motion))
+            .child(self.setting(
+                "layers",
+                "Animations",
+                "Pages, dialogs and the menu.",
+                movement,
+            ))
+            .child(self.setting(
+                "window",
+                "Window animation",
+                "Windows' fade when it opens or closes.",
+                window_movement,
+            ))
             .child(self.setting("layers", "Tint busy cells", "In Processes.", tint))
             .children(draw_card.map(|choice| {
                 self.setting(

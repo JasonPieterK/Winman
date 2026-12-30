@@ -246,6 +246,10 @@ pub struct Settings {
     pub strip_max: u32,
     /// Draw the window without a graphics card.
     pub software_drawing: bool,
+    /// Pages, dialogs and the menu arrive at once.
+    pub no_motion: bool,
+    /// Windows does not fade the window in and out.
+    pub no_window_motion: bool,
     /// A taskbar monitor on every screen.
     pub strip_every: bool,
     /// A percent that warns at once. 0 is off.
@@ -354,6 +358,8 @@ impl Settings {
             ("strip_small", &self.strip_small),
             ("strip_every", &self.strip_every),
             ("software_drawing", &self.software_drawing),
+            ("no_motion", &self.no_motion),
+            ("no_window_motion", &self.no_window_motion),
             ("every_tray", &self.every_tray),
             ("every_min", &self.every_min),
             ("tray_panel", &self.tray_panel),
@@ -478,6 +484,8 @@ impl Settings {
                 "strip_off" => value.clone_into(&mut settings.strip_off),
                 "strip_max" => settings.strip_max = value.parse().unwrap_or(0),
                 "software_drawing" => settings.software_drawing = value == "true",
+                "no_motion" => settings.no_motion = value == "true",
+                "no_window_motion" => settings.no_window_motion = value == "true",
                 "strip_every" => settings.strip_every = value == "true",
                 "warn_critical" => settings.warn_critical = value.parse().unwrap_or(0),
                 "reopen_page" => settings.reopen_page = value == "true",
@@ -627,6 +635,8 @@ mod tests {
             strip_small: true,
             strip_every: true,
             software_drawing: true,
+            no_motion: true,
+            no_window_motion: true,
             every_tray: 2,
             every_min: 2,
             tray_panel: true,
