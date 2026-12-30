@@ -256,6 +256,10 @@ pub struct Settings {
     pub device_width: u32,
     /// Show the graphics engines in one graph, not one each.
     pub engines_together: bool,
+    /// Overview's cards: empty is normal, `small` or `large`.
+    pub cards: String,
+    /// Hide the status bar at the bottom.
+    pub no_status: bool,
     /// Pick cores as a preference (CPU Sets), not as a wall (affinity).
     pub cpu_sets: bool,
 }
@@ -342,6 +346,8 @@ impl Settings {
             ("lanes_tall", &self.lanes_tall),
             ("device_width", &self.device_width),
             ("engines_together", &self.engines_together),
+            ("cards", &self.cards),
+            ("no_status", &self.no_status),
         ];
         lines
             .iter()
@@ -412,6 +418,8 @@ impl Settings {
                 "lanes_tall" => settings.lanes_tall = value.parse().unwrap_or(0),
                 "device_width" => settings.device_width = value.parse().unwrap_or(0),
                 "engines_together" => settings.engines_together = value == "true",
+                "cards" => value.clone_into(&mut settings.cards),
+                "no_status" => settings.no_status = value == "true",
                 "history_days" => settings.history_days = value.parse().unwrap_or(0),
                 "history_folder" => value.clone_into(&mut settings.history_folder),
                 "tray_style" => value.clone_into(&mut settings.tray_style),
@@ -587,6 +595,8 @@ mod tests {
             lanes_tall: 3,
             device_width: 340,
             engines_together: true,
+            cards: "small".to_owned(),
+            no_status: true,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

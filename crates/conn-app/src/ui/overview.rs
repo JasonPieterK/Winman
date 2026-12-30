@@ -62,7 +62,11 @@ impl Conn {
             .id(("metric", metric as usize))
             .flex_1()
             .min_w_0()
-            .h(px(148.))
+            .h(px(match self.settings.cards.as_str() {
+                "small" => 112.,
+                "large" => 188.,
+                _ => 148.,
+            }))
             .p(px(14.))
             .gap(px(6.))
             .cursor_pointer()
@@ -285,16 +289,26 @@ impl Conn {
         body.child(
             div()
                 .flex_rtl()
+                .flex_none()
                 .items_center()
                 .gap(px(12.))
                 .child(self.app_tile(&app.key, 48.))
                 .child(strong(app.name.clone(), 26., t.t1).min_w_0().truncate()),
         )
-        .when(!tight, |el| el.child(text(words, 13.5, t.t2)))
+        // The words give way first, so the button below is never cut off.
+        .when(!tight, |el| {
+            el.child(
+                div()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(text(words, 13.5, t.t2)),
+            )
+        })
         .when(!tight, |el| {
             el.child(
                 div()
                     .flex_rtl()
+                    .flex_none()
                     .gap(px(22.))
                     .child(stat(format!("{:.0}%", app.cpu), "cpu", "CPU"))
                     .child(stat(
@@ -311,7 +325,7 @@ impl Conn {
             )
         })
         .child(div().flex_1())
-        .child(if given {
+        .child(div().flex_rtl().flex_col().flex_none().child(if given {
             button(&t, "stop-give", "power", "Stop giving all", Look::Quiet).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.all_off();
@@ -330,7 +344,7 @@ impl Conn {
                 this.ask_give_all(&key);
                 cx.notify();
             }))
-        })
+        }))
         .into_any_element()
     }
 

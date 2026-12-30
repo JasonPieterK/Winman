@@ -1985,6 +1985,64 @@ impl Conn {
     }
 
     /// The strip under the header: the countdown, the red bar or a notice.
+    /// One line of readings along the bottom of every page, with how often
+    /// they are read and whether Conn runs as administrator.
+    fn status_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let t = self.theme;
+        let r = &self.reading;
+        let (disk, disk_unit) = widgets::rate(r.disk);
+        let (net, net_unit) = widgets::net_rate(r.net);
+        let mut words = vec![
+            format!("CPU {:.0}%", r.cpu),
+            format!(
+                "RAM {} of {}",
+                widgets::gigabytes(r.ram),
+                widgets::gigabytes(r.ram_total)
+            ),
+        ];
+        if let Some(gpu) = r.gpu {
+            words.push(format!("GPU {gpu:.0}%"));
+        }
+        words.push(format!("Disk {disk} {disk_unit}"));
+        words.push(format!("Network {net} {net_unit}"));
+        let pace = match self.settings.every {
+            2 => 1,
+            5 => 2,
+            _ => 0,
+        };
+        div()
+            .flex_rtl()
+            .flex_none()
+            .items_center()
+            .gap(px(16.))
+            .px(px(6.))
+            .children(words.into_iter().map(|w| widgets::text(w, 12., t.t3)))
+            .child(div().flex_1())
+            .child(widgets::text("Read every", 12., t.t3))
+            .child(self.segments(
+                "status-every",
+                &["1 s", "2 s", "5 s"],
+                pace,
+                40.,
+                true,
+                |this, i| {
+                    this.settings.every = [1, 2, 5][i.min(2)];
+                    this.send(Command::Rate(this.settings.every));
+                    this.store_settings();
+                },
+                cx,
+            ))
+            .child(widgets::text(
+                if self.elevated {
+                    "Administrator"
+                } else {
+                    "Standard rights"
+                },
+                12.,
+                t.t3,
+            ))
+    }
+
     fn bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         let strip = |edge| {
@@ -2787,6 +2845,11 @@ impl Render for Conn {
                                     .with_animation(page, theme::enter(360), |el, d| {
                                         el.opacity(d).top(px((1.0 - d) * 12.))
                                     }),
+                            )
+                            // Overview shows the readings itself, in large.
+                            .when(
+                                !self.settings.no_status && self.page != Page::Overview,
+                                |el| el.child(self.status_bar(cx)),
                             ),
                     ),
             )

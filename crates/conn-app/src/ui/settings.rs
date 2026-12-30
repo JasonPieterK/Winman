@@ -782,10 +782,43 @@ impl Conn {
                 }),
             )
             .into_any_element();
+        let card_now = match self.settings.cards.as_str() {
+            "small" => 0,
+            "large" => 2,
+            _ => 1,
+        };
+        let cards_size = self.segments(
+            "card-size",
+            &["Small", "Normal", "Large"],
+            card_now,
+            72.,
+            true,
+            |this, i| {
+                this.settings.cards = ["small", "", "large"][i.min(2)].to_owned();
+                this.store_settings();
+            },
+            cx,
+        );
+        let status = self.on_off(
+            "set-status",
+            !self.settings.no_status,
+            |this, on| {
+                this.settings.no_status = !on;
+                this.store_settings();
+            },
+            cx,
+        );
         let window = card(&t)
             .p(px(18.))
             .child(heading("Window"))
             .child(self.setting("overview", "Overview shows", "Its parts.", bands))
+            .child(self.setting("overview", "Overview cards", "Their height.", cards_size))
+            .child(self.setting(
+                "gauge",
+                "Status bar",
+                "Readings along the bottom of the other pages.",
+                status,
+            ))
             .child(self.setting("sun", "Colours", "Dark or light.", theme))
             .child(self.setting(
                 "down",
