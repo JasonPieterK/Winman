@@ -6,6 +6,7 @@ use gpui::{AssetSource, Result, SharedString};
 
 const ICONS: &[(&str, &[u8])] = &[
     ("icons/note.svg", include_bytes!("../assets/icons/note.svg")),
+    ("icons/file.svg", include_bytes!("../assets/icons/file.svg")),
     ("icons/pin.svg", include_bytes!("../assets/icons/pin.svg")),
     (
         "icons/alert.svg",
