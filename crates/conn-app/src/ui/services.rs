@@ -47,6 +47,9 @@ impl Conn {
             State::Paused => ("Paused", t.acct),
             State::Changing => ("Changing", t.acct),
         };
+        let key = format!("svc~{}", s.name);
+        let note = self.note_of(&key).to_owned();
+        let switches = self.pin_and_note(i, key, cx);
         row(&t)
             .id(("service", i))
             .cursor_pointer()
@@ -59,7 +62,9 @@ impl Conn {
             .child(
                 cell(COLUMNS[0])
                     .child(icon(if s.locked { "lock" } else { "perf" }, 14., t.t3))
-                    .child(strong(s.display.clone(), 13.5, t.t1).truncate()),
+                    .child(strong(s.display.clone(), 13.5, t.t1).truncate())
+                    .child(text(note, 12., t.acct).truncate().flex_1().min_w_0())
+                    .children(switches),
             )
             .child(cell(COLUMNS[1]).child(text(s.name.clone(), 12.5, t.t2).truncate()))
             .child(cell(COLUMNS[2]).child(text(state, 13., ink)))
@@ -84,7 +89,7 @@ impl Conn {
             .items_center()
             .gap(px(10.))
             .h(px(42.))
-            .child(self.search_box("Type to search services").w(px(260.)))
+            .child(self.search_box("Search, or Shift+letter").w(px(260.)))
             .child(self.segments(
                 "service-filter",
                 &["All", "Running", "Stopped", "Not Windows"],
@@ -167,11 +172,11 @@ impl Conn {
         .into_any_element()
     }
 
-    pub(super) fn services_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
+    /// The services shown, with the pinned ones first.
+    pub(super) fn service_rows(&self) -> Vec<Service> {
         let needle = self.filter.to_lowercase();
         let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
-        let rows: Vec<Service> = self
+        let mut rows: Vec<Service> = self
             .services
             .iter()
             .filter(|s| match self.service_filter {
@@ -187,6 +192,13 @@ impl Conn {
             })
             .cloned()
             .collect();
+        rows.sort_by_cached_key(|s| !self.pinned(&format!("svc~{}", s.name)));
+        rows
+    }
+
+    pub(super) fn services_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let rows = self.service_rows();
         let list = if rows.is_empty() {
             let words = self
                 .services_error
@@ -203,6 +215,7 @@ impl Conn {
                         .collect::<Vec<_>>()
                 }),
             )
+            .track_scroll(&self.service_scroll)
             .size_full()
             .into_any_element()
         };

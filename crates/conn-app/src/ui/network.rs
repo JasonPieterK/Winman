@@ -110,9 +110,12 @@ impl Conn {
             .into_iter()
             .filter(|((name, _), _)| name.to_lowercase().contains(&needle))
             .collect();
-        apps.sort_by_key(|((_, key), (live, waiting, _))| {
+        apps.sort_by_cached_key(|((_, key), (live, waiting, _))| {
             let moved = self.net_use.get(key).map_or(0, |t| t.received + t.sent);
-            std::cmp::Reverse((moved, *live, *waiting))
+            (
+                !self.pinned(&format!("net~{key}")),
+                std::cmp::Reverse((moved, *live, *waiting)),
+            )
         });
         let rows = apps
             .into_iter()
@@ -129,6 +132,9 @@ impl Conn {
                     }
                 };
                 let (down, up) = (speed(used.received), speed(used.sent));
+                let note_key = format!("net~{key}");
+                let note = self.note_of(&note_key).to_owned();
+                let switches = self.pin_and_note(i, note_key, cx);
                 row(&t)
                     .id(("by-app", i))
                     .flex_none()
@@ -137,7 +143,9 @@ impl Conn {
                     .child(
                         cell(BY_APP[0])
                             .child(self.app_tile(&key, 28.))
-                            .child(strong(name, 13.5, t.t1).truncate()),
+                            .child(strong(name, 13.5, t.t1).truncate())
+                            .child(text(note, 12., t.acct).truncate().flex_1().min_w_0())
+                            .children(switches),
                     )
                     .child(cell(BY_APP[1]).child(text(down, 13., t.t1)))
                     .child(cell(BY_APP[2]).child(text(up, 13., t.t1)))
@@ -190,8 +198,9 @@ impl Conn {
             })
             .collect();
         // Grouped by app, live connections first.
-        rows.sort_by_key(|(name, c)| {
+        rows.sort_by_cached_key(|(name, c)| {
             (
+                !self.pinned(&format!("net~{}", self.owner(c.pid).0)),
                 c.remote.is_none(),
                 name.to_lowercase(),
                 c.local.port(),

@@ -375,6 +375,8 @@ pub struct Conn {
     /// Where the pointer was last, while the graphs are dragged.
     history_drag: Option<f32>,
     history_options: bool,
+    /// Where the Services list is scrolled to.
+    service_scroll: gpui::UniformListScrollHandle,
     /// The history's side panel lists the whole range, not one moment.
     range_view: bool,
     /// Above the critical level now.
@@ -564,6 +566,7 @@ impl Conn {
             overlay: false,
             history_drag: None,
             history_options: false,
+            service_scroll: gpui::UniformListScrollHandle::new(),
             range_view: false,
             critical: false,
             runner: 0,
@@ -1654,6 +1657,23 @@ impl Conn {
         if !typing || self.dialog.is_some() {
             return;
         }
+        // Shift and a letter goes to the first service that starts with it.
+        if self.page == Page::Services
+            && keys.shift
+            && self.filter.is_empty()
+            && key.len() == 1
+            && key.chars().all(|c| c.is_ascii_alphabetic())
+        {
+            let found = self
+                .service_rows()
+                .iter()
+                .position(|s| s.display.to_lowercase().starts_with(key));
+            if let Some(at) = found {
+                self.service_scroll
+                    .scroll_to_item(at, gpui::ScrollStrategy::Top);
+            }
+            return;
+        }
         if key == "backspace" {
             self.filter.pop();
         } else if let Some(typed) = &event.keystroke.key_char
@@ -2422,7 +2442,7 @@ impl Conn {
             ),
             (None, Some(Dialog::Note { .. })) => (
                 "Your note",
-                "A few words about this app. Empty removes it.",
+                "A few words to remember it by. Empty removes them.",
                 "Save",
             ),
             (None, Some(Dialog::RunOther)) => (

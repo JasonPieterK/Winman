@@ -2308,7 +2308,7 @@ impl Conn {
             .into_any_element()
     }
 
-    fn pinned(&self, key: &str) -> bool {
+    pub(super) fn pinned(&self, key: &str) -> bool {
         self.settings.pins.split('|').any(|p| p == key)
     }
 
@@ -2326,7 +2326,53 @@ impl Conn {
         self.store_settings();
     }
 
-    fn note_of(&self, key: &str) -> &str {
+    /// Two small switches for a row of another page: keep it at the top, and
+    /// write a few words about it.
+    pub(super) fn pin_and_note(
+        &self,
+        id: usize,
+        key: String,
+        cx: &mut Context<Self>,
+    ) -> [AnyElement; 2] {
+        let t = self.theme;
+        let pinned = self.pinned(&key);
+        let noted = !self.note_of(&key).is_empty();
+        let small = |name: &'static str, glyph: &str, lit: bool| {
+            div()
+                .id((name, id))
+                .flex_rtl()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(px(26.))
+                .rounded(px(9.))
+                .cursor_pointer()
+                .when(lit, |el| el.bg(t.well))
+                .hover(|s| s.bg(Theme::alpha(t.t1, 0.1)))
+                .child(icon(glyph, 13., if lit { t.acct } else { t.t3 }))
+        };
+        let other = key.clone();
+        [
+            small("pin", "pin", pinned)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let on = !this.pinned(&key);
+                    this.pin(&key, on);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            small("note", "note", noted)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.input = this.note_of(&other).to_owned();
+                    this.dialog = Some(Dialog::Note { key: other.clone() });
+                    cx.notify();
+                }))
+                .into_any_element(),
+        ]
+    }
+
+    pub(super) fn note_of(&self, key: &str) -> &str {
         self.settings
             .notes
             .split('|')

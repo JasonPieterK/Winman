@@ -77,6 +77,9 @@ impl Conn {
         } else {
             text(item.command.clone(), 12.5, t.t3)
         };
+        let key = format!("start~{}", item.name);
+        let note = self.note_of(&key).to_owned();
+        let switches = self.pin_and_note(i, key, cx);
         row(&t)
             .child(
                 cell(COLUMNS[0])
@@ -89,7 +92,9 @@ impl Conn {
                         14.,
                         if item.broken { t.bad } else { t.t3 },
                     ))
-                    .child(strong(item.title.clone(), 13.5, t.t1).truncate()),
+                    .child(strong(item.title.clone(), 13.5, t.t1).truncate())
+                    .child(text(note, 12., t.acct).truncate().flex_1().min_w_0())
+                    .children(switches),
             )
             .child(cell(COLUMNS[1]).child(command.truncate()))
             .child(cell(COLUMNS[2]).child(text(item.place.name(), 12.5, t.t2).truncate()))
@@ -105,7 +110,7 @@ impl Conn {
     pub(super) fn startup_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let needle = self.filter.to_lowercase();
-        let rows: Vec<Item> = self
+        let mut rows: Vec<Item> = self
             .startup
             .iter()
             .filter(|i| {
@@ -116,6 +121,7 @@ impl Conn {
             })
             .cloned()
             .collect();
+        rows.sort_by_cached_key(|i| !self.pinned(&format!("start~{}", i.name)));
         let list = if rows.is_empty() {
             empty(&t, "Nothing to show yet.".to_owned())
         } else {
