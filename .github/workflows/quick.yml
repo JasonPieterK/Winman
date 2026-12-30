@@ -11,6 +11,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      # The files as they are in the release, so their hashes can be pinned.
+      - name: Sensor module hashes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 0.2.11 -R namazso/PawnIO.Modules -D pawn -p '*.zip'
+          unzip -q pawn/*.zip -d pawn/all
+          found=$(find pawn/all -regex '.*/\(IntelMCHBAR\|SmbusI801\|SmbusPIIX4\)\.bin' -exec sha256sum {} \;)
+          echo "::notice::$(echo "$found" | awk '{printf "%s%%0A", $0}')"
       # A failure is repeated as a notice on the run, where it can be read.
       - name: Tests
         shell: bash
