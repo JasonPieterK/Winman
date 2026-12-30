@@ -241,6 +241,9 @@ enum Dialog {
     GameCheck {
         key: String,
     },
+    FpsCheck {
+        key: String,
+    },
     Cut(Connection),
     GetDriver,
     GuardOff,
@@ -666,6 +669,15 @@ impl Conn {
             if let Some(style) = show.and_then(|s| s.strip_prefix("strip:")) {
                 this.settings.strip = style.to_owned();
             }
+            // For screenshots of the frames check's result: `--show fps`.
+            if show == Some("fps") {
+                let fps = |average, low| Some(conn_core::frames::Fps { average, low });
+                this.check_report = Some(check::Report::Frames {
+                    name: "Fortnite".to_owned(),
+                    off: fps(96.0, 58.0),
+                    on: fps(118.0, 84.0),
+                });
+            }
             if show == Some("giveall") {
                 this.dialog = Some(Dialog::GiveAll {
                     key: "fortniteclient-win64-shipping.exe".to_owned(),
@@ -890,6 +902,8 @@ impl Conn {
             }
             Event::Cleared(why) => {
                 self.guard_let_go = true;
+                // A running check would put the limits back.
+                self.drop_check();
                 self.wanted.clear();
                 self.chosen.clear();
                 self.keep = None;
@@ -1409,6 +1423,7 @@ impl Conn {
                 self.send(Command::DeleteStartup { place, name });
             }
             Some(Dialog::GameCheck { key }) => self.start_check(&key),
+            Some(Dialog::FpsCheck { key }) => self.start_fps_check(&key),
             Some(Dialog::GetDriver) => self.open_link(DRIVER_PAGE),
             Some(Dialog::CloseGpu(apps)) => {
                 for (name, pids) in apps {
@@ -2414,6 +2429,16 @@ impl Conn {
                 "Other apps can stutter for 20 seconds. The game is not changed if it has anti-cheat.",
                 "Start",
             ),
+            Dialog::FpsCheck { key } => (
+                format!("Check frames in {}?", self.name_of(key)),
+                vec![
+                    row("hourglass", "Time to switch to the game", "10 s"),
+                    row("gauge", "Measured with your controls off", "30 s"),
+                    row("gauge", "Measured with your controls on", "30 s"),
+                ],
+                "Stay in the same spot in the game. Your controls come off for half a minute. The game is only listened to.",
+                "Start",
+            ),
             Dialog::GetDriver => (
                 "Get the PawnIO driver?".to_owned(),
                 vec![
@@ -2530,8 +2555,11 @@ impl Conn {
                 )
             }
         };
+        // A check only measures, so it is not dressed as a danger.
+        let calm = matches!(dialog, Dialog::GameCheck { .. } | Dialog::FpsCheck { .. });
+        let edge = if calm { t.acc } else { t.bad };
         // Only control changes come back by themselves.
-        let footer = if matches!(dialog, Dialog::GameCheck { .. }) {
+        let footer = if calm {
             "Everything goes back when the check ends. ALL OFF stops it."
         } else if matches!(dialog, Dialog::GuardOff) {
             "It stays off until you turn it on again."
@@ -2546,7 +2574,7 @@ impl Conn {
             .flex_rtl()
             .flex_col()
             .gap(px(14.))
-            .child(
+            .children((!calm).then(|| {
                 div().flex_rtl().child(
                     div()
                         .flex_rtl()
@@ -2559,8 +2587,8 @@ impl Conn {
                         .border_color(t.bad)
                         .child(icon("alert", 13., t.bad))
                         .child(strong("DANGER", 12., t.bad)),
-                ),
-            )
+                )
+            }))
             .child(strong(title, 25., t.t1))
             .child(div().flex_rtl().flex_col().children(rows))
             .child(
@@ -2569,12 +2597,24 @@ impl Conn {
                     .gap(px(12.))
                     .p(px(14.))
                     .rounded(px(14.))
-                    .bg(t.badbg)
-                    .child(icon("flame", 18., t.bad))
+                    .bg(if calm { t.well } else { t.badbg })
+                    .child(if calm {
+                        icon("gauge", 18., t.acct)
+                    } else {
+                        icon("flame", 18., t.bad)
+                    })
                     .child(
-                        text(format!("Worst case: {worst}"), 13.5, t.t1)
-                            .flex_1()
-                            .min_w_0(),
+                        text(
+                            if calm {
+                                worst.to_string()
+                            } else {
+                                format!("Worst case: {worst}")
+                            },
+                            13.5,
+                            t.t1,
+                        )
+                        .flex_1()
+                        .min_w_0(),
                     ),
             )
             .child(
@@ -2600,7 +2640,7 @@ impl Conn {
                     ),
             )
             .child(text(footer, 12., t.t3));
-        Some(self.sheet(t.bad, content, "danger-sheet"))
+        Some(self.sheet(edge, content, "danger-sheet"))
     }
 
     /// Ask for a program to run, or for a file to look up.

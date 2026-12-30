@@ -5,6 +5,7 @@ pub mod board;
 pub mod classify;
 pub mod connections;
 pub mod detail;
+pub mod frames;
 pub mod health;
 pub mod history;
 pub mod journal;

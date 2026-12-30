@@ -20,6 +20,7 @@ use conn_core::App;
 use conn_core::detail::{Facts, Machine};
 use conn_core::limits::{GPU_CLASSES, GPU_HIGH, GPU_LOW, Limits};
 use conn_core::thermal::Sensor;
+use conn_core::win::present::PresentTrace;
 use conn_core::win::{engine, facts, gpupref, tools};
 use conn_power::{apps, nvapi, nvml, process};
 use futures::channel::mpsc::UnboundedReceiver;
@@ -688,6 +689,39 @@ fn gpu_priority(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
     Ok(())
 }
 
+/// The frames check in the app, against the load's own count.
+fn frame_count(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
+    const NAME: &str = "Frames check counting";
+    let (mut load, _) = gpu.renderer(rig, "conn-load-count.exe", 40)?;
+    rig.work(&mut load, 200)?;
+    let trace = match PresentTrace::start("ConnTestFrames") {
+        Ok(trace) => trace,
+        Err(why) => {
+            rig.report.result(NAME, Verdict::CannotTest, &why);
+            return Ok(());
+        }
+    };
+    let drawn = rig.frames(&mut load, 6)?;
+    // Windows hands the events over about once a second.
+    rig.seconds(3);
+    let detail;
+    let verdict = match trace.take().of(&[load.pid()]) {
+        Some(seen) => {
+            detail = format!(
+                "the program counted {drawn:.0} fps, Conn {:.0} (1% low {:.0})",
+                seen.average, seen.low
+            );
+            pass_if((f64::from(seen.average) - drawn).abs() <= drawn * 0.2)
+        }
+        None => {
+            detail = format!("the program counted {drawn:.0} fps, Conn saw no frames");
+            Verdict::Fail
+        }
+    };
+    rig.report.result(NAME, verdict, &detail);
+    Ok(())
+}
+
 /// Start the load afresh, since the driver reads a cap as a program starts.
 fn fresh_fps(rig: &mut Rig, gpu: &Graphics, name: &str) -> io::Result<(Load, f64)> {
     let (mut load, _) = gpu.renderer(rig, name, 40)?;
@@ -1218,6 +1252,9 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
     let gpu = Graphics { software };
     check(&mut rig, "CPU controls", processor_checks);
     check(&mut rig, "RAM controls", memory_checks);
+    check(&mut rig, "Frames check counting", |rig| {
+        frame_count(rig, &gpu)
+    });
     check(&mut rig, "GPU priority", |rig| gpu_priority(rig, &gpu));
     check(&mut rig, "Frame cap", |rig| frame_caps(rig, &gpu));
     check(&mut rig, "GPU power limit", |rig| power_limit(rig, &gpu));

@@ -57,6 +57,12 @@ Controls, press "Check in your game", switch to the game and play for a
 minute. Conn then shows the game's share of the card both ways. A game with
 anti-cheat is measured and never changed.
 
+Did it help: with a control set, pick the game on Controls and press "Check
+FPS". Conn counts its frames for 30 seconds with your controls off, then 30
+with them on, and shows the average and the 1% low. It reads Windows' own
+events, so the game is never touched. It needs administrator. Frame cap,
+graphics card and upload cap need an app restart and are not compared.
+
 Pages
 -----
 - Controls: CPU limit, RAM caps, frame and upload caps, priorities, cores

@@ -1008,6 +1008,40 @@ impl Conn {
             None
         };
         center = center.children(strip);
+        // With a control set, a running app can be asked whether it helped.
+        if !is_others && app.is_some() && !self.wanted.is_empty() && self.check.is_none() {
+            let asked = key.clone();
+            center = center.child(
+                div()
+                    .flex_rtl()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(36.))
+                    .pl(px(16.))
+                    .pr(px(4.))
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(t.line)
+                    .bg(t.well)
+                    .child(icon("gauge", 16., t.acct))
+                    .child(
+                        text("Did your controls help its frames?", 13., t.t2)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        button(&t, "fps-check", "play", "Check FPS", Look::Quiet)
+                            .h(px(32.))
+                            .px(px(12.))
+                            .on_press(cx.listener(move |this, _, _, cx| {
+                                this.dialog = Some(Dialog::FpsCheck { key: asked.clone() });
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
         if let Some((glyph, words)) = warning {
             center = center.child(
                 div()
