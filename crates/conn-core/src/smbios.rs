@@ -24,25 +24,73 @@ fn string(strings: &[&[u8]], number: u8) -> String {
         })
 }
 
-/// The slots in a raw SMBIOS table, without the 8 byte header Windows adds.
-pub fn memory_slots(table: &[u8]) -> Vec<Slot> {
-    let mut slots = Vec::new();
+/// One structure of the table: its type, its fixed part and its strings.
+struct Structure<'a> {
+    kind: u8,
+    body: &'a [u8],
+    strings: Vec<&'a [u8]>,
+}
+
+/// Each structure of a raw SMBIOS table.
+fn structures(table: &[u8]) -> Vec<Structure<'_>> {
+    let mut found = Vec::new();
     let mut at = 0;
     while at + 4 <= table.len() {
         let (kind, length) = (table[at], usize::from(table[at + 1]));
         if length < 4 || at + length > table.len() {
             break;
         }
-        let body = &table[at..at + length];
         // The strings follow, ended by two zero bytes.
         let mut end = at + length;
         while end + 1 < table.len() && !(table[end] == 0 && table[end + 1] == 0) {
             end += 1;
         }
-        let strings: Vec<&[u8]> = table[at + length..end]
+        let strings = table[at + length..end]
             .split(|b| *b == 0)
             .filter(|s| !s.is_empty())
             .collect();
+        let body = &table[at..at + length];
+        found.push(Structure {
+            kind,
+            body,
+            strings,
+        });
+        if kind == 127 {
+            break;
+        }
+        at = end + 2;
+    }
+    found
+}
+
+/// The motherboard's maker and name, and the firmware's version.
+pub fn board(table: &[u8]) -> (String, String) {
+    let (mut board, mut firmware) = (String::new(), String::new());
+    for Structure {
+        kind,
+        body,
+        strings,
+    } in structures(table)
+    {
+        let named = |at: usize| string(&strings, body.get(at).copied().unwrap_or(0));
+        match kind {
+            0 => firmware = named(0x05),
+            2 => board = format!("{} {}", named(0x04), named(0x05)).trim().to_owned(),
+            _ => {}
+        }
+    }
+    (board, firmware)
+}
+
+/// The slots in a raw SMBIOS table, without the 8 byte header Windows adds.
+pub fn memory_slots(table: &[u8]) -> Vec<Slot> {
+    let mut slots = Vec::new();
+    for Structure {
+        kind,
+        body,
+        strings,
+    } in structures(table)
+    {
         let byte = |i: usize| body.get(i).copied().unwrap_or(0);
         let word = |i: usize| u16::from_le_bytes([byte(i), byte(i + 1)]);
         let long = |i: usize| u32::from(word(i)) | (u32::from(word(i + 2)) << 16);
@@ -71,10 +119,6 @@ pub fn memory_slots(table: &[u8]) -> Vec<Slot> {
                 part: string(&strings, byte(0x1a)),
             });
         }
-        if kind == 127 {
-            break;
-        }
-        at = end + 2;
     }
     slots
 }
@@ -117,5 +161,16 @@ mod tests {
         assert_eq!(slots[1].size, 0);
         assert!(memory_slots(&[17, 200, 0, 0, 1]).is_empty());
         assert!(memory_slots(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_board_is_named() {
+        let mut table = vec![0u8; 8];
+        table[0] = 2;
+        table[1] = 8;
+        table[4] = 1;
+        table[5] = 2;
+        table.extend_from_slice(b"ASUSTeK\0PRIME B450M\0\0");
+        assert_eq!(board(&table).0, "ASUSTeK PRIME B450M");
     }
 }

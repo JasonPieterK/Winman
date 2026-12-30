@@ -63,6 +63,8 @@ pub struct Facts {
     /// Name and words, such as "L3 cache" and "25 MB".
     pub cpu: Vec<(&'static str, String)>,
     pub slots: Vec<crate::smbios::Slot>,
+    /// The motherboard, and the firmware's version.
+    pub board: (String, String),
     /// Path, bytes used and bytes set aside.
     pub page_files: Vec<(String, u64, u64)>,
     /// Network card name and its link speed in bits a second.

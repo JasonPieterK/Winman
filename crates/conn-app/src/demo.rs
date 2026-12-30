@@ -691,6 +691,7 @@ pub fn facts() -> conn_core::detail::Facts {
         kind: 26,
     };
     conn_core::detail::Facts {
+        board: ("Sample B650M board".to_owned(), "2.10".to_owned()),
         cpu: vec![
             ("L1 cache", "480 KB".to_owned()),
             ("L2 cache", "7 MB".to_owned()),

@@ -84,6 +84,11 @@ fn caches() -> Vec<(&'static str, String)> {
 }
 
 pub(crate) fn slots() -> Vec<crate::smbios::Slot> {
+    crate::smbios::memory_slots(&firmware_table())
+}
+
+/// The firmware's own table of what is in the PC.
+fn firmware_table() -> Vec<u8> {
     // SAFETY: the first call asks for the size.
     let needed = unsafe { GetSystemFirmwareTable(RSMB, 0, None) };
     let mut buffer = vec![0u8; needed as usize];
@@ -92,7 +97,7 @@ pub(crate) fn slots() -> Vec<crate::smbios::Slot> {
     // Eight bytes of header come before the table.
     buffer
         .get(8..written as usize)
-        .map_or_else(Vec::new, crate::smbios::memory_slots)
+        .map_or_else(Vec::new, <[u8]>::to_vec)
 }
 
 unsafe extern "system" fn page_file(
@@ -251,6 +256,7 @@ pub fn read() -> Facts {
     Facts {
         cpu,
         slots: slots(),
+        board: crate::smbios::board(&firmware_table()),
         page_files: page_files(),
         links: links(),
         drives: drives(),

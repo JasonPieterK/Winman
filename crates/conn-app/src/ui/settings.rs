@@ -1468,32 +1468,69 @@ impl Conn {
 
     /// The PC's parts, in words. Serial numbers are not read.
     fn hardware_report(&self) -> String {
-        use super::widgets::gigabytes;
-        let m = &self.machine;
-        let mut out = format!(
-            "Conn {}\r\nSystem: {}\r\nProcessor: {} ({} cores, {} threads)\r\n\
-             Memory: {}\r\nGraphics: {}\r\n",
-            env!("CARGO_PKG_VERSION"),
-            conn_core::system_name(),
-            m.cpu_name,
-            m.cores,
-            m.threads.len(),
-            gigabytes(m.ram_total),
-            self.gpu_name.as_deref().unwrap_or("none named"),
-        );
-        for d in &m.disks {
-            out += &format!(
-                "Drive {}: {}, {}, {} free\r\n",
-                d.mount,
-                d.kind,
-                gigabytes(d.total),
-                gigabytes(d.free)
-            );
-        }
-        for a in &m.adapters {
-            out += &format!("Network adapter: {}\r\n", a.name);
+        let mut out = format!("Conn {}\r\n", env!("CARGO_PKG_VERSION"));
+        for (name, words) in self.this_pc() {
+            out += &format!("{name}: {words}\r\n");
         }
         out
+    }
+
+    /// The hardware list. No serial numbers, user names or addresses.
+    pub(super) fn this_pc(&self) -> Vec<(String, String)> {
+        use super::widgets::gigabytes;
+        let (m, facts) = (&self.machine, &self.facts);
+        let mut list = Vec::new();
+        let mut add = |name: &str, words: String| {
+            if !words.trim().is_empty() {
+                list.push((name.to_owned(), words));
+            }
+        };
+        add("System", conn_core::system_name());
+        add("Motherboard", facts.board.0.clone());
+        add("Firmware", facts.board.1.clone());
+        add(
+            "Processor",
+            format!(
+                "{} ({} cores, {} threads)",
+                m.cpu_name,
+                m.cores,
+                m.threads.len()
+            ),
+        );
+        add("Memory", gigabytes(m.ram_total));
+        for slot in facts.slots.iter().filter(|s| s.size > 0) {
+            let speed = match slot.speed {
+                0 => String::new(),
+                speed => format!(", {speed} MT/s"),
+            };
+            add(
+                &format!("Slot {}", slot.name),
+                format!(
+                    "{}{speed} {} {}",
+                    gigabytes(slot.size),
+                    slot.maker,
+                    slot.part
+                ),
+            );
+        }
+        add(
+            "Graphics",
+            self.gpu_name.clone().unwrap_or_else(|| "none named".into()),
+        );
+        for (mount, model, bus) in &facts.drives {
+            let size = m
+                .disks
+                .iter()
+                .find(|d| d.mount == *mount)
+                .map_or_else(String::new, |d| {
+                    format!(", {}, {} free", gigabytes(d.total), gigabytes(d.free))
+                });
+            add(&format!("Drive {mount}"), format!("{model} ({bus}){size}"));
+        }
+        for a in &m.adapters {
+            add("Network adapter", a.name.clone());
+        }
+        list
     }
 
     /// Facts for a bug report. No file, app, user or network names.

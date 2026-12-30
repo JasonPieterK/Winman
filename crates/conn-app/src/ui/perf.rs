@@ -154,6 +154,21 @@ impl Conn {
                 },
             )))
             .child(
+                small("copy-specs", "save", "Copy specs").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let all = this
+                            .this_pc()
+                            .iter()
+                            .map(|(name, words)| format!("{name}: {words}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(all));
+                        this.notice = Some("Copied. It has no serial numbers.".to_owned());
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
                 small("device-csv", "download", "Export CSV").on_click(cx.listener(
                     |this, _, _, cx| {
                         this.export_machine();

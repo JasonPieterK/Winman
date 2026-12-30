@@ -1686,6 +1686,62 @@ impl Conn {
     }
 
     /// The pane for the picked row: its facts and what can be done with it.
+    /// The hardware list, with a way to copy it and a few things worth knowing.
+    fn this_pc_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let list = self.this_pc();
+        let all = list
+            .iter()
+            .map(|(name, words)| format!("{name}: {words}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let lines = list.into_iter().map(|(name, words)| {
+            div()
+                .flex_rtl()
+                .gap(px(10.))
+                .py(px(5.))
+                .border_b_1()
+                .border_color(t.line)
+                .child(text(name, 12., t.t3).w(px(92.)).flex_none())
+                .child(text(words, 12.5, t.t1).flex_1().min_w_0())
+        });
+        card(&t)
+            .w(px(330.))
+            .flex_none()
+            .h_full()
+            .p(px(14.))
+            .gap(px(10.))
+            .child(strong("This PC", 16., t.t1).pb(px(4.)))
+            .child(
+                div().flex_rtl().child(
+                    button(&t, "copy-specs", "save", "Copy specs", Look::Quiet)
+                        .h(px(32.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(all.clone()));
+                            this.notice = Some("Copied. It has no serial numbers.".to_owned());
+                            cx.notify();
+                        })),
+                ),
+            )
+            .child(
+                div()
+                    .id("this-pc")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(lines)
+                    .child(
+                        text(
+                            "Click a row for its details. Ctrl-click picks several. Ctrl+Z takes back the last change.",
+                            12.,
+                            t.t3,
+                        )
+                        .pt(px(8.)),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
         if self.settings.details_mode == "hidden" {
@@ -1695,16 +1751,10 @@ impl Conn {
             return Some(self.many(cx));
         }
         let (apps, info) = self.source();
-        // "Always" shows the first app until another is picked.
-        let picked = self.picked.clone().or_else(|| {
-            (self.settings.details_mode == "always")
-                .then(|| apps.first())
-                .flatten()
-                .map(|a| Picked {
-                    key: a.key.clone(),
-                    pid: None,
-                })
-        })?;
+        // "Always" shows this PC until something is picked.
+        let Some(picked) = self.picked.clone() else {
+            return (self.settings.details_mode == "always").then(|| self.this_pc_pane(cx));
+        };
         let app = apps.iter().find(|a| a.key == picked.key)?;
         let row = match picked.pid {
             Some(pid) => self.process_line(app, app.procs.iter().find(|p| p.pid == pid)?, info),
