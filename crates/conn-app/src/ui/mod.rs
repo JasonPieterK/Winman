@@ -2856,6 +2856,14 @@ impl Render for Conn {
         if std::mem::take(&mut self.strips_changed) {
             self.apply_strips(cx);
         }
+        // A dialog that opens takes the keys from the button that opened it, so
+        // that Enter answers the dialog.
+        if self.dialog.is_some()
+            && window.focused(cx).is_some_and(|f| f != self.focus)
+            && !self.dialog_focus.contains_focused(window, cx)
+        {
+            window.focus(&self.focus, cx);
+        }
         self.gliding = !self.settings.still
             && window.is_window_active()
             && matches!(
