@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Wdk::Graphics::Direct3D::{
     D3DKMT_SCHEDULINGPRIORITYCLASS, D3DKMTGetProcessSchedulingPriorityClass,
@@ -12,15 +13,19 @@ use windows::Wdk::Graphics::Direct3D::{
 };
 use windows::Win32::Foundation::{FILETIME, HANDLE, NTSTATUS, STILL_ACTIVE};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::SystemInformation::{
+    GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
+};
 use windows::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetExitCodeProcess, GetPriorityClass,
-    GetProcessAffinityMask, GetProcessInformation, GetProcessTimes, HIGH_PRIORITY_CLASS,
-    IDLE_PRIORITY_CLASS, IsProcessCritical, NORMAL_PRIORITY_CLASS, OpenProcess,
-    PROCESS_CREATION_FLAGS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    GetProcessAffinityMask, GetProcessDefaultCpuSets, GetProcessInformation, GetProcessTimes,
+    HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, IsProcessCritical, NORMAL_PRIORITY_CLASS,
+    OpenProcess, PROCESS_CREATION_FLAGS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
     PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, PROCESS_VM_READ, ProcessPowerThrottling,
-    REALTIME_PRIORITY_CLASS, SetPriorityClass, SetProcessAffinityMask, SetProcessInformation,
+    REALTIME_PRIORITY_CLASS, SetPriorityClass, SetProcessAffinityMask, SetProcessDefaultCpuSets,
+    SetProcessInformation,
 };
 use windows::core::{BOOL, Error, Result, s, w};
 
@@ -112,17 +117,107 @@ pub fn class(process: BorrowedHandle<'_>) -> Option<usize> {
     CLASSES.iter().position(|c| c.0 == class)
 }
 
-/// The cores the program may run on, one bit each.
+/// Whether core choices are made with CPU Sets, which Windows treats as a
+/// preference, instead of affinity, which it enforces.
+static SOFT_CORES: AtomicBool = AtomicBool::new(false);
+
+/// Choose how cores are picked. Lift every core limit before changing it, so
+/// each is taken off the same way it was put on.
+pub fn use_cpu_sets(on: bool) {
+    SOFT_CORES.store(on, Ordering::Relaxed);
+}
+
+/// Windows' id for each logical processor of the first group.
+fn set_ids() -> Vec<(u8, u32)> {
+    let mut length = 0u32;
+    // SAFETY: the first call only asks for the size.
+    let _ = unsafe { GetSystemCpuSetInformation(None, 0, &mut length, None, None) };
+    // u64 keeps the records aligned.
+    let mut buffer = vec![0u64; (length as usize).div_ceil(8)];
+    // SAFETY: the buffer is at least `length` bytes.
+    let read = unsafe {
+        GetSystemCpuSetInformation(
+            Some(buffer.as_mut_ptr().cast()),
+            length,
+            &mut length,
+            None,
+            None,
+        )
+    };
+    let mut found = Vec::new();
+    if !read.as_bool() {
+        return found;
+    }
+    let mut at = 0usize;
+    while at + size_of::<SYSTEM_CPU_SET_INFORMATION>() <= length as usize {
+        // SAFETY: Windows wrote whole records, each saying its own size.
+        let record = unsafe {
+            &*buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(at)
+                .cast::<SYSTEM_CPU_SET_INFORMATION>()
+        };
+        // SAFETY: the only kind of record there is fills this part.
+        let set = unsafe { &record.Anonymous.CpuSet };
+        if set.Group == 0 && set.LogicalProcessorIndex < 64 {
+            found.push((set.LogicalProcessorIndex, set.Id));
+        }
+        if record.Size == 0 {
+            break;
+        }
+        at += record.Size as usize;
+    }
+    found
+}
+
+/// The cores the program may run on, one bit each, and the PC's.
 pub fn affinity(process: BorrowedHandle<'_>) -> Option<(usize, usize)> {
     let (mut own, mut system) = (0usize, 0usize);
     // SAFETY: the handle is alive and both outputs are valid.
     unsafe { GetProcessAffinityMask(raw(process), &mut own, &mut system) }.ok()?;
-    Some((own, system))
+    if !SOFT_CORES.load(Ordering::Relaxed) {
+        return Some((own, system));
+    }
+    let mut ids = [0u32; 64];
+    let mut count = 0u32;
+    // SAFETY: the handle is alive and the outputs are valid.
+    let read = unsafe { GetProcessDefaultCpuSets(raw(process), Some(&mut ids), &mut count) };
+    if !read.as_bool() || count == 0 {
+        // No preference set: every core the program is allowed.
+        return Some((own, system));
+    }
+    let chosen = &ids[..(count as usize).min(ids.len())];
+    let mask = set_ids()
+        .iter()
+        .filter(|(_, id)| chosen.contains(id))
+        .fold(0usize, |mask, (core, _)| mask | (1usize << core));
+    Some((mask, system))
+}
+
+/// Take away any CPU Sets preference.
+pub fn clear_cpu_sets(process: BorrowedHandle<'_>) -> Result<()> {
+    // SAFETY: the handle is alive; no list means no preference.
+    unsafe { SetProcessDefaultCpuSets(raw(process), None) }.ok()
 }
 
 pub fn set_affinity(process: BorrowedHandle<'_>, mask: usize) -> Result<()> {
-    // SAFETY: the handle is alive.
-    unsafe { SetProcessAffinityMask(raw(process), mask) }
+    if !SOFT_CORES.load(Ordering::Relaxed) {
+        // SAFETY: the handle is alive.
+        return unsafe { SetProcessAffinityMask(raw(process), mask) };
+    }
+    let all = set_ids();
+    let chosen: Vec<u32> = all
+        .iter()
+        .filter(|(core, _)| mask >> core & 1 == 1)
+        .map(|(_, id)| *id)
+        .collect();
+    // Every core is the same as no preference.
+    if chosen.len() == all.len() || chosen.is_empty() {
+        return clear_cpu_sets(process);
+    }
+    // SAFETY: the handle is alive and the list lives for the call.
+    unsafe { SetProcessDefaultCpuSets(raw(process), Some(&chosen)) }.ok()
 }
 
 fn throttling(on: bool) -> PROCESS_POWER_THROTTLING_STATE {

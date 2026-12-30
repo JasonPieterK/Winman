@@ -246,6 +246,8 @@ pub struct Settings {
     pub since: u64,
     /// The one request for a star was shown.
     pub star_asked: bool,
+    /// Pick cores as a preference (CPU Sets), not as a wall (affinity).
+    pub cpu_sets: bool,
 }
 
 impl Settings {
@@ -324,6 +326,7 @@ impl Settings {
             ("font", &self.font),
             ("since", &self.since),
             ("star_asked", &self.star_asked),
+            ("cpu_sets", &self.cpu_sets),
         ];
         lines
             .iter()
@@ -388,6 +391,7 @@ impl Settings {
                 "history_top" => settings.history_top = value.parse().unwrap_or(0),
                 "since" => settings.since = value.parse().unwrap_or(0),
                 "star_asked" => settings.star_asked = value == "true",
+                "cpu_sets" => settings.cpu_sets = value == "true",
                 "history_days" => settings.history_days = value.parse().unwrap_or(0),
                 "history_folder" => value.clone_into(&mut settings.history_folder),
                 "tray_style" => value.clone_into(&mut settings.tray_style),
@@ -557,6 +561,7 @@ mod tests {
             font: "Segoe UI".to_owned(),
             since: 20_800,
             star_asked: true,
+            cpu_sets: true,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

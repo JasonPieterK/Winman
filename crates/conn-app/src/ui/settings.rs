@@ -477,6 +477,16 @@ impl Conn {
             },
             cx,
         );
+        let soft_cores = self.on_off(
+            "set-cpu-sets",
+            self.settings.cpu_sets,
+            |this, on| {
+                this.settings.cpu_sets = on;
+                this.send(Command::CpuSets(on));
+                this.store_settings();
+            },
+            cx,
+        );
         let guard = self.on_off(
             "set-guard",
             !self.settings.guard_off,
@@ -853,6 +863,12 @@ impl Conn {
                 "Hang guard",
                 "Lets go by itself if the PC hangs or runs out of memory.",
                 guard,
+            ))
+            .child(self.setting(
+                "cpu",
+                "Choose cores with CPU Sets",
+                "A preference Windows may overrule. Off holds programs to their cores.",
+                soft_cores,
             ))
             .child(self.setting(
                 "bolt",

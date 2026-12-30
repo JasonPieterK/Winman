@@ -1047,6 +1047,8 @@ fn put_back(
     }
     if let Some(mask) = o.affinity {
         check("cores", apps::set_affinity(process, mask as usize));
+        // Whether or not this Conn chose them as a preference.
+        check("core preference", apps::clear_cpu_sets(process));
     }
     if let Some(on) = o.efficiency {
         check("efficiency mode", apps::set_efficiency(process, on));

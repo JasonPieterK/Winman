@@ -650,6 +650,9 @@ impl Conn {
         this.send(Command::Watch(this.page.watch()));
         this.send(Command::ReadFacts);
         this.send(Command::Helper(None));
+        if this.settings.cpu_sets {
+            this.send(Command::CpuSets(true));
+        }
         if this.settings.guard_off {
             this.send(Command::Guard(false));
         }

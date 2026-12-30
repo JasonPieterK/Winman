@@ -39,6 +39,8 @@ pub enum Command {
     Guard(bool),
     /// Whether it may also end the programs it was limiting.
     GuardEnds(bool),
+    /// Choose cores with CPU Sets instead of affinity.
+    CpuSets(bool),
     /// Seconds between full readings.
     Rate(u32),
     End(Vec<u32>),
@@ -839,6 +841,12 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 if let Some(g) = &mut guard {
                     g.end_apps(on);
                 }
+            }
+            Ok(Some(Command::CpuSets(on))) => {
+                // Lift everything first, so each limit comes off the way it
+                // went on; the next pass puts the limits back.
+                send(Event::Refused(engine.release_all()));
+                conn_power::apps::use_cpu_sets(on);
             }
             Ok(Some(Command::Rate(seconds))) => every = u64::from(seconds.clamp(1, 10)),
             Ok(Some(Command::History {
