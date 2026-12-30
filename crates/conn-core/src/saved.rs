@@ -244,6 +244,8 @@ pub struct Settings {
     pub strip_off: String,
     /// The most readings shown before the rest become a count. 0 is all.
     pub strip_max: u32,
+    /// Draw the window without a graphics card.
+    pub software_drawing: bool,
     /// A taskbar monitor on every screen.
     pub strip_every: bool,
     /// A percent that warns at once. 0 is off.
@@ -351,6 +353,7 @@ impl Settings {
             ("strip_accent", &self.strip_accent),
             ("strip_small", &self.strip_small),
             ("strip_every", &self.strip_every),
+            ("software_drawing", &self.software_drawing),
             ("every_tray", &self.every_tray),
             ("every_min", &self.every_min),
             ("tray_panel", &self.tray_panel),
@@ -474,6 +477,7 @@ impl Settings {
                 "strip_decimals" => settings.strip_decimals = value == "true",
                 "strip_off" => value.clone_into(&mut settings.strip_off),
                 "strip_max" => settings.strip_max = value.parse().unwrap_or(0),
+                "software_drawing" => settings.software_drawing = value == "true",
                 "strip_every" => settings.strip_every = value == "true",
                 "warn_critical" => settings.warn_critical = value.parse().unwrap_or(0),
                 "reopen_page" => settings.reopen_page = value == "true",
@@ -622,6 +626,7 @@ mod tests {
             strip_accent: true,
             strip_small: true,
             strip_every: true,
+            software_drawing: true,
             every_tray: 2,
             every_min: 2,
             tray_panel: true,

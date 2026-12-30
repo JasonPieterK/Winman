@@ -123,6 +123,13 @@ fn main() {
         sys::run_ahead();
     }
     updater::tidy();
+    // Read before any thread starts, since the drawing code asks the
+    // environment.
+    let settings = std::fs::read_to_string(conn_core::saved::settings_file()).unwrap_or_default();
+    if conn_core::saved::Settings::from_text(&settings).software_drawing {
+        // SAFETY: nothing else is running yet to read the environment.
+        unsafe { std::env::set_var("CONN_DRAW_SOFTWARE", "1") };
+    }
     ui::run(options);
 }
 

@@ -903,6 +903,15 @@ impl Conn {
                 cx,
             )
         });
+        let software = self.on_off(
+            "set-software",
+            self.settings.software_drawing,
+            |this, on| {
+                this.settings.software_drawing = on;
+                this.store_settings();
+            },
+            cx,
+        );
         let bands = div()
             .flex_rtl()
             .gap(px(6.))
@@ -999,6 +1008,12 @@ impl Conn {
                     choice,
                 )
             }))
+            .child(self.setting(
+                "cpu",
+                "Draw without a card",
+                "Uses the processor. Takes effect when Conn restarts.",
+                software,
+            ))
             .child(self.setting(
                 "window",
                 "Icon beside the clock",

@@ -7,6 +7,7 @@ members = [
     "crates/conn-release",
 ]
 resolver = "2"
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.2.0"
@@ -25,3 +26,8 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# One change to GPUI's Windows renderer: an option to draw without a graphics
+# card. See vendor/README.md.
+[patch.crates-io]
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
