@@ -97,9 +97,9 @@ impl Kernel {
     }
 }
 
-/// For each logical processor, whether it is an efficiency core. Empty when
-/// every core is the same.
-pub fn efficiency_cores() -> Vec<bool> {
+/// Each physical core's performance class and the logical processors on it,
+/// in the first group of 64.
+fn physical_cores() -> Vec<(u8, usize)> {
     let mut size = 0;
     // SAFETY: the first call only asks for the size.
     let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut size) };
@@ -136,6 +136,21 @@ pub fn efficiency_cores() -> Vec<bool> {
             break;
         }
     }
+    cores
+}
+
+/// The logical processor to ask about each physical core: its first one.
+pub fn core_threads() -> Vec<usize> {
+    physical_cores()
+        .iter()
+        .map(|c| c.1 & c.1.wrapping_neg())
+        .collect()
+}
+
+/// For each logical processor, whether it is an efficiency core. Empty when
+/// every core is the same.
+pub fn efficiency_cores() -> Vec<bool> {
+    let cores = physical_cores();
     let best = cores.iter().map(|c| c.0).max().unwrap_or(0);
     if cores.iter().all(|c| c.0 == best) {
         return Vec::new();

@@ -135,6 +135,7 @@ struct Sensors {
     cpu: Option<crate::win::pawn::Cpu>,
     fans: Option<crate::win::board::Fans>,
     timings: Vec<(u32, crate::board::Timings)>,
+    dimms: Option<crate::win::board::Dimms>,
 }
 
 impl Default for Sampler {
@@ -220,6 +221,7 @@ impl Sampler {
             self.sensors.cpu = None;
             self.sensors.fans = None;
             self.sensors.timings = Vec::new();
+            self.sensors.dimms = None;
             if !on {
                 return Sensor::Off;
             }
@@ -238,15 +240,27 @@ impl Sampler {
                 .as_ref()
                 .and_then(|p| p.run("board fan chip", || crate::win::board::Fans::open(&folders)))
                 .and_then(Result::ok);
-            let ddr4 = crate::win::facts::slots()
+            let installed = crate::win::facts::slots()
                 .iter()
-                .find(|s| s.size > 0 && s.kind == 26)
-                .map(|s| s.speed);
-            if vendor == "AuthenticAMD"
-                && let Some(speed) = ddr4
-            {
-                self.sensors.timings =
-                    crate::win::board::timings(&folders, speed).unwrap_or_default();
+                .find(|s| s.size > 0 && s.speed > 0)
+                .map(|s| (s.kind, s.speed));
+            if let Some((kind, speed)) = installed {
+                let probes = self.sensors.probes.as_ref();
+                self.sensors.timings = probes
+                    .and_then(|p| {
+                        p.run("memory controller", || {
+                            crate::win::board::timings(&folders, vendor, kind, speed)
+                        })
+                    })
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                self.sensors.dimms = probes
+                    .and_then(|p| {
+                        p.run("memory temperature sensors", || {
+                            crate::win::board::Dimms::open(&folders, vendor, kind)
+                        })
+                    })
+                    .and_then(Result::ok);
             }
             match crate::win::pawn::Cpu::open(vendor, &folders) {
                 Ok(cpu) => {
@@ -321,6 +335,13 @@ impl Sampler {
                 machine.fan_chip = fans.chip();
             }
             machine.timings.clone_from(&sensors.timings);
+            if let Some(dimms) = &sensors.dimms {
+                machine.dimm_temps = dimms.read();
+            }
+            if let Some(cpu) = &mut sensors.cpu {
+                machine.core_temps = cpu.parts(&crate::win::machine::core_threads());
+                machine.power_limits = cpu.limits();
+            }
             machine.skipped = sensors
                 .probes
                 .as_ref()

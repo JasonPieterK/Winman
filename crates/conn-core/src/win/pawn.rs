@@ -11,7 +11,9 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::IO::DeviceIoControl;
-use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentThread, ReleaseMutex, SetThreadAffinityMask, WaitForSingleObject,
+};
 use windows::core::w;
 
 use crate::thermal::{self, Sensor};
@@ -160,6 +162,70 @@ impl Cpu {
         Ok(sensor)
     }
 
+    /// Each core's temperature on Intel, asked on the core itself, or each
+    /// chiplet's on AMD. `cores` holds one logical processor per core.
+    pub fn parts(&mut self, cores: &[usize]) -> Vec<f32> {
+        match self.maker {
+            Maker::Intel => {
+                let Some(target) = execute(self.device.0, "ioctl_read_msr", 0x1A2) else {
+                    return Vec::new();
+                };
+                cores
+                    .iter()
+                    .filter_map(|&mask| {
+                        // SAFETY: moves only this thread, and puts it back.
+                        let before = unsafe { SetThreadAffinityMask(GetCurrentThread(), mask) };
+                        if before == 0 {
+                            return None;
+                        }
+                        let status = execute(self.device.0, "ioctl_read_msr", 0x19C);
+                        // SAFETY: the mask it had.
+                        unsafe { SetThreadAffinityMask(GetCurrentThread(), before) };
+                        thermal::intel_core(target, status?)
+                    })
+                    .collect()
+            }
+            Maker::Amd => {
+                let Some(start) = thermal::processor().and_then(|(f, m)| thermal::ccd_start(f, m))
+                else {
+                    return Vec::new();
+                };
+                self.locked(|device| {
+                    (0..8)
+                        .filter_map(|ccd| {
+                            let register = u64::from(start + 4 * ccd);
+                            thermal::amd_ccd(execute(device, "ioctl_read_smn", register)?)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+            }
+        }
+    }
+
+    /// The package power limits. Only Intel says them.
+    pub fn limits(&self) -> Option<thermal::PowerLimits> {
+        if !matches!(self.maker, Maker::Intel) {
+            return None;
+        }
+        let read = |msr| execute(self.device.0, "ioctl_read_msr", msr);
+        thermal::intel_limits(read(0x606)?, read(0x610)?, read(0x614)?)
+    }
+
+    /// Run `ask` while holding the lock other tools share for this bus.
+    fn locked<T>(&self, ask: impl FnOnce(HANDLE) -> T) -> Option<T> {
+        let pci = self.pci?;
+        // SAFETY: the mutex is open; it is released below when taken.
+        let waited = unsafe { WaitForSingleObject(pci, 50) };
+        if waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED {
+            return None;
+        }
+        let answer = ask(self.device.0);
+        // SAFETY: we hold it.
+        let _ = unsafe { ReleaseMutex(pci) };
+        Some(answer)
+    }
+
     /// The package temperature in Celsius.
     pub fn read(&mut self) -> Option<f32> {
         match self.maker {
@@ -169,16 +235,7 @@ impl Cpu {
                 thermal::intel(target, status)
             }
             Maker::Amd => {
-                let pci = self.pci?;
-                // SAFETY: the mutex is open; it is released below when taken.
-                let waited = unsafe { WaitForSingleObject(pci, 50) };
-                if waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED {
-                    return None;
-                }
-                let value = execute(self.device.0, "ioctl_read_smn", 0x0005_9800);
-                // SAFETY: we hold it.
-                let _ = unsafe { ReleaseMutex(pci) };
-                thermal::amd(value?)
+                thermal::amd(self.locked(|device| execute(device, "ioctl_read_smn", 0x0005_9800))??)
             }
         }
     }

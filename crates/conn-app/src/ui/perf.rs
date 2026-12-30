@@ -555,6 +555,28 @@ impl Conn {
                         format!("{c1:.0}%, {c2:.0}%, {c3:.0}%"),
                     ));
                 }
+                let part = if m.cpu_name.contains("AMD") {
+                    "Chiplet"
+                } else {
+                    "Core"
+                };
+                for (number, degrees) in m.core_temps.iter().enumerate() {
+                    facts.push(self.named_fact(
+                        format!("{part} {number} temperature"),
+                        format!("{degrees:.0} °C"),
+                    ));
+                }
+                if let Some(limits) = m.power_limits {
+                    for (name, watts) in [
+                        ("Long power limit", limits.long),
+                        ("Short power limit", limits.short),
+                        ("Design power", limits.design),
+                    ] {
+                        if let Some(watts) = watts {
+                            facts.push(self.fact(name, format!("{watts:.0} W")));
+                        }
+                    }
+                }
                 facts.extend(seldom.cpu.iter().map(|(n, v)| self.fact(n, v.clone())));
                 facts.extend(m.fans.iter().map(|(number, rpm)| {
                     self.named_fact(format!("Board fan {number}"), format!("{rpm} rpm"))
@@ -598,26 +620,37 @@ impl Conn {
                         "CL-tRCD-tRP-tRAS",
                         format!("{}-{}-{}-{}", t.cl, t.rcd_read, t.rp, t.ras),
                     );
-                    add(
-                        "command rate",
-                        format!(
-                            "{}T{}",
-                            t.command_rate,
-                            if t.gear_down { ", gear down" } else { "" }
-                        ),
-                    );
-                    add(
-                        "tRC, tRFC, tREFI",
-                        format!("{}, {}, {}", t.rc, t.rfc, t.refi),
-                    );
-                    add(
-                        "tFAW, tRRD, tWR",
-                        format!("{}, {}/{}, {}", t.faw, t.rrd_short, t.rrd_long, t.wr),
-                    );
-                    add(
-                        "tCWL, tWTR, tRTP",
-                        format!("{}, {}/{}, {}", t.cwl, t.wtr_short, t.wtr_long, t.rtp),
-                    );
+                    // The rest is shown only where the controller says it.
+                    if t.command_rate > 0 {
+                        let gear = if t.gear_down { ", gear down" } else { "" };
+                        add("command rate", format!("{}T{gear}", t.command_rate));
+                    }
+                    if t.rfc > 0 {
+                        add(
+                            "tRC, tRFC, tREFI",
+                            format!("{}, {}, {}", t.rc, t.rfc, t.refi),
+                        );
+                    } else if t.rc > 0 {
+                        add("tRC", t.rc.to_string());
+                    }
+                    if t.faw > 0 {
+                        add(
+                            "tFAW, tRRD, tWR",
+                            format!("{}, {}/{}, {}", t.faw, t.rrd_short, t.rrd_long, t.wr),
+                        );
+                        add(
+                            "tCWL, tWTR, tRTP",
+                            format!("{}, {}/{}, {}", t.cwl, t.wtr_short, t.wtr_long, t.rtp),
+                        );
+                    } else if t.cwl > 0 {
+                        add("tCWL", t.cwl.to_string());
+                    }
+                }
+                for (slot, degrees) in &m.dimm_temps {
+                    facts.push(self.named_fact(
+                        format!("Module {} temperature", slot + 1),
+                        format!("{degrees:.0} °C"),
+                    ));
                 }
                 for (path, used, total) in &seldom.page_files {
                     let words = format!("{} of {}", gigabytes(*used), gigabytes(*total));

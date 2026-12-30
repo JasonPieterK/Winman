@@ -111,6 +111,12 @@ pub struct Machine {
     pub fan_chip: String,
     /// Memory timings by channel, where they can be read.
     pub timings: Vec<(u32, crate::board::Timings)>,
+    /// Degrees of each memory module that has its own sensor, by slot.
+    pub dimm_temps: Vec<(u32, f32)>,
+    /// Degrees of each core (Intel) or chiplet (AMD), in order.
+    pub core_temps: Vec<f32>,
+    /// The package power limits the processor is set to.
+    pub power_limits: Option<crate::thermal::PowerLimits>,
 }
 
 pub struct Extra {

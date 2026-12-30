@@ -166,6 +166,13 @@ pub fn machine(tick: u64) -> Machine {
     Machine {
         fans: vec![(1, 1180), (2, 940)],
         fan_chip: "NCT6798D".to_owned(),
+        dimm_temps: vec![(1, 41.0), (3, 42.0)],
+        core_temps: (0..6).map(|i| 52.0 + wave(i as f32) * 4.0).collect(),
+        power_limits: Some(conn_core::thermal::PowerLimits {
+            long: Some(65.0),
+            short: Some(130.0),
+            design: Some(65.0),
+        }),
         timings: vec![(
             0,
             conn_core::board::Timings {

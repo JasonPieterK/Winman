@@ -227,26 +227,147 @@ impl Fans {
     }
 }
 
-/// The memory timings of an AMD Ryzen with DDR4, checked against the speed
-/// the firmware reports.
-pub fn timings(folders: &[PathBuf], firmware_speed: u32) -> Result<Vec<(u32, Timings)>, Sensor> {
-    let module = Module::load("AMDFamily17.bin", folders)?;
-    let bus = Shared::named(w!(r"Global\Access_PCI")).ok_or(Sensor::Refused)?;
-    let _held = bus.take().ok_or(Sensor::Refused)?;
-    let found: Vec<(u32, Timings)> = (0..4)
-        .filter_map(|channel| {
-            let t = board::zen_ddr4(channel, |address| {
+/// The memory timings by channel, from the memory controller. `kind` and
+/// `firmware_speed` are what the firmware says is installed: the numbers are
+/// kept only when they fit them.
+pub fn timings(
+    folders: &[PathBuf],
+    vendor: &str,
+    kind: u8,
+    firmware_speed: u32,
+) -> Result<Vec<(u32, Timings)>, Sensor> {
+    let found: Vec<(u32, Timings)> = match vendor {
+        "AuthenticAMD" => {
+            let module = Module::load("AMDFamily17.bin", folders)?;
+            let bus = Shared::named(w!(r"Global\Access_PCI")).ok_or(Sensor::Refused)?;
+            let _held = bus.take().ok_or(Sensor::Refused)?;
+            let read = |address: u32| {
                 let mut answer = [0u64];
                 module
                     .call("ioctl_read_smn", &[u64::from(address)], &mut answer)
                     .then_some(answer[0] as u32)
-            })?;
-            board::believable(&t, firmware_speed).then_some((channel, t))
-        })
+            };
+            (0..4)
+                .filter_map(|channel| {
+                    let t = match kind {
+                        board::DDR4 => board::zen_ddr4(channel, read),
+                        board::DDR5 | board::LPDDR5 => {
+                            board::zen_ddr5(channel, firmware_speed, read)
+                        }
+                        _ => None,
+                    }?;
+                    Some((channel, t))
+                })
+                .collect()
+        }
+        "GenuineIntel" => {
+            let layout = crate::thermal::processor()
+                .filter(|p| p.0 == 6)
+                .and_then(|p| board::imc(p.1))
+                .ok_or(Sensor::Unsupported)?;
+            let module = Module::load("IntelMCHBAR.bin", folders)?;
+            (0..2)
+                .filter_map(|channel| {
+                    let t = board::intel(layout, channel, firmware_speed, |at| {
+                        let mut answer = [0u64];
+                        module
+                            .call("ioctl_read_dword", &[u64::from(at)], &mut answer)
+                            .then_some(answer[0] as u32)
+                    })?;
+                    Some((channel, t))
+                })
+                .collect()
+        }
+        _ => return Err(Sensor::Unsupported),
+    };
+    let found: Vec<_> = found
+        .into_iter()
+        .filter(|(_, t)| board::believable(t, firmware_speed))
         .collect();
     if found.is_empty() {
         Err(Sensor::Unsupported)
     } else {
         Ok(found)
+    }
+}
+
+/// One SMBus read of a word. Nothing is ever written to the memory modules.
+fn word(module: &Module, address: u8, register: u8) -> Option<u16> {
+    // Address, read, command, word transfer.
+    let arguments = [u64::from(address), 1, u64::from(register), 3];
+    let mut answer = [0u64];
+    module
+        .call("ioctl_smbus_xfer", &arguments, &mut answer)
+        .then_some(answer[0] as u16)
+}
+
+/// The memory modules that carry their own temperature sensor.
+pub struct Dimms {
+    module: Module,
+    bus: Shared,
+    /// The slot's number and where its sensor answers.
+    found: Vec<(u32, u8)>,
+    ddr5: bool,
+}
+
+// SAFETY: the handles are only used by the thread that owns this value at the time.
+unsafe impl Send for Dimms {}
+
+impl Dimms {
+    pub fn open(folders: &[PathBuf], vendor: &str, kind: u8) -> Result<Self, Sensor> {
+        let file = match vendor {
+            "GenuineIntel" => "SmbusI801.bin",
+            "AuthenticAMD" => "SmbusPIIX4.bin",
+            _ => return Err(Sensor::Unsupported),
+        };
+        let ddr5 = match kind {
+            board::DDR4 => false,
+            board::DDR5 => true,
+            _ => return Err(Sensor::Unsupported),
+        };
+        let module = Module::load(file, folders)?;
+        let bus = Shared::named(w!(r"Global\Access_SMBUS.HTP.Method")).ok_or(Sensor::Refused)?;
+        let found: Vec<(u32, u8)> = {
+            let _held = bus.take().ok_or(Sensor::Refused)?;
+            (0u8..8)
+                .filter_map(|slot| {
+                    let address = if ddr5 { 0x50 + slot } else { 0x18 + slot };
+                    let present = if ddr5 {
+                        // The hub names itself 0x51 0x18.
+                        word(&module, address, 0)? == 0x1851
+                    } else {
+                        board::ddr4_temperature(word(&module, address, 5)?).is_some()
+                    };
+                    present.then_some((u32::from(slot), address))
+                })
+                .collect()
+        };
+        if found.is_empty() {
+            return Err(Sensor::Unsupported);
+        }
+        Ok(Self {
+            module,
+            bus,
+            found,
+            ddr5,
+        })
+    }
+
+    /// Degrees by slot.
+    pub fn read(&self) -> Vec<(u32, f32)> {
+        let Some(_held) = self.bus.take() else {
+            return Vec::new();
+        };
+        self.found
+            .iter()
+            .filter_map(|&(slot, address)| {
+                let degrees = if self.ddr5 {
+                    board::ddr5_temperature(word(&self.module, address, 49)?)
+                } else {
+                    board::ddr4_temperature(word(&self.module, address, 5)?)
+                };
+                Some((slot, degrees?))
+            })
+            .collect()
     }
 }

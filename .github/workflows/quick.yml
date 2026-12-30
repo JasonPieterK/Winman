@@ -17,10 +17,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download 0.2.11 -R namazso/PawnIO.Modules -D pawn -p '*.zip'
-          unzip -q pawn/*.zip -d pawn/all
-          found=$(find pawn/all -regex '.*/\(IntelMCHBAR\|SmbusI801\|SmbusPIIX4\)\.bin' -exec sha256sum {} \;)
-          echo "::notice::$(echo "$found" | awk '{printf "%s%%0A", $0}')"
+          exec 2>err.log
+          trap 'echo "::notice::$(tail -c 400 err.log | tr "\n" " ")"' EXIT
+          gh release download 0.2.11 -R namazso/PawnIO.Modules -D pawn
+          for z in pawn/*; do 7z x -y -opawn/all "$z" >/dev/null || true; done
+          for m in IntelMCHBAR SmbusI801 SmbusPIIX4; do
+            f=$(find pawn -name "$m.bin" | head -1)
+            echo "::notice::$m $(sha256sum "$f" | cut -d' ' -f1)"
+          done
       # A failure is repeated as a notice on the run, where it can be read.
       - name: Tests
         shell: bash
