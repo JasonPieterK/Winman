@@ -1749,6 +1749,7 @@ impl Conn {
             })
             .collect();
         fact("Services", services.join(", "));
+        fact("Signed by", row.info.signer.clone());
         fact("Your note", self.note_of(&app.key).to_owned());
         if let Some(words) = self.growth_of(&app.key) {
             fact("Growth", format!("{words} for ten minutes"));

@@ -83,6 +83,8 @@ pub struct Info {
     pub efficiency: bool,
     /// "Signed", "Unsigned" or "Bad signature"; empty while unknown.
     pub signed: &'static str,
+    /// Who signed it, empty when unknown.
+    pub signer: String,
     /// The titles of all its windows.
     pub windows: Vec<String>,
     /// "Very low" to "Normal"; empty when not said.

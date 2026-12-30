@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LPARAM, POINT, WPARAM,
 };
+use windows::Win32::Security::Cryptography::{CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW};
 use windows::Win32::Security::WinTrust::{
     WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
     WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE,
-    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+    WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTHelperGetProvSignerFromChain,
+    WTHelperProvDataFromStateData, WinVerifyTrust,
 };
 use windows::Win32::System::Diagnostics::Debug::{
     MiniDumpWithDataSegs, MiniDumpWithFullMemory, MiniDumpWithHandleData, MiniDumpWithThreadInfo,
@@ -270,6 +272,12 @@ fn thread_time(id: u32) -> Option<u64> {
 
 /// What Windows' trust check answers for a file's own signature: 0 is trusted.
 pub fn trust(path: &Path) -> u32 {
+    signer_of(path).0
+}
+
+/// Windows' verdict on the signature inside a file, and who it names as the
+/// signer. Nothing is fetched from the network.
+pub fn signer_of(path: &Path) -> (u32, String) {
     let name = HSTRING::from(path.as_os_str());
     let mut file = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -288,13 +296,45 @@ pub fn trust(path: &Path) -> u32 {
     };
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     // SAFETY: the structures are complete and live for both calls.
-    let result = unsafe {
+    unsafe {
         let result = WinVerifyTrust(HWND::default(), &mut action, (&raw mut data).cast());
+        let signer = signer_name(data.hWVTStateData).unwrap_or_default();
         data.dwStateAction = WTD_STATEACTION_CLOSE;
         WinVerifyTrust(HWND::default(), &mut action, (&raw mut data).cast());
-        result
-    };
-    result as u32
+        (result as u32, signer)
+    }
+}
+
+/// The signer's name from the state of a check that is still open.
+///
+/// # Safety
+/// `state` must come from a `WinVerifyTrust` call that has not been closed.
+unsafe fn signer_name(state: HANDLE) -> Option<String> {
+    // SAFETY: the helpers return pointers into the open state, or null.
+    unsafe {
+        let provider = WTHelperProvDataFromStateData(state);
+        if provider.is_null() {
+            return None;
+        }
+        let signer = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
+        if signer.is_null() || (*signer).csCertChain == 0 || (*signer).pasCertChain.is_null() {
+            return None;
+        }
+        let certificate = (*(*signer).pasCertChain).pCert;
+        if certificate.is_null() {
+            return None;
+        }
+        let mut name = [0u16; 256];
+        let length = CertGetNameStringW(
+            certificate,
+            CERT_NAME_SIMPLE_DISPLAY_TYPE,
+            0,
+            None,
+            Some(&mut name),
+        ) as usize;
+        // The length counts the closing zero.
+        (length > 1).then(|| String::from_utf16_lossy(&name[..length - 1]))
+    }
 }
 
 /// Whether the signature inside a program file holds. Nothing is fetched from

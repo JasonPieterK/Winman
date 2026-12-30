@@ -76,22 +76,24 @@ fn in_catalog(path: &str) -> bool {
     found
 }
 
-pub fn check(path: &str) -> Signed {
-    match tools::trust(std::path::Path::new(path)) {
-        0 => Signed::Yes,
+/// Whether the file is signed, and by whom when the signature is inside it.
+pub fn check(path: &str) -> (Signed, String) {
+    let (verdict, signer) = tools::signer_of(std::path::Path::new(path));
+    match verdict {
+        0 => (Signed::Yes, signer),
         // TRUST_E_NOSIGNATURE
-        0x800b_0100 if in_catalog(path) => Signed::Yes,
-        0x800b_0100 => Signed::No,
-        _ => Signed::Bad,
+        0x800b_0100 if in_catalog(path) => (Signed::Yes, "Listed in a Windows catalog".to_owned()),
+        0x800b_0100 => (Signed::No, String::new()),
+        _ => (Signed::Bad, signer),
     }
 }
 
 /// Checks files one after another on its own thread.
 pub struct Checker {
     ask: mpsc::Sender<String>,
-    answers: mpsc::Receiver<(String, Signed)>,
+    answers: mpsc::Receiver<(String, (Signed, String))>,
     /// `None` while a file waits its turn.
-    known: HashMap<String, Option<Signed>>,
+    known: HashMap<String, Option<(Signed, String)>>,
 }
 
 impl Default for Checker {
@@ -116,12 +118,12 @@ impl Default for Checker {
 
 impl Checker {
     /// What is known of this file now; asks for it if it was never asked.
-    pub fn look(&mut self, path: &str) -> Option<Signed> {
+    pub fn look(&mut self, path: &str) -> Option<(Signed, String)> {
         while let Ok((path, found)) = self.answers.try_recv() {
             self.known.insert(path, Some(found));
         }
         if let Some(found) = self.known.get(path) {
-            return *found;
+            return found.clone();
         }
         self.known.insert(path.to_owned(), None);
         let _ = self.ask.send(path.to_owned());

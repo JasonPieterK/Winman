@@ -429,12 +429,14 @@ impl Reader {
                 info.version = about.version.clone();
             }
             if !p.path.is_empty() && p.look {
-                info.signed = match self.signatures.look(&p.path) {
-                    Some(Signed::Yes) => "Signed",
-                    Some(Signed::No) => "Unsigned",
-                    Some(Signed::Bad) => "Bad signature",
+                let found = self.signatures.look(&p.path);
+                info.signed = match &found {
+                    Some((Signed::Yes, _)) => "Signed",
+                    Some((Signed::No, _)) => "Unsigned",
+                    Some((Signed::Bad, _)) => "Bad signature",
                     None => "",
                 };
+                info.signer = found.map(|f| f.1).unwrap_or_default();
             }
             info.path = p.path;
             result.insert(p.pid, info);
