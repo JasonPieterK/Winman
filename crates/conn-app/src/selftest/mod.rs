@@ -17,12 +17,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use conn_core::App;
+use conn_core::detail::{Facts, Machine};
 use conn_core::limits::{GPU_CLASSES, GPU_HIGH, GPU_LOW, Limits};
+use conn_core::thermal::Sensor;
 use conn_core::win::{engine, facts, gpupref, tools};
 use conn_power::{apps, nvapi, nvml, process};
 use futures::channel::mpsc::UnboundedReceiver;
 
-use crate::worker::{self, Command, Event};
+use crate::worker::{self, Command, Event, Watch};
 
 pub use load::run as run_load;
 
@@ -81,7 +83,17 @@ struct Rig {
     released: Option<String>,
     /// Readings of Conn's own that lagged.
     slow: Vec<String>,
+    /// The hardware readings, as last sent.
+    seen: Seen,
     report: Report,
+}
+
+#[derive(Default)]
+struct Seen {
+    machine: Option<Box<Machine>>,
+    facts: Option<Box<Facts>>,
+    sensor: Option<Sensor>,
+    temperature: Option<f32>,
 }
 
 struct Report {
@@ -149,7 +161,13 @@ impl Rig {
             let _ = self.commands.send(Command::Heartbeat);
             while let Ok(event) = self.events.try_recv() {
                 match event {
-                    Event::Sample { apps, .. } => self.apps = apps,
+                    Event::Sample { reading, apps } => {
+                        self.apps = apps;
+                        self.seen.temperature = reading.cpu_temperature;
+                    }
+                    Event::Machine(machine) => self.seen.machine = Some(machine),
+                    Event::Facts(facts) => self.seen.facts = Some(facts),
+                    Event::Sensor(sensor) => self.seen.sensor = Some(sensor),
                     Event::Refused(words) => self.refused.extend(words),
                     Event::GpuStatus(status) => self.status = status,
                     Event::Cleared(why) => self.released = Some(why),
@@ -855,9 +873,14 @@ fn card_choice(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
     Ok(())
 }
 
-/// Conn is killed with a limit on. Its hang guard has to take the limit off.
-fn killed(rig: &mut Rig) -> io::Result<()> {
-    const NAME: &str = "Restore when Conn is killed";
+/// Conn is killed, or freezes, with a limit on. Its hang guard has to take the
+/// limit off.
+fn lost(rig: &mut Rig, frozen: bool) -> io::Result<()> {
+    let name = if frozen {
+        "Restore when Conn hangs"
+    } else {
+        "Restore when Conn is killed"
+    };
     let threads = cores().to_string();
     let (burn, _) = rig.load("conn-load-kill.exe", &["cpu", &threads])?;
     rig.seconds(3);
@@ -875,17 +898,28 @@ fn killed(rig: &mut Rig) -> io::Result<()> {
     }
     rig.seconds(3);
     let (capped, _) = rig.use_of(&burn);
-    holder.kill()?;
-    let _ = holder.wait();
-    rig.seconds(5);
+    if frozen {
+        // Every thread stops, so no more beats reach the guard.
+        process::set_paused(holder.as_handle(), true).map_err(io::Error::other)?;
+        rig.seconds(8);
+    } else {
+        holder.kill()?;
+        let _ = holder.wait();
+        rig.seconds(5);
+    }
     let (after, _) = rig.use_of(&burn);
+    if frozen {
+        let _ = holder.kill();
+        let _ = holder.wait();
+    }
+    let happened = if frozen { "froze" } else { "was killed" };
     let detail =
-        format!("{before:.0}% used, {capped:.0}% limited, {after:.0}% after Conn was killed");
+        format!("{before:.0}% used, {capped:.0}% limited, {after:.0}% after Conn {happened}");
     if before < 40.0 {
-        rig.report.result(NAME, Verdict::CannotTest, &detail);
+        rig.report.result(name, Verdict::CannotTest, &detail);
     } else {
         rig.report.result(
-            NAME,
+            name,
             pass_if(capped < 33.0 && after > before * 0.7),
             &detail,
         );
@@ -893,7 +927,7 @@ fn killed(rig: &mut Rig) -> io::Result<()> {
     Ok(())
 }
 
-/// The second Conn of [`killed`]: hold one limit until it is killed.
+/// The second Conn of [`lost`]: hold one limit until it is killed.
 pub fn hold(key: &str) {
     crate::sys::run_ahead();
     let (send, events) = futures::channel::mpsc::unbounded();
@@ -907,6 +941,7 @@ pub fn hold(key: &str) {
         status: BTreeMap::new(),
         released: None,
         slow: Vec::new(),
+        seen: Seen::default(),
         report: Report {
             file: None,
             passed: 0,
@@ -927,6 +962,116 @@ pub fn hold(key: &str) {
     rig.report.line("held");
     // The test kills this long before the time is up.
     rig.seconds(90);
+}
+
+/// Read what only this PC's own hardware can answer. A reading that is not
+/// there is not a failure: not every board or driver gives each one.
+fn hardware(rig: &mut Rig) -> io::Result<()> {
+    let _ = rig.commands.send(Command::CpuSensor(true));
+    let _ = rig.commands.send(Command::Watch(Watch::Machine));
+    let _ = rig.commands.send(Command::ReadFacts);
+    // Disks and sensors are asked seldom; give each a turn.
+    rig.seconds(12);
+    let _ = rig.commands.send(Command::Watch(Watch::Nothing));
+    let seen = std::mem::take(&mut rig.seen);
+    let why = seen
+        .sensor
+        .map_or("The sensor did not answer.", Sensor::words);
+    let m = seen.machine.map(|m| *m).unwrap_or_default();
+    let report = &mut rig.report;
+    let mut say = |name: &str, found: Option<String>, missing: &str| match found {
+        Some(words) => report.result(name, Verdict::Pass, &words),
+        None => report.result(name, Verdict::CannotTest, missing),
+    };
+    let degrees = |list: Vec<f32>| {
+        (!list.is_empty()).then(|| {
+            let words: Vec<String> = list.iter().map(|d| format!("{d:.0}")).collect();
+            format!("{} °C", words.join(", "))
+        })
+    };
+    say(
+        "Processor temperature",
+        seen.temperature.map(|c| format!("{c:.0} °C")),
+        why,
+    );
+    say("Core temperatures", degrees(m.core_temps), why);
+    say(
+        "Power limits",
+        m.power_limits.map(|p| {
+            let watts =
+                |w: Option<f32>| w.map_or_else(|| "off".to_owned(), |w| format!("{w:.0} W"));
+            format!(
+                "long {}, short {}, design {}",
+                watts(p.long),
+                watts(p.short),
+                watts(p.design)
+            )
+        }),
+        "Read on Intel processors only.",
+    );
+    say(
+        "Memory timings",
+        m.timings.first().map(|(channel, t)| {
+            format!(
+                "channel {channel}: {}-{}-{}-{} at {} MT/s",
+                t.cl, t.rcd_read, t.rp, t.ras, t.speed
+            )
+        }),
+        why,
+    );
+    say(
+        "Memory module temperature",
+        degrees(m.dimm_temps.iter().map(|(_, d)| *d).collect()),
+        "No module answered. Many have no sensor.",
+    );
+    say(
+        "Fans",
+        (!m.fans.is_empty()).then(|| format!("{} turning, chip {}", m.fans.len(), m.fan_chip)),
+        "The board's chip is not one Conn knows, or no driver.",
+    );
+    say(
+        "Graphics card sensors",
+        m.gpu_temperature.map(|c| {
+            format!(
+                "{c:.0} °C, {} W, fan {}%",
+                m.gpu_power.map_or(0.0, f32::round),
+                m.gpu_fan.unwrap_or(0)
+            )
+        }),
+        "The card gave none, or it is asleep.",
+    );
+    say(
+        "Memory lists",
+        m.lists.map(|(a, b, c)| {
+            format!(
+                "modified {} MB, standby {} MB, free {} MB",
+                a >> 20,
+                b >> 20,
+                c >> 20
+            )
+        }),
+        "Windows did not count them.",
+    );
+    for disk in &m.disks {
+        say(
+            &format!("Drive health of {}", disk.mount),
+            disk.health.map(|h| {
+                format!(
+                    "{} h powered on, {}% used",
+                    h.power_on_hours,
+                    h.used.map_or_else(|| "?".to_owned(), |u| u.to_string())
+                )
+            }),
+            "No answer. It may need administrator rights.",
+        );
+    }
+    let board = seen.facts.map(|f| f.board).unwrap_or_default();
+    say(
+        "Motherboard",
+        (!board.0.is_empty()).then(|| format!("{}, firmware {}", board.0, board.1)),
+        "Windows did not name it.",
+    );
+    Ok(())
 }
 
 /// A browser is many programs, some walled off. Only run when the browser is
@@ -1050,6 +1195,7 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
         status: BTreeMap::new(),
         released: None,
         slow: Vec::new(),
+        seen: Seen::default(),
         report,
     };
     // The loads are busy on purpose; that is not a hang.
@@ -1079,7 +1225,10 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
         card_choice(rig, &gpu)
     });
     check(&mut rig, "Browser", browser);
-    check(&mut rig, "Restore", killed);
+    check(&mut rig, "Restore", |rig| lost(rig, false));
+    // The second Conn keeps its own hang guard on.
+    check(&mut rig, "Hang", |rig| lost(rig, true));
+    check(&mut rig, "Hardware", hardware);
     rig.all_off();
     let leftover = engine::has_saved_caps() || rig.released.is_some();
     let detail = match &rig.released {
