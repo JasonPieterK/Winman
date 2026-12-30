@@ -61,42 +61,55 @@ Pages
 -----
 - Controls: CPU limit, RAM caps, frame and upload caps, priorities, cores
   (one by one or by group), efficiency, keep in RAM, graphics card, pause.
+  On "All other apps", "Close GPU apps" asks them to close.
 - Processes: Apps, Tree, List, Users and Map views (area by memory, CPU or
   both). About 60 columns: pick, order, widen, fit. Marks you can switch off.
-  Search with name:, pid:, user:, path:, cmd:, title:, company: and "|".
-  Ctrl+click picks several to end, suspend or re-prioritise. Details with
-  live charts: end, end tree, suspend, priority, windows, libraries, open
-  files and handles, threads, signature, debugger, memory dump, sign a user
-  out. Tools: run (also as another user, SYSTEM or TrustedInstaller), point
-  at a window to find its program, find what uses a file, hidden programs,
-  only pinned, your own file manager, restart Explorer, export CSV. Games
-  with anti-cheat are never opened.
-- Performance: threads, caches, package power and idle states where the PC
-  reports them, memory and slots, timings (AMD with DDR4 only), board fans,
-  graphics engines, disks and their health (NVMe, SATA, SAS), adapters, NPU.
-  Rename, reorder or hide any part, and export CSV. A hardware question that
+  Search with name:, pid:, user:, path:, cmd:, title:, company: and "|";
+  input methods work, Ctrl+Z takes back typing. Ctrl+click picks several to
+  end, suspend or re-prioritise. Details with live charts: end, end tree,
+  suspend, priority, windows, libraries, open files and handles, threads,
+  signature, debugger, memory dump, sign a user out. Tools: run (also as
+  another user, SYSTEM or TrustedInstaller), point at a window to find its
+  program, find what uses a file, hidden programs, only pinned, your own file
+  manager, restart Explorer, export CSV. Games with anti-cheat are never
+  opened.
+- Performance: threads, core types, caches, package and core temperatures,
+  power limits and idle states where the PC reports them, memory, slots,
+  timings and module temperatures, board fans, graphics engines, disks and
+  their health (NVMe, SATA, SAS, many USB boxes), adapters, NPU. Rename,
+  reorder or hide any part, copy specs, export CSV. A hardware question that
   once crashed Conn is skipped until you ask again.
-- Services: start, stop, restart, start type, filters, delete, export. Only
-  services other companies installed can be deleted.
+- Services: start, stop, restart, start type, filters, delete, pins, notes,
+  export. Shift and a letter jumps. Only services other companies installed
+  can be deleted.
 - Startup: registry, Startup folder, scheduled tasks and Store apps.
 - Network: connections, totals by app with sending and receiving speed (needs
   the background service or administrator), filters, export, cut.
-- History: chosen ranges or dates, zoom (scroll) and move (drag), one graph
-  or one per reading, heat map, follow one program, events and why there are
-  gaps, how long to keep (7, 30 or 90 days) and where. Recorded only while
+- History: chosen ranges or dates, overview bar, zoom (scroll) and move
+  (drag or touchpad), live follow, one graph or one per reading (drag to
+  reorder), heat map, follow one program, detected events and gaps, energy
+  estimate, how long and how much to keep, and where. Recorded only while
   Conn is open, on this PC.
 - Settings (searchable): colours, font, Mica, menu along the top, text size,
-  language (15, Arabic right to left), what Overview shows, icon beside the
-  clock (six looks or hidden), warnings and a critical level, shortcut keys,
-  small monitor (opacity, click through, one row, readings), taskbar monitor,
-  power plan, processor ceiling, graphics power, AI access (read only, off),
-  background service, updates, install, Task Manager, backup, about.
+  animations, drawing without a graphics card, language (15, plus your own
+  files), what Overview shows and card size, status bar, icon beside the clock
+  (six looks or hidden) and what a click opens (Conn or a quick panel),
+  reading pace in the tray and minimized, warnings, shortcut keys, small
+  monitor (opacity, width, on top, names, order), taskbar monitor (look,
+  colour, readings, most shown), power plan, processor ceiling, graphics
+  power, AI access (read only, off), background service, updates, install,
+  Task Manager, backup, remove system parts, about.
+
+Keyboard: Tab and Shift+Tab move, Enter or Space press. Dates and decimal
+marks follow Windows' region.
 
 Saved values: on Controls press Save. "On at start" puts them on each time
 Conn sees the app. To remove an installed Conn: Windows Settings, Apps, Conn.
 
 Add or change words: Settings, Language, "Save the words to edit", then put
-the file in %LOCALAPPDATA%\Conn\lang as <code>.txt, for example id.txt.
+the file in %LOCALAPPDATA%\Conn\lang as <code>.txt, for example id.txt. A new
+code, such as nl.txt, adds a language: a line "@name|Nederlands" names it, and
+"@rtl" lays it out right to left.
 
 Processor temperature (optional)
 --------------------------------
@@ -127,18 +140,17 @@ Sample mode (changes nothing): run conn.exe --demo
 
 conn-arm64.exe is the same program for ARM PCs. It has not been run.
 
-Still to fill before a release: update address and signing keys, code signing
-certificate (a paid one), website, winget address and hash.
+Still to fill before a release (steps in docs/RELEASING.txt): update address
+and signing keys, code signing certificate (a paid one), website, publisher
+name, winget address and hash.
 
-Written but not tried on real hardware: fan speeds, RAM timings, SAS health,
+Written but not tried on real hardware: fan speeds, Intel and DDR5 RAM
+timings, module and core temperatures, power limits, SAS and USB box health,
 NPU readings, package power, SATA health, the new tray and monitor looks,
-Mica and Arabic on Windows.
+Mica, input methods, software drawing and Arabic on Windows. "Test my
+controls" reports each hardware reading it finds.
 
-Not in this build, and why:
-- Live RAM timings on Intel boards, and DDR5 timings: the register layout
-  could not be checked against anything readable.
-- Drawing the window without a graphics card: the drawing library cannot.
-- A share of the graphics card or of the power supply for one app: Windows
-  has no way.
-- Release notes, resumed downloads and other download sources for updates:
-  nothing is released yet.
+What Windows or the hardware does not give:
+- A share of the graphics card or of the power supply for one app.
+- Which browser process holds which tab.
+- AMD processor power limits.

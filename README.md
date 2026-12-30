@@ -8,9 +8,9 @@ lost.** Conn does not overclock.
 ## Status
 
 App build: all pages, controls, hang guard, background service, taskbar and
-small monitors, 15 languages and an installer. A Windows build machine runs the
-tests and the self test; hardware readings such as fans and RAM timings have not
-been tried on a real PC. GPU priority is proven with two windows side by side, not with
+small monitors, quick panel, 15 languages and an installer. A Windows build
+machine runs the tests and the self test; hardware readings such as fans and RAM
+timings have not been tried on a real PC. GPU priority is proven with two windows side by side, not with
 a game in front. No release is published. Run it as described in
 [docs/CONN-APP.txt](docs/CONN-APP.txt).
 
@@ -22,8 +22,10 @@ a game in front. No release is published. Run it as described in
 | `crates/conn-proof` | The test program that tries each control on copies of itself |
 | `crates/conn-release` | Makes signing keys and signs a release for the updater |
 | `packaging` | The installer and the winget files |
+| `vendor` | GPUI's Windows renderer, with one change for software drawing |
 
-To run the test, see [docs/HOW-TO-RUN.txt](docs/HOW-TO-RUN.txt).
+To run the test, see [docs/HOW-TO-RUN.txt](docs/HOW-TO-RUN.txt). To make a
+release, see [docs/RELEASING.txt](docs/RELEASING.txt).
 
 ## License
 

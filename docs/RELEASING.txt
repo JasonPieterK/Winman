@@ -1,0 +1,28 @@
+Releasing Conn
+==============
+
+Nothing is published yet. These are the steps when you choose to.
+
+Fill the placeholders
+---------------------
+1. LICENSE: REPLACE_ME_PUBLISHER (your name).
+2. crates/conn-app/src/ui/settings.rs: REPLACE_ME_WEBSITE.
+3. Make the update keys once, and keep the folder private and backed up:
+   cargo run -p conn-release -- keys <folder>
+   Put the two public keys into crates/conn-core/src/update.rs
+   (ED25519_KEY, MLDSA_KEY). Never commit the folder.
+4. In the same file, URL and BETA_URL: where the release files will be.
+   Several addresses may be given, with spaces between them.
+5. Code signing: a paid certificate. Add it to the repository's secrets as
+   CODESIGN_PFX_BASE64 and CODESIGN_PASSWORD. The build signs with it.
+
+Make the release
+----------------
+1. Set the version in Cargo.toml and push. Download the build's "conn-app" and
+   installer files.
+2. Sign the update file for the program people already run:
+   cargo run -p conn-release -- sign <folder> conn.exe <version> <url> <notes>
+3. Upload conn.exe, the installer and that file where URL points.
+4. winget: packaging/winget.ps1 -Version <version> -Installer <setup.exe>
+   -Out <folder> -Url <address of the installer>, then send the files to
+   microsoft/winget-pkgs.
