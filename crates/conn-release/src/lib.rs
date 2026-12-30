@@ -33,15 +33,16 @@ impl Keys {
         (hex(ed25519.as_bytes()), hex(&mldsa))
     }
 
-    /// The release file for a program.
-    pub fn sign(&self, program: &[u8], version: &str, url: &str, notes: &str) -> String {
+    /// The release file for a program. `urls` holds one or more addresses with
+    /// spaces between them.
+    pub fn sign(&self, program: &[u8], version: &str, urls: &str, notes: &str) -> String {
         // Each value is one line.
         let line = |v: &str| v.replace(['\r', '\n'], " ");
         let release = Release {
             version: line(version),
-            url: line(url),
+            urls: urls.split_whitespace().map(str::to_owned).collect(),
             sha256: hex(&Sha256::digest(program)),
-            notes: line(notes),
+            notes: line(&notes.trim().replace("\r\n", "\n").replace('\n', "\\n")),
         };
         let message = release.to_signed();
         let ed25519 = EdKey::from_bytes(&self.ed25519).sign(message.as_bytes());

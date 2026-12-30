@@ -242,6 +242,10 @@ pub struct Settings {
     pub mica: bool,
     /// The words' font. Empty is Figtree.
     pub font: String,
+    /// The day Conn was first opened, counted from 1970.
+    pub since: u64,
+    /// The one request for a star was shown.
+    pub star_asked: bool,
 }
 
 impl Settings {
@@ -318,6 +322,8 @@ impl Settings {
             ("overview_off", &self.overview_off),
             ("mica", &self.mica),
             ("font", &self.font),
+            ("since", &self.since),
+            ("star_asked", &self.star_asked),
         ];
         lines
             .iter()
@@ -380,6 +386,8 @@ impl Settings {
                 "device_order" => value.clone_into(&mut settings.device_order),
                 "device_names" => value.clone_into(&mut settings.device_names),
                 "history_top" => settings.history_top = value.parse().unwrap_or(0),
+                "since" => settings.since = value.parse().unwrap_or(0),
+                "star_asked" => settings.star_asked = value == "true",
                 "history_days" => settings.history_days = value.parse().unwrap_or(0),
                 "history_folder" => value.clone_into(&mut settings.history_folder),
                 "tray_style" => value.clone_into(&mut settings.tray_style),
@@ -547,6 +555,8 @@ mod tests {
             solid: true,
             mica: true,
             font: "Segoe UI".to_owned(),
+            since: 20_800,
+            star_asked: true,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

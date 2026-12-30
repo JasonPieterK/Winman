@@ -437,6 +437,28 @@ fn accepted_file() -> std::path::PathBuf {
 }
 
 impl Conn {
+    /// One gentle request, a week after Conn was first opened, and never again.
+    fn ask_for_a_star(&mut self) {
+        if self.demo || self.settings.star_asked {
+            return;
+        }
+        let today = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() / 86_400);
+        if self.settings.since == 0 {
+            self.settings.since = today;
+            self.store_settings();
+        } else if today >= self.settings.since + 7 && self.notice.is_none() {
+            self.notice = Some(
+                "If Conn helps you, a star on its project page helps others find it. \
+                 The link is in Settings, under About."
+                    .to_owned(),
+            );
+            self.settings.star_asked = true;
+            self.store_settings();
+        }
+    }
+
     fn new(options: &Options, commands: Sender<Command>, cx: &mut Context<Self>) -> Self {
         // Sample mode starts from nothing and writes nothing.
         let read = |path| {
@@ -662,6 +684,7 @@ impl Conn {
         if !this.settings.strip.is_empty() {
             this.apply_strips(cx);
         }
+        this.ask_for_a_star();
 
         // Tell the guard the window still answers, and run the undo countdown.
         cx.spawn(async move |this, cx| {
@@ -774,10 +797,16 @@ impl Conn {
                 if let updater::State::Available(release) = &state
                     && release.version != self.settings.skipped
                 {
-                    self.notice = Some(format!(
+                    let words = format!(
                         "Conn {} is ready. Install it from Settings.",
                         release.version
-                    ));
+                    );
+                    // Windows' own notice too, for when the window is hidden.
+                    #[cfg(windows)]
+                    if !self.demo {
+                        crate::tray::notify(&words);
+                    }
+                    self.notice = Some(words);
                 }
                 let restart = state == updater::State::Restart;
                 self.update = state;

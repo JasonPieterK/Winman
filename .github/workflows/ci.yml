@@ -166,6 +166,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Output "::error::the installer did not build"; exit 1 }
           ./packaging/sign.ps1 "$pwd\installer\conn-setup.exe"
 
+          # The winget files for this installer, ready apart from the address.
+          ./packaging/winget.ps1 -Version $version -Installer installer\conn-setup.exe -Out installer\winget
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            ./packaging/winget.ps1 -Version $version -Installer installer\conn-setup.exe -Out winget-check -Url https://example.com/conn-setup.exe
+            $checked = winget validate --manifest winget-check --disable-interactivity | Out-String
+            Write-Output "::notice::winget validate ended with $LASTEXITCODE $($checked -replace '\s+', ' ')"
+          } else {
+            Write-Output "::notice::winget is not on this machine, so the manifests were not validated"
+          }
+
           $folder = "$env:LOCALAPPDATA\Programs\Conn"
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Conn'
           $setup = Start-Process installer\conn-setup.exe -ArgumentList '/S' -Wait -PassThru

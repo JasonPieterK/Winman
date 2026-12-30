@@ -12,7 +12,8 @@ use ml_dsa::common::Key;
 use ml_dsa::{KeyInit, MlDsa65, Signature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-/// Where the newest release file is.
+/// Where the newest release file is. Several addresses may be given, with
+/// spaces between them: they are tried in order.
 pub const URL: &str = "REPLACE_ME_UPDATE_URL";
 /// The same for test versions.
 pub const BETA_URL: &str = "REPLACE_ME_UPDATE_BETA_URL";
@@ -41,24 +42,50 @@ impl Source<'_> {
     pub fn configured(&self) -> bool {
         self.url.starts_with("https://") && self.ed25519.len() == 64 && self.mldsa.len() == 3904
     }
+
+    /// The places to ask for the release file, in order. `{arch}` in an address
+    /// becomes `x64` or `arm64`, so that each kind of PC gets its own program.
+    pub fn places(&self, beta: bool) -> impl Iterator<Item = String> + '_ {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        let list = if beta && self.beta_url.starts_with("https://") {
+            self.beta_url
+        } else {
+            self.url
+        };
+        list.split_whitespace()
+            .filter(|url| url.starts_with("https://"))
+            .map(move |url| url.replace("{arch}", arch))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
-    pub url: String,
+    /// Where the program file is: one or more places, tried in order.
+    pub urls: Vec<String>,
     /// Of the program file, in hexadecimal.
     pub sha256: String,
+    /// What is new. One line in the file, where `\n` starts a new line.
     pub notes: String,
 }
 
 impl Release {
     /// The words that are signed.
     pub fn to_signed(&self) -> String {
+        let urls: String = self.urls.iter().map(|u| format!("url={u}\n")).collect();
         format!(
-            "version={}\nurl={}\nsha256={}\nnotes={}\n",
-            self.version, self.url, self.sha256, self.notes
+            "version={}\n{urls}sha256={}\nnotes={}\n",
+            self.version, self.sha256, self.notes
         )
+    }
+
+    /// The notes as they are read.
+    pub fn told(&self) -> String {
+        self.notes.replace("\\n", "\n")
     }
 
     /// Whether `program` is the file this release describes.
@@ -104,7 +131,7 @@ fn mldsa_holds(source: &Source, message: &[u8], signature: &str) -> Option<()> {
 pub fn open(source: &Source, text: &str) -> Result<Release, &'static str> {
     let mut release = Release {
         version: String::new(),
-        url: String::new(),
+        urls: Vec::new(),
         sha256: String::new(),
         notes: String::new(),
     };
@@ -112,7 +139,7 @@ pub fn open(source: &Source, text: &str) -> Result<Release, &'static str> {
     for (name, value) in text.lines().filter_map(|l| l.split_once('=')) {
         match name {
             "version" => value.clone_into(&mut release.version),
-            "url" => value.clone_into(&mut release.url),
+            "url" => release.urls.push(value.to_owned()),
             "sha256" => value.clone_into(&mut release.sha256),
             "notes" => value.clone_into(&mut release.notes),
             "ed25519" => ed25519 = value,
@@ -126,7 +153,7 @@ pub fn open(source: &Source, text: &str) -> Result<Release, &'static str> {
     {
         return Err("The release is not signed by Conn's keys.");
     }
-    if !release.url.starts_with("https://") {
+    if release.urls.is_empty() || !release.urls.iter().all(|u| u.starts_with("https://")) {
         return Err("The release points at an address that is not secure.");
     }
     Ok(release)
@@ -171,5 +198,28 @@ mod tests {
         assert!(open(&SOURCE, "version=9.9.9\n").is_err());
         assert_eq!(unhex("0aff"), Some(vec![10, 255]));
         assert_eq!(unhex("zz"), None);
+    }
+
+    #[test]
+    fn several_places_are_tried_in_order() {
+        let source = Source {
+            url: "https://a.example/r-{arch} https://b.example/r",
+            beta_url: "REPLACE_ME",
+            ed25519: "",
+            mldsa: "",
+        };
+        let places: Vec<_> = source.places(true).collect();
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        assert_eq!(
+            places,
+            [
+                format!("https://a.example/r-{arch}"),
+                "https://b.example/r".to_owned()
+            ]
+        );
     }
 }

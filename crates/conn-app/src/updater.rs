@@ -23,7 +23,7 @@ impl State {
             State::Checking => "Looking for a newer version...".to_owned(),
             State::UpToDate => "You have the newest version.".to_owned(),
             State::Available(r) if r.notes.is_empty() => format!("Version {} is ready.", r.version),
-            State::Available(r) => format!("Version {} is ready. {}", r.version, r.notes),
+            State::Available(r) => format!("Version {} is ready.\n{}", r.version, r.told()),
             State::Installing => "Downloading and checking...".to_owned(),
             State::Restart => "Starting the new version...".to_owned(),
             State::Failed(why) => why.clone(),
@@ -39,14 +39,16 @@ pub fn check(beta: bool) -> State {
     if !SOURCE.configured() {
         return State::Idle;
     }
-    let url = if beta && SOURCE.beta_url.starts_with("https://") {
-        SOURCE.beta_url
-    } else {
-        SOURCE.url
-    };
-    let found = http::get(url, 64 * 1024)
-        .and_then(|body| String::from_utf8(body).map_err(|_| "Not a release file.".to_owned()))
-        .and_then(|text| open(&SOURCE, &text).map_err(str::to_owned));
+    // The first place that answers with a signed release wins.
+    let mut found = Err("No release address.".to_owned());
+    for url in SOURCE.places(beta) {
+        found = http::get(&url, 64 * 1024)
+            .and_then(|body| String::from_utf8(body).map_err(|_| "Not a release file.".to_owned()))
+            .and_then(|text| open(&SOURCE, &text).map_err(str::to_owned));
+        if found.is_ok() {
+            break;
+        }
+    }
     match found {
         Ok(release) if newer(env!("CARGO_PKG_VERSION"), &release.version) => {
             State::Available(release)
@@ -60,11 +62,26 @@ pub fn check(beta: bool) -> State {
 #[cfg(windows)]
 pub fn install(release: &Release) -> State {
     fn run(release: &Release) -> Result<(), String> {
-        let program = conn_core::win::http::get(&release.url, 200 << 20)?;
-        if !release.matches(&program) {
-            return Err("The download does not match the signed release.".to_owned());
-        }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        // Named after the file it is part of, so two releases never mix.
+        let name: String = release.sha256.chars().take(16).collect();
+        let part = exe.with_extension(format!("{name}.part"));
+        let mut program = Err("The release names no address.".to_owned());
+        for url in &release.urls {
+            program = conn_core::win::http::download(url, 200 << 20, &part).and_then(|got| {
+                if release.matches(&got) {
+                    Ok(got)
+                } else {
+                    let _ = std::fs::remove_file(&part);
+                    Err("The download does not match the signed release.".to_owned())
+                }
+            });
+            if program.is_ok() {
+                break;
+            }
+        }
+        let program = program?;
+        let _ = std::fs::remove_file(&part);
         let old = exe.with_extension("old");
         let new = exe.with_extension("new");
         std::fs::write(&new, &program).map_err(|e| e.to_string())?;

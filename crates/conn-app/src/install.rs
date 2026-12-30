@@ -15,10 +15,13 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
-pub const EXTRAS: [&str; 4] = [
+pub const EXTRAS: [&str; 7] = [
     "IntelMSR.bin",
     "AMDFamily17.bin",
     "LpcIO.bin",
+    "IntelMCHBAR.bin",
+    "SmbusI801.bin",
+    "SmbusPIIX4.bin",
     "PawnIO-modules-COPYING.txt",
 ];
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

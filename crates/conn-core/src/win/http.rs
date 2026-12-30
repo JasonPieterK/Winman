@@ -1,12 +1,14 @@
 //! One HTTPS GET, with Windows' own client and its proxy settings.
 
 use std::ffi::c_void;
+use std::io::Write as _;
+use std::path::Path;
 
 use windows::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_SECURE,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -43,6 +45,55 @@ pub fn split(url: &str) -> Option<(&str, u16, &str)> {
 
 /// Read what is at `url`, refusing anything longer than `limit` bytes.
 pub fn get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    fetch(url, 0, |_, chunk| {
+        body.extend_from_slice(chunk);
+        if body.len() > limit {
+            return Err("The download is larger than a release can be.".to_owned());
+        }
+        Ok(())
+    })?;
+    Ok(body)
+}
+
+/// Read `url` into the file `to`, carrying on from what an earlier try left
+/// there, and give the whole file. A try that breaks off keeps its part.
+pub fn download(url: &str, limit: usize, to: &Path) -> Result<Vec<u8>, String> {
+    let had = std::fs::metadata(to).map_or(0, |m| m.len());
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(to)
+        .map_err(|e| e.to_string())?;
+    let mut size = had;
+    fetch(url, had, |partial, chunk| {
+        // The server sent the whole file again: start over.
+        if !partial && size == had && had > 0 {
+            file.set_len(0).map_err(|e| e.to_string())?;
+            size = 0;
+        }
+        size += chunk.len() as u64;
+        if size > limit as u64 {
+            return Err("The download is larger than a release can be.".to_owned());
+        }
+        file.write_all(chunk).map_err(|e| e.to_string())
+    })
+    // 416: the part already holds everything.
+    .or_else(|e| {
+        (had > 0 && e == "The server answered 416.")
+            .then_some(())
+            .ok_or(e)
+    })?;
+    std::fs::read(to).map_err(|e| e.to_string())
+}
+
+/// One GET from byte `from` on. `take` is told whether the answer is only the
+/// rest of the file, and each piece of it.
+fn fetch(
+    url: &str,
+    from: u64,
+    mut take: impl FnMut(bool, &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
     let (host, port, path) = split(url).ok_or("Not a secure web address.")?;
     let fail = |e: windows::core::Error| e.message();
     // SAFETY: every handle is checked, and each string lives for its call.
@@ -66,6 +117,10 @@ pub fn get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
             std::ptr::null(),
             WINHTTP_FLAG_SECURE,
         ))?;
+        if from > 0 {
+            let range: Vec<u16> = format!("Range: bytes={from}-").encode_utf16().collect();
+            WinHttpAddRequestHeaders(request.0, &range, WINHTTP_ADDREQ_FLAG_ADD).map_err(fail)?;
+        }
         WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(fail)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(fail)?;
         let mut status = 0u32;
@@ -80,10 +135,10 @@ pub fn get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
             &mut index,
         )
         .map_err(fail)?;
-        if status != 200 {
+        let partial = status == 206;
+        if status != 200 && !(partial && from > 0) {
             return Err(format!("The server answered {status}."));
         }
-        let mut body = Vec::new();
         let mut chunk = vec![0u8; 65536];
         loop {
             let mut read = 0;
@@ -95,12 +150,9 @@ pub fn get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
             )
             .map_err(fail)?;
             if read == 0 {
-                return Ok(body);
+                return Ok(());
             }
-            body.extend_from_slice(&chunk[..read as usize]);
-            if body.len() > limit {
-                return Err("The download is larger than a release can be.".to_owned());
-            }
+            take(partial, &chunk[..read as usize])?;
         }
     }
 }
