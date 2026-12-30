@@ -18,6 +18,7 @@ mod startup;
 mod strip;
 mod table;
 mod theme;
+mod typing;
 mod widgets;
 
 use std::borrow::Cow;
@@ -446,6 +447,10 @@ pub struct Conn {
     focus: FocusHandle,
     /// Holds the keys inside the dialog that is open.
     dialog_focus: FocusHandle,
+    /// Where the text an input method is composing starts, in bytes.
+    composing: Option<usize>,
+    /// Earlier searches, for Ctrl+Z.
+    filter_past: Vec<String>,
 }
 
 fn accepted_file() -> std::path::PathBuf {
@@ -629,6 +634,8 @@ impl Conn {
             tween_from: Instant::now(),
             focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
+            composing: None,
+            filter_past: Vec::new(),
         };
         if options.demo {
             this.cores = 12;
@@ -1550,6 +1557,8 @@ impl Conn {
         if page != self.page {
             self.page = page;
             self.filter.clear();
+            self.filter_past.clear();
+            self.composing = None;
             self.moment = None;
             self.picked = None;
             self.frozen = None;
@@ -1627,18 +1636,12 @@ impl Conn {
             self.agree();
         } else if key == "backspace" {
             self.input.pop();
-        } else if event.keystroke.modifiers.control {
-            if key == "v"
-                && let Some(words) = cx.read_from_clipboard().and_then(|c| c.text())
-            {
-                let line = words.lines().next().unwrap_or("");
-                self.input.extend(line.chars().take(400));
-            }
-        } else if let Some(typed) = &event.keystroke.key_char
-            && typed.chars().all(|c| !c.is_control())
-            && self.input.len() < 400
+        } else if event.keystroke.modifiers.control
+            && key == "v"
+            && let Some(words) = cx.read_from_clipboard().and_then(|c| c.text())
         {
-            self.input.push_str(typed);
+            let line = words.lines().next().unwrap_or("");
+            self.input.extend(line.chars().take(400));
         }
     }
 
@@ -1664,6 +1667,8 @@ impl Conn {
             return;
         }
         if matches!(self.dialog, Some(Dialog::Hotkey)) {
+            // The letter is the shortcut, not typing.
+            cx.stop_propagation();
             // Ctrl+Alt and one letter or digit, but not 0, which is ALL OFF's.
             let usable = key.len() == 1 && key.chars().all(|c| c.is_ascii_alphanumeric());
             if keys.control && keys.alt && usable && key != "0" {
@@ -1693,7 +1698,11 @@ impl Conn {
             return;
         }
         if keys.control && key == "z" && self.dialog.is_none() {
-            self.undo_last();
+            // On a page being searched, take back the typing first.
+            match self.filter_past.pop().filter(|_| self.searches()) {
+                Some(before) => self.filter = before,
+                None => self.undo_last(),
+            }
             return;
         }
         if keys.control && key == "f" && self.dialog.is_none() {
@@ -1703,12 +1712,14 @@ impl Conn {
             ) {
                 self.open(Page::Processes);
             }
+            self.remember_search();
             self.filter.clear();
             return;
         }
         if key == "escape" {
             if self.dialog.take().is_none() {
                 let nothing = self.filter.is_empty() && self.picked.is_none();
+                self.remember_search();
                 self.filter.clear();
                 self.picked = None;
                 #[cfg(windows)]
@@ -1732,11 +1743,7 @@ impl Conn {
             self.type_input(event, cx);
             return;
         }
-        let typing = matches!(
-            self.page,
-            Page::Processes | Page::Services | Page::Startup | Page::Network | Page::Settings
-        );
-        if !typing || self.dialog.is_some() {
+        if !self.searches() || self.dialog.is_some() {
             return;
         }
         // Shift and a letter goes to the first service that starts with it.
@@ -1746,6 +1753,7 @@ impl Conn {
             && key.len() == 1
             && key.chars().all(|c| c.is_ascii_alphabetic())
         {
+            cx.stop_propagation();
             let found = self
                 .service_rows()
                 .iter()
@@ -1756,14 +1764,10 @@ impl Conn {
             }
             return;
         }
+        // Letters arrive through the text input, so input methods work.
         if key == "backspace" {
+            self.remember_search();
             self.filter.pop();
-        } else if let Some(typed) = &event.keystroke.key_char
-            && !event.keystroke.modifiers.control
-            && typed.chars().all(|c| !c.is_control())
-            && self.filter.len() < 40
-        {
-            self.filter.push_str(typed);
         }
     }
 
@@ -2892,6 +2896,7 @@ impl Render for Conn {
                 ..gpui::rgb(t.bg)
             })
             .track_focus(&self.focus)
+            .child(self.text_input(cx))
             .on_key_down(cx.listener(|this, event, window, cx| {
                 this.key(event, window, cx);
                 cx.notify();
