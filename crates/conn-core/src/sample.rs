@@ -124,6 +124,9 @@ fn running(pid: u32) -> bool {
 #[derive(Default)]
 struct Sensors {
     card: crate::win::sensors::Card,
+    /// Whether the graphics card has powered down, and when that was read.
+    card_asleep: bool,
+    card_looked: Option<Instant>,
     board: Option<crate::win::sensors::Board>,
     /// Disks are asked seldom, so that a sleeping one is not kept awake.
     disks: HashMap<String, Option<i16>>,
@@ -512,8 +515,18 @@ impl Sampler {
                 Some((total, by_pid)) => (Some(total), by_pid),
                 None => (None, HashMap::new()),
             };
+            // A card that has powered down is left asleep.
+            if self
+                .sensors
+                .card_looked
+                .is_none_or(|t| t.elapsed().as_secs() >= 2)
+            {
+                self.sensors.card_asleep = crate::win::sensors::card_asleep();
+                self.sensors.card_looked = Some(Instant::now());
+            }
             self.sensors.card = counters
                 .adapter
+                .filter(|_| !self.sensors.card_asleep)
                 .map(crate::win::sensors::card)
                 .unwrap_or_default();
             reading.gpu_temperature = self.sensors.card.temperature;

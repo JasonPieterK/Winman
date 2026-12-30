@@ -8,6 +8,12 @@ use windows::Wdk::Graphics::Direct3D::{
     D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo,
     KMTQAITYPE_ADAPTERPERFDATA,
 };
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_PropertyW,
+    CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL,
+    CM_Locate_DevNodeW, CR_SUCCESS,
+};
+use windows::Win32::Devices::Properties::{DEVPKEY_Device_PowerData, DEVPROPTYPE};
 use windows::Win32::Foundation::{CloseHandle, LUID};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -21,6 +27,7 @@ use windows::Win32::System::Performance::{
     PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
     PdhOpenQueryW,
 };
+use windows::Win32::System::Power::{CM_POWER_DATA, PowerDeviceD0};
 use windows::core::{HSTRING, PCWSTR, w};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -171,4 +178,56 @@ impl Drop for Board {
         // SAFETY: the query is open and closed once.
         unsafe { PdhCloseQuery(self.query) };
     }
+}
+
+/// Whether a graphics card that can power down (NVIDIA or AMD, as in a laptop
+/// with two) is powered down now. Asking such a card anything wakes it, so it
+/// is left alone while this is so. Reading the power state itself does not.
+pub fn card_asleep() -> bool {
+    // The class of display adapters.
+    let class = HSTRING::from("{4d36e968-e325-11ce-bfc1-08002be10318}");
+    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+    let mut length = 0;
+    // SAFETY: a valid output and a string that lives for the call.
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut length, &class, flags) } != CR_SUCCESS {
+        return false;
+    }
+    let mut ids = vec![0u16; length as usize];
+    // SAFETY: the buffer is the size just asked for.
+    if unsafe { CM_Get_Device_ID_ListW(&class, &mut ids, flags) } != CR_SUCCESS {
+        return false;
+    }
+    ids.split(|&c| c == 0)
+        .filter(|id| !id.is_empty())
+        .any(|id| {
+            let name = String::from_utf16_lossy(id).to_ascii_uppercase();
+            if !name.contains("VEN_10DE") && !name.contains("VEN_1002") {
+                return false;
+            }
+            let id: Vec<u16> = id.iter().copied().chain([0]).collect();
+            let mut node = 0;
+            // SAFETY: a closed string and a valid output.
+            let found = unsafe {
+                CM_Locate_DevNodeW(&mut node, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL)
+            };
+            if found != CR_SUCCESS {
+                return false;
+            }
+            let mut data = CM_POWER_DATA::default();
+            let mut size = size_of::<CM_POWER_DATA>() as u32;
+            let mut kind = DEVPROPTYPE::default();
+            // SAFETY: the buffer is as long as `size` says.
+            let read = unsafe {
+                CM_Get_DevNode_PropertyW(
+                    node,
+                    &DEVPKEY_Device_PowerData,
+                    &mut kind,
+                    Some((&raw mut data).cast()),
+                    &mut size,
+                    0,
+                )
+            };
+            // D0 is on; anything deeper is asleep.
+            read == CR_SUCCESS && data.PD_MostRecentPowerState.0 > PowerDeviceD0.0
+        })
 }

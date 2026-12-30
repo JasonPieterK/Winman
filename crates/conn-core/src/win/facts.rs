@@ -260,6 +260,10 @@ pub fn read() -> Facts {
         page_files: page_files(),
         links: links(),
         drives: drives(),
-        gpu: conn_power::nvml::details(),
+        gpu: if crate::win::sensors::card_asleep() {
+            vec![("Graphics card", "Asleep, and left so".to_owned())]
+        } else {
+            conn_power::nvml::details()
+        },
     }
 }
