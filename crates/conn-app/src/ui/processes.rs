@@ -1643,10 +1643,11 @@ impl Conn {
                             })),
                         )
                         .child(
-                            small("pick-window", "window", "Point at a window").on_click(
+                            small("pick-window", "window", "Drag to a window").on_mouse_down(
+                                gpui::MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
                                     this.notice = Some(
-                                        "Hold the pointer over a window. Conn looks in 3 seconds."
+                                        "Keep the button held, move over a window and let go."
                                             .to_owned(),
                                     );
                                     this.send(Command::Tool(Tool::PickWindow));
@@ -1947,6 +1948,7 @@ impl Conn {
                 }))
             };
             actions = actions
+                .child(copy("copy-title", "Copy title", row.info.title.clone()))
                 .child(window("front", "window", "Show", WindowAction::Front))
                 .child(window("restore", "undo", "Restore", WindowAction::Restore))
                 .child(window("min", "down", "Minimize", WindowAction::Minimize))

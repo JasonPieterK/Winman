@@ -618,13 +618,10 @@ fn run_tool(tool: Tool, shells: Vec<u32>) -> Event {
             },
             Err(e) => Event::Refused(vec![e]),
         },
-        Tool::PickWindow => {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            match tools::under_pointer() {
-                Some(pid) => Event::Pointed(pid),
-                None => Event::Refused(vec!["Nothing was under the pointer.".to_owned()]),
-            }
-        }
+        Tool::PickWindow => match tools::dragged_to() {
+            Some(pid) => Event::Pointed(pid),
+            None => Event::Refused(vec!["Let go over another program's window.".to_owned()]),
+        },
         Tool::Debug(pid) => done(tools::debug(pid), "Opened the debugger."),
         Tool::Dump { pid, name } => {
             let folder = conn_core::journal::data_dir().join("dumps");

@@ -4,6 +4,7 @@
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LPARAM, POINT, WPARAM,
@@ -31,6 +32,7 @@ use windows::Win32::System::Threading::{
     GetThreadTimes, OpenProcess, OpenThread, PROCESS_DUP_HANDLE, PROCESS_QUERY_INFORMATION,
     PROCESS_VM_READ, THREAD_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOT, GetAncestor, GetCursorPos, GetWindowThreadProcessId, IsWindowVisible,
@@ -342,6 +344,23 @@ pub fn sign_out(session: u32) -> Result<(), String> {
     unsafe { WTSLogoffSession(None, session, false) }.map_err(|e| {
         format!("Windows would not sign that user out. It needs administrator rights ({e}).")
     })
+}
+
+/// Wait for the left button to be let go, then give the process whose window
+/// is under the pointer, unless that is Conn's own. A button that was only
+/// clicked is given 3 seconds to move the pointer.
+pub fn dragged_to() -> Option<u32> {
+    // The top bit says the button is down now.
+    // SAFETY: a key number.
+    let down = || unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0;
+    let began = Instant::now();
+    while down() && began.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    if began.elapsed() < Duration::from_millis(400) {
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    under_pointer().filter(|&pid| pid != std::process::id())
 }
 
 /// The process whose window is under the pointer.
