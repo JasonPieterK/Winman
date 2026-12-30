@@ -17,6 +17,43 @@ pub struct Health {
     pub media_errors: u64,
 }
 
+/// The chip in a USB box that holds an NVMe drive. Each takes its own command.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bridge {
+    Asmedia,
+    Jmicron,
+    Realtek,
+}
+
+/// Which chip a USB device is. Only boxes known to take the command are listed
+/// (USB ids as smartmontools' drive list gives them): the commands are the
+/// maker's own, and must not reach other devices.
+pub fn bridge(vendor: u16, product: u16) -> Option<Bridge> {
+    match (vendor, product) {
+        (0x152d, 0x0583 | 0xa583) => Some(Bridge::Jmicron),
+        (0x174c, 0x2362..=0x2364)
+        | (0x0411, 0x039d)
+        | (0x04e8, 0x4001 | 0x61fb | 0x61fd)
+        | (0x0781, 0x55ae | 0x55af | 0x55bb)
+        | (0x0b05, 0x1932)
+        | (0x0bc2, 0xaa1a)
+        | (0x1058, 0x266e)
+        | (0x14b0, 0x020b)
+        | (0x1e91, 0xde79) => Some(Bridge::Asmedia),
+        (0x0bda | 0x0dd8, 0x9210) | (0x0bda, 0x9220) | (0x1de1, 0xe101) => Some(Bridge::Realtek),
+        _ => None,
+    }
+}
+
+/// The vendor and product in a device id such as `USB\VID_152D&PID_0583\…`.
+pub fn usb_ids(id: &str) -> Option<(u16, u16)> {
+    let id = id.to_ascii_uppercase();
+    let rest = id.strip_prefix("USB\\VID_")?;
+    let vendor = u16::from_str_radix(rest.get(..4)?, 16).ok()?;
+    let product = rest.get(4..)?.strip_prefix("&PID_")?;
+    Some((vendor, u16::from_str_radix(product.get(..4)?, 16).ok()?))
+}
+
 /// Read the NVMe "SMART / health information" log page.
 pub fn parse(log: &[u8]) -> Option<Health> {
     if log.len() < 176 {
@@ -205,6 +242,17 @@ pub fn from_line(line: &str) -> Option<Health> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_known_usb_boxes_get_their_command() {
+        let ids = usb_ids(r"usb\vid_152d&pid_0583\0123456789").unwrap();
+        assert_eq!(bridge(ids.0, ids.1), Some(Bridge::Jmicron));
+        assert_eq!(bridge(0x174c, 0x2362), Some(Bridge::Asmedia));
+        assert_eq!(bridge(0x0bda, 0x9210), Some(Bridge::Realtek));
+        // A SATA box from the same maker is left alone.
+        assert_eq!(bridge(0x174c, 0x55aa), None);
+        assert_eq!(usb_ids(r"SCSI\Disk&Ven_NVMe"), None);
+    }
 
     #[test]
     fn a_line_comes_back() {
