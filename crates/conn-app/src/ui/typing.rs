@@ -122,6 +122,11 @@ impl Conn {
 }
 
 impl EntityInputHandler for Conn {
+    /// Off where nothing takes text, so no input method opens there.
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.in_dialog_line() || (self.dialog.is_none() && self.searches())
+    }
+
     fn text_for_range(
         &mut self,
         range: Range<usize>,
