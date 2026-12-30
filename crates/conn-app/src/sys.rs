@@ -192,7 +192,7 @@ pub fn hide_window() {
 
 /// Make this program's window with this title see-through, and let clicks
 /// fall through it. `percent` is how solid it is.
-pub fn dress_window(title: &str, percent: u32, through: bool) {
+pub fn dress_window(title: &str, percent: u32, through: bool, above: bool) {
     let title = HSTRING::from(title);
     // SAFETY: looks for a window by title.
     let Ok(window) = (unsafe { FindWindowW(None, &title) }) else {
@@ -217,6 +217,23 @@ pub fn dress_window(title: &str, percent: u32, through: bool) {
         SetWindowLongPtrW(window, GWL_EXSTYLE, style);
         let alpha = (percent.clamp(20, 100) * 255 / 100) as u8;
         let _ = SetLayeredWindowAttributes(window, COLORREF(0), alpha, LWA_ALPHA);
+        let order = if above { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let _ = SetWindowPos(window, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    }
+}
+
+/// Whether the main window is showing, minimized or hidden in the tray.
+pub fn window_state() -> u8 {
+    let Some(window) = own_window() else {
+        return 0;
+    };
+    // SAFETY: only reads about our own window.
+    unsafe {
+        if !IsWindowVisible(window).as_bool() {
+            2
+        } else {
+            u8::from(IsIconic(window).as_bool())
+        }
     }
 }
 

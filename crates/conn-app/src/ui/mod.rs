@@ -429,6 +429,9 @@ pub struct Conn {
     pub replaces_taskmgr: bool,
     mini: Option<gpui::WindowHandle<mini::Mini>>,
     strips: Vec<gpui::WindowHandle<strip::Strip>>,
+    /// Seconds between readings, as last asked for.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pace: u32,
     /// The taskbar monitor's look changed and its windows must be reopened.
     pub strips_changed: bool,
     alerts: conn_core::alerts::Watcher,
@@ -610,6 +613,7 @@ impl Conn {
             replaces_taskmgr: false,
             mini: None,
             strips: Vec::new(),
+            pace: 0,
             strips_changed: false,
             alerts: Default::default(),
             bounds_now: None,
@@ -796,8 +800,12 @@ impl Conn {
                 self.active_plan = active;
             }
             Event::Tray(Tray::Open) => {
-                #[cfg(windows)]
-                crate::sys::show_window();
+                if self.settings.tray_panel {
+                    self.open_panel(cx);
+                } else {
+                    #[cfg(windows)]
+                    crate::sys::show_window();
+                }
             }
             Event::Tray(Tray::Toggle) => {
                 #[cfg(windows)]
@@ -990,6 +998,10 @@ impl Conn {
 
     /// Keep the icon's words up to date and warn when the PC stays full.
     fn watch_load(&mut self) {
+        #[cfg(windows)]
+        if !self.demo {
+            self.pace();
+        }
         // A copy of the two figures, so the icon can be drawn meanwhile.
         let r = self.reading.clone();
         let memory = r.ram as f32 / r.ram_total.max(1) as f32 * 100.0;
@@ -1067,6 +1079,28 @@ impl Conn {
             _ => self
                 .critical
                 .then(|| trayart::number(cpu.max(memory), colour)),
+        }
+    }
+
+    pub fn open_panel(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        cx.defer(move |cx| mini::open_panel(entity, cx));
+    }
+
+    /// Read less often while nobody can see the window, if the user chose so.
+    #[cfg(windows)]
+    fn pace(&mut self) {
+        let s = &self.settings;
+        let usual = s.every.max(1);
+        let other = match crate::sys::window_state() {
+            1 => s.every_min,
+            2 => s.every_tray,
+            _ => 0,
+        };
+        let now = if other == 0 { usual } else { other };
+        if self.pace != now {
+            self.pace = now;
+            self.send(Command::Rate(now));
         }
     }
 
@@ -2034,6 +2068,7 @@ impl Conn {
                 true,
                 |this, i| {
                     this.settings.every = [1, 2, 5][i.min(2)];
+                    this.pace = this.settings.every;
                     this.send(Command::Rate(this.settings.every));
                     this.store_settings();
                 },

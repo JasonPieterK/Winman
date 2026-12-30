@@ -222,6 +222,28 @@ pub struct Settings {
     pub strip_accent: bool,
     /// Smaller words in the taskbar monitor.
     pub strip_small: bool,
+    /// Seconds between readings while Conn is in the tray. 0 is as in the window.
+    pub every_tray: u32,
+    /// Seconds between readings while the window is minimized. 0 is as in the window.
+    pub every_min: u32,
+    /// A click on the icon or taskbar monitor opens the quick panel.
+    pub tray_panel: bool,
+    /// The small monitor's width: 1 narrow, 2 wide, else normal.
+    pub monitor_width: u32,
+    /// The small monitor may go behind other windows.
+    pub monitor_below: bool,
+    /// The small monitor leaves out the readings' names.
+    pub monitor_bare: bool,
+    /// The small monitor's readings in order, separated by commas.
+    pub monitor_order: String,
+    /// The taskbar monitor's colour: 1 white, 2 green, 3 blue, else the theme's.
+    pub strip_ink: u32,
+    /// One decimal in the taskbar monitor's percents.
+    pub strip_decimals: bool,
+    /// Readings the taskbar monitor leaves out, separated by commas.
+    pub strip_off: String,
+    /// The most readings shown before the rest become a count. 0 is all.
+    pub strip_max: u32,
     /// A taskbar monitor on every screen.
     pub strip_every: bool,
     /// A percent that warns at once. 0 is off.
@@ -329,6 +351,17 @@ impl Settings {
             ("strip_accent", &self.strip_accent),
             ("strip_small", &self.strip_small),
             ("strip_every", &self.strip_every),
+            ("every_tray", &self.every_tray),
+            ("every_min", &self.every_min),
+            ("tray_panel", &self.tray_panel),
+            ("monitor_width", &self.monitor_width),
+            ("monitor_below", &self.monitor_below),
+            ("monitor_bare", &self.monitor_bare),
+            ("monitor_order", &self.monitor_order),
+            ("strip_ink", &self.strip_ink),
+            ("strip_decimals", &self.strip_decimals),
+            ("strip_off", &self.strip_off),
+            ("strip_max", &self.strip_max),
             ("warn_critical", &self.warn_critical),
             ("reopen_page", &self.reopen_page),
             ("last_page", &self.last_page),
@@ -430,6 +463,17 @@ impl Settings {
                 "monitor_strip" => settings.monitor_strip = value == "true",
                 "strip_accent" => settings.strip_accent = value == "true",
                 "strip_small" => settings.strip_small = value == "true",
+                "every_tray" => settings.every_tray = value.parse().unwrap_or(0),
+                "every_min" => settings.every_min = value.parse().unwrap_or(0),
+                "tray_panel" => settings.tray_panel = value == "true",
+                "monitor_width" => settings.monitor_width = value.parse().unwrap_or(0),
+                "monitor_below" => settings.monitor_below = value == "true",
+                "monitor_bare" => settings.monitor_bare = value == "true",
+                "monitor_order" => value.clone_into(&mut settings.monitor_order),
+                "strip_ink" => settings.strip_ink = value.parse().unwrap_or(0),
+                "strip_decimals" => settings.strip_decimals = value == "true",
+                "strip_off" => value.clone_into(&mut settings.strip_off),
+                "strip_max" => settings.strip_max = value.parse().unwrap_or(0),
                 "strip_every" => settings.strip_every = value == "true",
                 "warn_critical" => settings.warn_critical = value.parse().unwrap_or(0),
                 "reopen_page" => settings.reopen_page = value == "true",
@@ -578,6 +622,17 @@ mod tests {
             strip_accent: true,
             strip_small: true,
             strip_every: true,
+            every_tray: 2,
+            every_min: 2,
+            tray_panel: true,
+            monitor_width: 2,
+            monitor_below: true,
+            monitor_bare: true,
+            monitor_order: "RAM,CPU".to_owned(),
+            strip_ink: 2,
+            strip_decimals: true,
+            strip_off: "RAM,CPU".to_owned(),
+            strip_max: 2,
             warn_critical: 98,
             reopen_page: true,
             last_page: "History".to_owned(),

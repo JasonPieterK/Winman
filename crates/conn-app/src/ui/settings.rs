@@ -259,14 +259,15 @@ impl Conn {
         );
         let mini_readings = div()
             .flex_rtl()
+            .flex_wrap()
             .gap(px(6.))
             .children(
-                ["CPU", "GPU", "RAM", "Disk", "Network"]
+                super::mini::ordered(&self.settings.monitor_order)
                     .into_iter()
                     .enumerate()
-                    .map(|(i, name)| {
+                    .map(|(i, (name, _))| {
                         let on = !self.settings.monitor_off.split(',').any(|n| n == name);
-                        div()
+                        let chip = div()
                             .id(("mini-reading", i))
                             .h(px(28.))
                             .px(px(9.))
@@ -282,10 +283,159 @@ impl Conn {
                                     super::processes::toggled(&this.settings.monitor_off, name, on);
                                 this.store_settings();
                                 cx.notify();
-                            }))
+                            }));
+                        // Every reading but the first can move towards the top.
+                        let up = (i > 0).then(|| {
+                            div()
+                                .id(("mini-up", i))
+                                .p(px(3.))
+                                .cursor_pointer()
+                                .child(icon("upload", 12., t.t3))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let mut names: Vec<&str> =
+                                        super::mini::ordered(&this.settings.monitor_order)
+                                            .iter()
+                                            .map(|(n, _)| *n)
+                                            .collect();
+                                    names.swap(i, i - 1);
+                                    this.settings.monitor_order = names.join(",");
+                                    this.store_settings();
+                                    cx.notify();
+                                }))
+                        });
+                        div().flex_rtl().items_center().child(chip).children(up)
                     }),
             )
             .into_any_element();
+        let width = self.choice(
+            "set-mini-width",
+            &["Narrow", "Normal", "Wide"],
+            &[1, 0, 2],
+            self.settings.monitor_width,
+            |this, v| this.settings.monitor_width = v,
+            cx,
+        );
+        let above = self.on_off(
+            "set-mini-above",
+            !self.settings.monitor_below,
+            |this, on| {
+                this.settings.monitor_below = !on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let names = self.on_off(
+            "set-mini-names",
+            !self.settings.monitor_bare,
+            |this, on| {
+                this.settings.monitor_bare = !on;
+                this.store_settings();
+            },
+            cx,
+        );
+        const PACES: [&str; 4] = ["Same", "2 s", "5 s", "10 s"];
+        let tray_pace = self.choice(
+            "set-pace-tray",
+            &PACES,
+            &[0, 2, 5, 10],
+            self.settings.every_tray,
+            |this, v| this.settings.every_tray = v,
+            cx,
+        );
+        let min_pace = self.choice(
+            "set-pace-min",
+            &PACES,
+            &[0, 2, 5, 10],
+            self.settings.every_min,
+            |this, v| this.settings.every_min = v,
+            cx,
+        );
+        let click = self.choice(
+            "set-tray-click",
+            &["Conn", "Panel"],
+            &[0, 1],
+            u32::from(self.settings.tray_panel),
+            |this, v| this.settings.tray_panel = v == 1,
+            cx,
+        );
+        let ink = self.choice(
+            "set-strip-ink",
+            &["Theme", "White", "Green", "Blue"],
+            &[0, 1, 2, 3],
+            self.settings.strip_ink,
+            |this, v| this.settings.strip_ink = v,
+            cx,
+        );
+        let decimals = self.on_off(
+            "set-strip-decimals",
+            self.settings.strip_decimals,
+            |this, on| {
+                this.settings.strip_decimals = on;
+                this.store_settings();
+            },
+            cx,
+        );
+        let most = self.choice(
+            "set-strip-most",
+            &["All", "2", "3"],
+            &[0, 2, 3],
+            self.settings.strip_max,
+            |this, v| this.settings.strip_max = v,
+            cx,
+        );
+        let strip_readings = div().flex_rtl().gap(px(6.)).children(
+            ["CPU", "GPU", "RAM", "Net"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let on = !self.settings.strip_off.split(',').any(|n| n == name);
+                    div()
+                        .id(("strip-reading", i))
+                        .h(px(28.))
+                        .px(px(9.))
+                        .flex_rtl()
+                        .items_center()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(if on { t.acc } else { t.line })
+                        .cursor_pointer()
+                        .child(text(name, 12., if on { t.t1 } else { t.t3 }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings.strip_off =
+                                super::processes::toggled(&this.settings.strip_off, name, on);
+                            this.store_settings();
+                            cx.notify();
+                        }))
+                }),
+        );
+        // The monitors as they look now, so each choice shows at once.
+        let (wide, high) = super::strip::extent(self);
+        let strip_preview = div()
+            .flex_rtl()
+            .w(px(wide))
+            .h(px(high))
+            .px(px(10.))
+            .py(px(2.))
+            .bg(t.solid)
+            .border_1()
+            .border_color(t.line)
+            .child(super::strip::body(self));
+        let mini_preview = div()
+            .flex_rtl()
+            .flex_col()
+            .w(px(270.))
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .bg(t.solid)
+            .border_1()
+            .border_color(t.line)
+            .children(
+                super::mini::ordered(&self.settings.monitor_order)
+                    .into_iter()
+                    .filter(|(name, _)| !self.settings.monitor_off.split(',').any(|n| n == *name))
+                    .map(|(_, m)| super::mini::line(self, m, 1.0)),
+            );
         let strip_accent = self.on_off(
             "set-strip-accent",
             self.settings.strip_accent,
@@ -376,6 +526,7 @@ impl Conn {
             true,
             |this, i| {
                 this.settings.every = [1, 2, 5][i];
+                this.pace = this.settings.every;
                 this.send(Command::Rate(this.settings.every));
                 this.store_settings();
             },
@@ -603,13 +754,14 @@ impl Conn {
             .p(px(18.))
             .gap(px(10.))
             .child(heading("Taskbar monitor"))
-            .child(text(
-                "Live readings on the taskbar. A click opens Conn.",
-                12.5,
-                t.t2,
-            ))
+            .child(text("Live readings on the taskbar.", 12.5, t.t2))
             .child(div().flex_rtl().flex_wrap().child(strip_style))
             .child(div().flex_rtl().child(strip_side))
+            .child(div().flex_rtl().child(strip_preview))
+            .child(strip_readings)
+            .child(self.setting("sun", "Colour", "Of the numbers.", ink))
+            .child(self.setting("gauge", "One decimal", "In percents.", decimals))
+            .child(self.setting("layers", "Most shown", "The rest are counted.", most))
             .child(self.setting(
                 "window",
                 "Every screen",
@@ -884,7 +1036,19 @@ impl Conn {
                 through,
             ))
             .child(self.setting("layers", "In one row", "A thin bar.", one_row))
+            .child(self.setting("window", "Its width", "Narrow to wide.", width))
+            .child(self.setting("upload", "Stays on top", "Over other windows.", above))
+            .child(self.setting("file", "Reading names", "Beside each graph.", names))
             .child(div().flex_rtl().py(px(8.)).child(mini_readings))
+            .child(div().flex_rtl().pb(px(8.)).child(mini_preview))
+            .child(self.setting(
+                "window",
+                "A click by the clock",
+                "Opens Conn, or a small panel.",
+                click,
+            ))
+            .child(self.setting("down", "Read in the tray", "Seconds between.", tray_pace))
+            .child(self.setting("down", "Read minimized", "Seconds between.", min_pace))
             .child(self.setting(
                 "alert",
                 "Warn when nearly full",
@@ -1431,6 +1595,31 @@ impl Conn {
                         })),
                 ),
             )
+    }
+
+    /// A row of choices that sets one number.
+    fn choice(
+        &self,
+        id: &'static str,
+        labels: &[&'static str],
+        values: &'static [u32],
+        now: u32,
+        set: fn(&mut Conn, u32),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.segments(
+            id,
+            labels,
+            values.iter().position(|v| *v == now).unwrap_or(0),
+            62.,
+            true,
+            move |this, i| {
+                set(this, values[i]);
+                this.store_settings();
+            },
+            cx,
+        )
+        .into_any_element()
     }
 
     pub(super) fn set_taskmgr(&mut self, on: bool) {
