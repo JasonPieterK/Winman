@@ -4,7 +4,10 @@ use super::widgets::Mirror as _;
 use std::collections::VecDeque;
 
 use conn_core::Machine;
-use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Bounds, Context, Div, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, Styled, Window, canvas, div, prelude::*, px, relative,
+};
 
 use super::theme::Theme;
 use super::widgets::{
@@ -305,6 +308,93 @@ impl Conn {
                 cx.notify();
             }))
             .into_any_element()
+    }
+
+    /// The bar between the device list and the rest: drag it to change the
+    /// list's width.
+    fn width_handle(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let entity = cx.entity();
+        let drag = canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, _, _, cx| {
+                    if e.button == MouseButton::Left && bounds.contains(&e.position) {
+                        view.update(cx, |this, _| {
+                            this.width_drag = Some((f32::from(e.position.x), width));
+                        });
+                    }
+                });
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
+                    view.update(cx, |this, cx| {
+                        let Some((from, was)) = this.width_drag else {
+                            return;
+                        };
+                        if e.pressed_button != Some(MouseButton::Left) {
+                            this.width_drag = None;
+                            this.store_settings();
+                            return;
+                        }
+                        let mut moved = f32::from(e.position.x) - from;
+                        // Mirrored, the list is on the other side.
+                        if super::lang::right_to_left() {
+                            moved = -moved;
+                        }
+                        this.settings.device_width = (was + moved).clamp(200.0, 460.0) as u32;
+                        cx.notify();
+                    });
+                });
+            },
+        )
+        .size_full();
+        div()
+            .w(px(9.))
+            .flex_none()
+            .h_full()
+            .cursor_col_resize()
+            .hover(|s| s.bg(Theme::alpha(t.t1, 0.08)))
+            .child(drag)
+    }
+
+    /// What the memory is holding, as one bar.
+    fn composition(&self, total: u64, modified: u64, standby: u64, free: u64) -> Div {
+        let t = self.theme;
+        let used = total.saturating_sub(modified + standby + free);
+        let parts = [
+            ("In use", used, t.acc),
+            ("Modified", modified, t.bad),
+            ("Standby", standby, t.t3),
+            ("Free", free, t.well),
+        ];
+        let bar = parts.iter().fold(
+            div()
+                .flex_rtl()
+                .h(px(18.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.line)
+                .overflow_hidden(),
+            |bar, (_, bytes, color)| {
+                let share = *bytes as f32 / total.max(1) as f32;
+                bar.child(div().h_full().w(relative(share)).bg(*color))
+            },
+        );
+        let keys = parts.iter().map(|(name, bytes, color)| {
+            div()
+                .flex_rtl()
+                .items_center()
+                .gap(px(6.))
+                .child(div().size(px(10.)).rounded(px(3.)).bg(*color))
+                .child(text(format!("{name} {}", gigabytes(*bytes)), 12., t.t2))
+        });
+        card(&t)
+            .flex_none()
+            .p(px(14.))
+            .gap(px(8.))
+            .child(bar)
+            .child(div().flex_rtl().flex_wrap().gap(px(14.)).children(keys))
     }
 
     fn fact(&self, label: &'static str, value: String) -> Div {
@@ -693,9 +783,13 @@ impl Conn {
             }
         }
 
+        let width = match self.settings.device_width {
+            0 => 272.,
+            width => width.clamp(200, 460) as f32,
+        };
         let list = card(&t)
             .id("devices")
-            .w(px(272.))
+            .w(px(width))
             .flex_none()
             .h_full()
             .p(px(8.))
@@ -758,6 +852,8 @@ impl Conn {
         });
 
         let mut right = div()
+            .id("part")
+            .overflow_y_scroll()
             .flex_rtl()
             .flex_col()
             .flex_1()
@@ -765,7 +861,14 @@ impl Conn {
             .h_full()
             .gap(px(12.))
             .child(graph);
+        if device == Device::Memory
+            && let Some((modified, standby, free)) = m.lists
+        {
+            right = right.child(self.composition(m.ram_total, modified, standby, free));
+        }
         if device == Device::Gpu && !self.engine_lines.is_empty() {
+            let together = self.settings.engines_together;
+            let colors = [t.acc, t.ok, t.bad, t.t1, t.t3, gpui::rgb(0x6f_a8ff)];
             let engines = self.engine_lines.iter().map(|(kind, line)| {
                 let now = line.back().copied().unwrap_or(0.0);
                 let shares: Vec<f32> = line.iter().map(|v| v / 100.0).collect();
@@ -791,14 +894,60 @@ impl Conn {
                         t.acc,
                     )))
             });
+            let layout = self.segments(
+                "engine-layout",
+                &["One each", "One graph"],
+                usize::from(together),
+                92.,
+                true,
+                |this, i| {
+                    this.settings.engines_together = i == 1;
+                    this.store_settings();
+                },
+                cx,
+            );
+            let body = if together {
+                let mut keys = div().flex_rtl().flex_wrap().gap(px(12.));
+                let mut layers = div().relative().h(px(90.));
+                for (i, (kind, line)) in self.engine_lines.iter().enumerate() {
+                    let color = colors[i % colors.len()];
+                    let now = line.back().copied().unwrap_or(0.0);
+                    let shares: Vec<f32> = line.iter().map(|v| v / 100.0).collect();
+                    keys = keys.child(
+                        div()
+                            .flex_rtl()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(div().size(px(9.)).rounded(px(5.)).bg(color))
+                            .child(text(format!("{kind} {now:.0}%"), 11.5, t.t2)),
+                    );
+                    layers =
+                        layers.child(div().absolute().top_0().left_0().size_full().child(area(
+                            spaced(&shares, 1.0, self.glide()),
+                            60.0,
+                            gpui::Rgba { a: 0.0, ..color },
+                            color,
+                        )));
+                }
+                div()
+                    .flex_rtl()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(keys)
+                    .child(layers)
+            } else {
+                div().flex_rtl().flex_wrap().gap(px(8.)).children(engines)
+            };
             right = right.child(
                 card(&t)
                     .id("engines")
                     .flex_none()
-                    .max_h(px(180.))
+                    .max_h(px(200.))
                     .p(px(12.))
+                    .gap(px(8.))
                     .overflow_y_scroll()
-                    .child(div().flex_rtl().flex_wrap().gap(px(8.)).children(engines)),
+                    .child(div().flex_rtl().flex_none().child(layout))
+                    .child(body),
             );
         }
         if device == Device::Cpu && !self.thread_lines.is_empty() {
@@ -878,8 +1027,9 @@ impl Conn {
         div()
             .flex_rtl()
             .size_full()
-            .gap(px(12.))
+            .gap(px(3.))
             .child(list)
+            .child(self.width_handle(width, cx))
             .child(right)
             .into_any_element()
     }

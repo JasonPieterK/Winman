@@ -375,6 +375,8 @@ pub struct Conn {
     /// Where the pointer was last, while the graphs are dragged.
     history_drag: Option<f32>,
     history_options: bool,
+    /// Where the device list's edge was taken hold of, and its width then.
+    width_drag: Option<(f32, f32)>,
     /// Where the Services list is scrolled to.
     service_scroll: gpui::UniformListScrollHandle,
     /// The history's side panel lists the whole range, not one moment.
@@ -566,6 +568,7 @@ impl Conn {
             overlay: false,
             history_drag: None,
             history_options: false,
+            width_drag: None,
             service_scroll: gpui::UniformListScrollHandle::new(),
             range_view: false,
             critical: false,

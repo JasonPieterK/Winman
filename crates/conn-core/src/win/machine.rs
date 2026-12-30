@@ -242,6 +242,71 @@ impl Drop for Power {
     }
 }
 
+/// What Windows' memory lists hold: the parts of memory that are not in use
+/// by anything running.
+pub struct Lists {
+    query: PDH_HQUERY,
+    modified: PDH_HCOUNTER,
+    standby: [PDH_HCOUNTER; 3],
+    free: PDH_HCOUNTER,
+}
+
+// SAFETY: the handles are only used by the thread that owns this value at the time.
+unsafe impl Send for Lists {}
+
+impl Lists {
+    pub fn open() -> Option<Self> {
+        let mut query = PDH_HQUERY::default();
+        // SAFETY: `query` is a valid output.
+        if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) } != 0 {
+            return None;
+        }
+        let add = |path: PCWSTR| {
+            let mut counter = PDH_HCOUNTER::default();
+            // SAFETY: the query is open and the path is a constant wide string.
+            (unsafe { PdhAddEnglishCounterW(query, path, 0, &mut counter) } == 0).then_some(counter)
+        };
+        let found = (|| {
+            Some(Self {
+                query,
+                modified: add(w!(r"\Memory\Modified Page List Bytes"))?,
+                standby: [
+                    add(w!(r"\Memory\Standby Cache Normal Priority Bytes"))?,
+                    add(w!(r"\Memory\Standby Cache Reserve Bytes"))?,
+                    add(w!(r"\Memory\Standby Cache Core Bytes"))?,
+                ],
+                free: add(w!(r"\Memory\Free & Zero Page List Bytes"))?,
+            })
+        })();
+        if found.is_none() {
+            // SAFETY: opened above, not kept.
+            unsafe { PdhCloseQuery(query) };
+        }
+        found
+    }
+
+    /// Bytes modified, standing by and free.
+    pub fn read(&mut self) -> Option<(u64, u64, u64)> {
+        // SAFETY: the query is open.
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return None;
+        }
+        let one = |counter| {
+            super::gpu::values(counter)
+                .and_then(|v| v.first().map(|(_, bytes)| bytes.max(0.0) as u64))
+        };
+        let standby = self.standby.iter().map(|&c| one(c)).sum::<Option<u64>>()?;
+        Some((one(self.modified)?, standby, one(self.free)?))
+    }
+}
+
+impl Drop for Lists {
+    fn drop(&mut self) {
+        // SAFETY: the query is open and closed once.
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
 /// Bytes each second to and from all disks together.
 pub struct Total {
     query: PDH_HQUERY,

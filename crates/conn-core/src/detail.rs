@@ -97,6 +97,8 @@ pub struct Machine {
     /// The warmest board sensor. Not the processor's core sensors.
     pub board_temperature: Option<f32>,
     pub memory: Option<Memory>,
+    /// Bytes on the modified, standby and free lists.
+    pub lists: Option<(u64, u64, u64)>,
     pub battery: Option<Battery>,
     /// Percent of the processor spent inside Windows.
     pub kernel: Option<f32>,

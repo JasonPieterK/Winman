@@ -138,6 +138,7 @@ struct Sensors {
     fans: Option<crate::win::board::Fans>,
     timings: Vec<(u32, crate::board::Timings)>,
     dimms: Option<crate::win::board::Dimms>,
+    lists: Option<crate::win::machine::Lists>,
 }
 
 impl Default for Sampler {
@@ -172,6 +173,7 @@ impl Sampler {
                 activity: crate::win::machine::Activity::open(),
                 efficient: crate::win::machine::efficiency_cores(),
                 power: crate::win::machine::Power::open(),
+                lists: crate::win::machine::Lists::open(),
                 probes: Some(crate::probes::Probes::open(
                     crate::journal::data_dir(),
                     running,
@@ -330,6 +332,7 @@ impl Sampler {
                 disk.response = found.map(|f| f.1);
             }
             machine.memory = crate::win::machine::memory();
+            machine.lists = sensors.lists.as_mut().and_then(|l| l.read());
             machine.battery = crate::win::machine::battery();
             machine.kernel = sensors.kernel.read();
             (machine.power_watts, machine.idle_states) = self.states;
