@@ -837,6 +837,31 @@ impl Conn {
             .into_any_element()
     }
 
+    /// Ordinary programs, other than the chosen ones, that use the graphics
+    /// card now and have a window to close.
+    fn gpu_users(&self) -> Vec<(String, Vec<u32>)> {
+        self.apps
+            .iter()
+            .filter(|a| {
+                a.kind == Kind::App
+                    && !self.wanted.contains_key(&a.key)
+                    && !self.chosen.contains(&a.key)
+                    && a.gpu.is_some_and(|g| g >= 1.0)
+            })
+            .filter_map(|a| {
+                let pids: Vec<u32> = a
+                    .procs
+                    .iter()
+                    .map(|p| p.pid)
+                    .filter(|pid| {
+                        self.demo || self.info.get(pid).is_some_and(|i| !i.windows.is_empty())
+                    })
+                    .collect();
+                (!pids.is_empty()).then(|| (a.name.clone(), pids))
+            })
+            .collect()
+    }
+
     pub(super) fn controls(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let key = self.selected.clone();
@@ -882,6 +907,22 @@ impl Conn {
                         cx.notify();
                     },
                 )),
+            );
+        }
+        if is_others {
+            header = header.child(
+                button(&t, "close-gpu", "gpu", "Close GPU apps", Look::Quiet).on_press(
+                    cx.listener(|this, _, _, cx| {
+                        let apps = this.gpu_users();
+                        if apps.is_empty() {
+                            this.notice =
+                                Some("No other program is using the graphics card.".to_owned());
+                        } else {
+                            this.dialog = Some(Dialog::CloseGpu(apps));
+                        }
+                        cx.notify();
+                    }),
+                ),
             );
         }
         if !is_others && app.is_some() {

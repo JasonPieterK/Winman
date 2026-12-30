@@ -254,6 +254,8 @@ enum Dialog {
     RestartExplorer,
     /// Take out everything Conn put into Windows.
     RemoveParts,
+    /// Ask the other programs on the graphics card to close.
+    CloseGpu(Vec<(String, Vec<u32>)>),
     Run {
         /// 0 ordinary, 1 administrator, 2 SYSTEM, 3 TrustedInstaller.
         who: u8,
@@ -1393,6 +1395,17 @@ impl Conn {
             }
             Some(Dialog::GameCheck { key }) => self.start_check(&key),
             Some(Dialog::GetDriver) => self.open_link(DRIVER_PAGE),
+            Some(Dialog::CloseGpu(apps)) => {
+                for (name, pids) in apps {
+                    self.note(&format!("Asked {name} to close"));
+                    for pid in pids {
+                        self.send(Command::Tool(Tool::Window {
+                            pid,
+                            action: conn_core::procs::WindowAction::Close,
+                        }));
+                    }
+                }
+            }
             Some(Dialog::RemoveParts) => {
                 self.set_at_sign_in(false);
                 self.send(Command::Helper(Some(false)));
@@ -2390,6 +2403,15 @@ impl Conn {
                 ],
                 "A limit that is too hard can freeze the PC and nothing will lift it for you. You may have to hold the power button and lose unsaved work.",
                 "Turn it off",
+            ),
+            Dialog::CloseGpu(apps) => (
+                "Close these programs?".to_owned(),
+                apps.iter()
+                    .take(8)
+                    .map(|(name, _)| row("x_box", name, "Asked to close"))
+                    .collect(),
+                "A program that does not ask before closing loses unsaved work.",
+                "Close them",
             ),
             Dialog::RemoveParts => (
                 "Remove Conn's system parts?".to_owned(),
