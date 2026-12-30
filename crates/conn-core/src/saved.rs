@@ -246,6 +246,12 @@ pub struct Settings {
     pub since: u64,
     /// The one request for a star was shown.
     pub star_asked: bool,
+    /// The most the history file may take, in MB. 0 is no limit.
+    pub history_mb: u32,
+    /// The order of the history's graphs, as their numbers with commas.
+    pub lane_order: String,
+    /// The history graphs shown tall, one bit each.
+    pub lanes_tall: u32,
     /// Pick cores as a preference (CPU Sets), not as a wall (affinity).
     pub cpu_sets: bool,
 }
@@ -327,6 +333,9 @@ impl Settings {
             ("since", &self.since),
             ("star_asked", &self.star_asked),
             ("cpu_sets", &self.cpu_sets),
+            ("history_mb", &self.history_mb),
+            ("lane_order", &self.lane_order),
+            ("lanes_tall", &self.lanes_tall),
         ];
         lines
             .iter()
@@ -392,6 +401,9 @@ impl Settings {
                 "since" => settings.since = value.parse().unwrap_or(0),
                 "star_asked" => settings.star_asked = value == "true",
                 "cpu_sets" => settings.cpu_sets = value == "true",
+                "history_mb" => settings.history_mb = value.parse().unwrap_or(0),
+                "lane_order" => value.clone_into(&mut settings.lane_order),
+                "lanes_tall" => settings.lanes_tall = value.parse().unwrap_or(0),
                 "history_days" => settings.history_days = value.parse().unwrap_or(0),
                 "history_folder" => value.clone_into(&mut settings.history_folder),
                 "tray_style" => value.clone_into(&mut settings.tray_style),
@@ -562,6 +574,9 @@ mod tests {
             since: 20_800,
             star_asked: true,
             cpu_sets: true,
+            history_mb: 50,
+            lane_order: "1,0".to_owned(),
+            lanes_tall: 3,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

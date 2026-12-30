@@ -30,6 +30,8 @@ pub enum Command {
     History {
         top: u32,
         days: u32,
+        /// The most the file may take, in MB. 0 is no limit.
+        mb: u32,
         folder: String,
     },
     /// Ask the hardware again what was skipped after a crash.
@@ -535,6 +537,7 @@ fn record(time: u64, reading: &Reading, apps: &[App], top: usize) -> Record {
         disk: reading.disk,
         net: reading.net,
         watts: reading.power_watts,
+        peaks: None,
         top: busiest
             .iter()
             .take(top)
@@ -735,7 +738,10 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let mut history_file = history::location(&settings.history_folder);
     let mut keep = history::keep_for(settings.history_days);
     let mut top = history::top_for(settings.history_top);
-    let kept = history::load(&history_file, now(), keep);
+    let mut most = u64::from(settings.history_mb) << 20;
+    let kept = history::fit(history::load(&history_file, now(), keep), most);
+    // The highest processor and graphics use since the last record.
+    let mut peaks = (0.0f32, 0.0f32);
     if history::rewrite(&history_file, &kept).is_err() && !kept.is_empty() {
         send(Event::Notice("History could not be saved.".to_owned()));
     }
@@ -849,6 +855,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             Ok(Some(Command::History {
                 top: t,
                 days,
+                mb,
                 folder,
             })) => {
                 let to = history::location(&folder);
@@ -860,7 +867,8 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 top = history::top_for(t);
                 keep = history::keep_for(days);
-                let kept = history::load(&history_file, now(), keep);
+                most = u64::from(mb) << 20;
+                let kept = history::fit(history::load(&history_file, now(), keep), most);
                 let _ = history::rewrite(&history_file, &kept);
                 send(Event::History(kept));
                 send(Event::Notes(history::load_notes(
@@ -1078,20 +1086,23 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 ticks += 1;
                 let time = now();
+                peaks.0 = peaks.0.max(reading.cpu);
+                peaks.1 = peaks.1.max(reading.gpu.unwrap_or(0.0));
                 // A clock that jumps means the PC was asleep.
                 if recorded != 0 && time > recorded + history::EVERY + 90 {
                     note(&history_file, "PC woke from sleep".to_owned(), time, &send);
                 }
                 if time >= recorded + history::EVERY {
                     recorded = time;
-                    let line = record(time, &reading, &apps, top);
+                    let mut line = record(time, &reading, &apps, top);
+                    line.peaks = Some(std::mem::take(&mut peaks));
                     // A full disk only means a gap in the history.
                     let _ = history::append(&history_file, &line);
                     send(Event::Record(line));
                     // Every six hours, so the file does not keep growing.
                     lines += 1;
                     if lines.is_multiple_of(6 * 60 * 60 / history::EVERY) {
-                        let kept = history::load(&history_file, time, keep);
+                        let kept = history::fit(history::load(&history_file, time, keep), most);
                         let _ = history::rewrite(&history_file, &kept);
                     }
                 }

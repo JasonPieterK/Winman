@@ -1,7 +1,43 @@
 //! Dates and clock times for the history, without a calendar library.
 
-/// Seconds to add to UTC to get this PC's clock. Today's value is used for
-/// every record, so records from before a clock change read an hour off.
+/// Seconds to add to UTC to get this PC's clock as it was at `time`, so a
+/// record from before a clock change still reads right.
+pub fn offset_at(time: u64) -> i64 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows::Win32::System::Time::{
+            FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+        };
+        // Windows counts 100 ns steps from 1601.
+        const FROM_1601: u64 = 11_644_473_600;
+        let steps = (time + FROM_1601) * 10_000_000;
+        let file = FILETIME {
+            dwLowDateTime: steps as u32,
+            dwHighDateTime: (steps >> 32) as u32,
+        };
+        let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+        let mut back = FILETIME::default();
+        // SAFETY: valid inputs and outputs.
+        let done = unsafe {
+            FileTimeToSystemTime(&file, &mut utc).is_ok()
+                && SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_ok()
+                && SystemTimeToFileTime(&local, &mut back).is_ok()
+        };
+        if done {
+            let local = (u64::from(back.dwHighDateTime) << 32) | u64::from(back.dwLowDateTime);
+            return (local as i64 - steps as i64) / 10_000_000;
+        }
+        local_offset()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = time;
+        0
+    }
+}
+
+/// Seconds to add to UTC to get this PC's clock today.
 pub fn local_offset() -> i64 {
     #[cfg(windows)]
     {

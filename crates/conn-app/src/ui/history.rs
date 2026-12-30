@@ -26,6 +26,9 @@ pub const RANGES: [(&str, u64); 6] = [
     ("30 days", 30 * 24 * 60 * 60),
 ];
 const COLUMNS: usize = 120;
+
+/// A graph being dragged to another place, by its number.
+struct Lane(usize);
 /// The least time the graphs can cover.
 const SHORTEST: u64 = 60;
 
@@ -73,6 +76,14 @@ fn shown(metric: Metric, v: f64) -> String {
     }
 }
 
+fn length(seconds: u64) -> String {
+    match seconds {
+        s if s < 120 => format!("{s} seconds"),
+        s if s < 7200 => format!("{} minutes", s / 60),
+        s => format!("{} hours", s / 3600),
+    }
+}
+
 fn ago(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds} s ago"),
@@ -88,6 +99,7 @@ impl Conn {
         self.send(Command::History {
             top: self.settings.history_top,
             days: self.settings.history_days,
+            mb: self.settings.history_mb,
             folder: self.settings.history_folder.clone(),
         });
     }
@@ -95,6 +107,7 @@ impl Conn {
     /// Show the days that were typed, "from to until".
     pub(super) fn show_dates(&mut self, typed: &str) {
         let offset = when::local_offset();
+        // Typed dates are taken on today's clock.
         let (from, to) = typed.split_once(" to ").unwrap_or((typed, typed));
         let span = when::parse(from, offset, false)
             .zip(when::parse(to, offset, true))
@@ -209,8 +222,16 @@ impl Conn {
                     if !bounds.contains(&e.position) {
                         return;
                     }
-                    let turned = f32::from(e.delta.pixel_delta(px(20.)).y);
-                    if turned != 0.0 {
+                    let moved = e.delta.pixel_delta(px(20.));
+                    let (across, turned) = (f32::from(moved.x), f32::from(moved.y));
+                    // Sideways, as on a touchpad, moves through time.
+                    if across.abs() > turned.abs() {
+                        let share = across / f32::from(bounds.size.width).max(1.0);
+                        view.update(cx, |this, cx| {
+                            this.pan(share);
+                            cx.notify();
+                        });
+                    } else if turned != 0.0 {
                         view.update(cx, |this, cx| {
                             this.zoom(turned > 0.0);
                             cx.notify();
@@ -239,6 +260,30 @@ impl Conn {
         })
     }
 
+    /// When the processor or the memory stayed nearly full for half a minute.
+    fn high_times(&self) -> Vec<(u64, String)> {
+        use conn_core::history::stretches;
+        let total = self.reading.ram_total.max(1) as f32;
+        let cpu = stretches(&self.records, 30, |r| r.cpu)
+            .into_iter()
+            .map(|s| ("Processor", s));
+        let ram = stretches(&self.records, 30, |r| r.ram as f32 / total * 100.0)
+            .into_iter()
+            .map(|s| ("Memory", s));
+        cpu.chain(ram)
+            .map(|(what, s)| {
+                (
+                    s.from,
+                    format!(
+                        "{what} stayed high for {}, up to {:.0}%",
+                        length(s.to - s.from),
+                        s.peak
+                    ),
+                )
+            })
+            .collect()
+    }
+
     /// Dots where something happened.
     fn event_lane(&self, count: usize, cx: &mut Context<Self>) -> gpui::Div {
         let t = self.theme;
@@ -256,6 +301,19 @@ impl Conn {
                     .size(px(8.))
                     .rounded(px(4.))
                     .bg(t.acc)
+            });
+        let high = self
+            .high_times()
+            .into_iter()
+            .filter(|(time, _)| *time > start && *time <= start + span)
+            .map(|(time, _)| {
+                div()
+                    .absolute()
+                    .top(px(4.))
+                    .left(relative((time - start) as f32 / span as f32))
+                    .size(px(8.))
+                    .rounded(px(2.))
+                    .bg(t.bad)
             });
         div()
             .flex_rtl()
@@ -276,6 +334,7 @@ impl Conn {
                     .flex_1()
                     .h(px(16.))
                     .children(dots)
+                    .children(high)
                     .child(self.input(count, cx)),
             )
     }
@@ -326,12 +385,48 @@ impl Conn {
             .into_any_element()
     }
 
+    /// Every graph's number, in the order the user put them.
+    fn lane_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = self
+            .settings
+            .lane_order
+            .split(',')
+            .filter_map(|n| n.parse().ok())
+            .filter(|&n| n < Metric::ALL.len())
+            .collect();
+        order.dedup();
+        for n in 0..Metric::ALL.len() {
+            if !order.contains(&n) {
+                order.push(n);
+            }
+        }
+        order
+    }
+
+    /// Put one graph where another is.
+    fn move_lane(&mut self, from: usize, to: usize) {
+        let mut order = self.lane_order();
+        let (Some(a), Some(b)) = (
+            order.iter().position(|&n| n == from),
+            order.iter().position(|&n| n == to),
+        ) else {
+            return;
+        };
+        let moved = order.remove(a);
+        order.insert(b, moved);
+        self.settings.lane_order = order
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        self.store_settings();
+    }
+
     fn lanes_shown(&self) -> Vec<Metric> {
-        Metric::ALL
+        self.lane_order()
             .into_iter()
-            .enumerate()
-            .filter(|(i, _)| self.lanes_off & (1 << i) == 0)
-            .map(|(_, m)| m)
+            .filter(|i| self.lanes_off & (1 << i) == 0)
+            .map(|i| Metric::ALL[i])
             .collect()
     }
 
@@ -381,7 +476,8 @@ impl Conn {
             }
             let at = ((record.time - start - 1) * columns as u64 / span) as usize;
             let slot = &mut slices[at.min(columns - 1)];
-            if slot.is_none_or(|old| record.cpu > old.cpu) {
+            let high = |r: &Record| r.peaks.map_or(r.cpu, |p| p.0);
+            if slot.is_none_or(|old| high(record) > high(old)) {
                 *slot = Some(record);
             }
         }
@@ -397,8 +493,19 @@ impl Conn {
         let t = self.theme;
         let (line, peak) = self.line_of(metric, slices);
         let count = slices.len();
+        let number = Metric::ALL.iter().position(|&m| m == metric).unwrap_or(0);
+        let tall = self.settings.lanes_tall & (1 << number) != 0;
         card(&t)
-            .flex_1()
+            .map(|el| {
+                if tall {
+                    // Two and a half shares of the height, to one for the others.
+                    let mut el = el.flex_1();
+                    el.style().flex_grow = Some(2.5);
+                    el
+                } else {
+                    el.flex_1()
+                }
+            })
             .min_h(px(72.))
             .row_rtl()
             .items_center()
@@ -407,10 +514,22 @@ impl Conn {
             .py(px(10.))
             .child(
                 div()
+                    .id(("lane", number))
                     .flex_rtl()
                     .flex_col()
                     .w(px(128.))
                     .flex_none()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.lanes_tall ^= 1 << number;
+                        this.store_settings();
+                        cx.notify();
+                    }))
+                    .on_drag(Lane(number), |_, _, _, cx| cx.new(|_| gpui::Empty))
+                    .on_drop(cx.listener(move |this, from: &Lane, _, cx| {
+                        this.move_lane(from.0, number);
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .flex_rtl()
@@ -457,7 +576,7 @@ impl Conn {
             let time = start + m as u64 * step + step / 2;
             return panel
                 .child(strong("No record here", 17., t.t1))
-                .child(text(when::stamp(time, when::local_offset()), 12., t.t3))
+                .child(text(when::stamp(time, when::offset_at(time)), 12., t.t3))
                 .child(text(self.gap_reason(time), 13., t.t2))
                 .into_any_element();
         }
@@ -475,7 +594,7 @@ impl Conn {
         } else {
             ago(end - r.time)
         };
-        let stamp = when::stamp(r.time, when::local_offset());
+        let stamp = when::stamp(r.time, when::offset_at(r.time));
         let line = |name: String, v: String| {
             div()
                 .flex_rtl()
@@ -500,25 +619,72 @@ impl Conn {
                 r.watts
                     .map(|w| line("Processor power".to_owned(), format!("{w:.0} W"))),
             )
-            .children(self.notes_near(r.time, slices.len()))
-            .child(
-                div()
-                    .pt(px(10.))
-                    .child(strong("Busiest apps, CPU", 13., t.acct)),
-            )
-            .child(text("Click one to follow it in the CPU graph.", 11.5, t.t3))
-            .children(r.top.iter().enumerate().map(|(i, (name, cpu))| {
-                let on = self.follow.as_ref() == Some(name);
-                let chosen = name.clone();
-                line(name.clone(), format!("{cpu:.1}%"))
-                    .id(("follow", i))
-                    .cursor_pointer()
-                    .when(on, |el| el.bg(t.well))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.follow = (!on).then(|| chosen.clone());
-                        cx.notify();
-                    }))
+            .children(r.peaks.map(|p| {
+                line(
+                    "Peak CPU, GPU".to_owned(),
+                    format!("{:.0}%, {:.0}%", p.0, p.1),
+                )
             }))
+            .child(line("Energy in the range".to_owned(), {
+                let (wh, worked_out) = self.energy();
+                if worked_out {
+                    format!("about {wh:.1} Wh")
+                } else {
+                    format!("{wh:.1} Wh")
+                }
+            }))
+            .children(self.notes_near(r.time, slices.len()))
+            .child(div().pt(px(10.)).child(strong(
+                if self.range_view {
+                    "Apps over the range, average CPU"
+                } else {
+                    "Busiest apps, CPU"
+                },
+                13.,
+                t.acct,
+            )))
+            .child(self.segments(
+                "panel-view",
+                &["Moment", "Range"],
+                usize::from(self.range_view),
+                72.,
+                true,
+                |this, i| this.range_view = i == 1,
+                cx,
+            ))
+            .child(text("Click one to follow it in the CPU graph.", 11.5, t.t3))
+            .children({
+                let apps: Vec<(String, f32, Option<Vec<f32>>)> = if self.range_view {
+                    self.range_apps()
+                        .into_iter()
+                        .map(|(n, c, l)| (n, c, Some(l)))
+                        .collect()
+                } else {
+                    r.top.iter().map(|(n, c)| (n.clone(), *c, None)).collect()
+                };
+                apps.into_iter()
+                    .enumerate()
+                    .map(|(i, (name, cpu, trace))| {
+                        let on = self.follow.as_ref() == Some(&name);
+                        let chosen = name.clone();
+                        line(name, format!("{cpu:.1}%"))
+                            .children(trace.map(|l| {
+                                div()
+                                    .w(px(56.))
+                                    .h(px(16.))
+                                    .flex_none()
+                                    .child(spark(l, t.c3, t.acc, 0))
+                            }))
+                            .id(("follow", i))
+                            .cursor_pointer()
+                            .when(on, |el| el.bg(t.well))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.follow = (!on).then(|| chosen.clone());
+                                cx.notify();
+                            }))
+                    })
+                    .collect::<Vec<_>>()
+            })
             .into_any_element()
     }
 
@@ -527,19 +693,147 @@ impl Conn {
         let t = self.theme;
         let (_, step) = self.slice_times(count);
         let near = step.max(60);
-        let offset = when::local_offset();
         self.notes
             .iter()
-            .filter(|n| n.time.abs_diff(time) <= near)
+            .map(|n| (n.time, n.words.clone()))
+            .chain(self.high_times())
+            .filter(|(at, _)| at.abs_diff(time) <= near)
             .take(6)
-            .map(|n| {
+            .map(|(at, words)| {
                 div().child(text(
-                    format!("{} {}", when::clock(n.time, offset), n.words),
+                    format!("{} {words}", when::clock(at, when::offset_at(at))),
                     12.,
                     t.acct,
                 ))
             })
             .collect()
+    }
+
+    /// The apps over the whole range shown: each one's average and its line.
+    fn range_apps(&self) -> Vec<(String, f32, Vec<f32>)> {
+        const STEPS: usize = 24;
+        let end = self.range_end();
+        let start = end.saturating_sub(self.span.max(SHORTEST));
+        let span = (end - start).max(1);
+        let mut found: std::collections::HashMap<&str, (f32, [f32; STEPS])> = Default::default();
+        let mut records = 0u32;
+        for r in &self.records {
+            if r.time <= start || r.time > end {
+                continue;
+            }
+            records += 1;
+            let step = ((r.time - start - 1) * STEPS as u64 / span) as usize;
+            for (name, cpu) in &r.top {
+                let app = found.entry(name).or_insert((0.0, [0.0; STEPS]));
+                app.0 += cpu;
+                let slot = &mut app.1[step.min(STEPS - 1)];
+                *slot = slot.max(*cpu);
+            }
+        }
+        let mut apps: Vec<(String, f32, Vec<f32>)> = found
+            .into_iter()
+            .map(|(name, (sum, line))| {
+                let line = line.iter().map(|v| v / 100.0).collect();
+                (name.to_owned(), sum / records.max(1) as f32, line)
+            })
+            .collect();
+        apps.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        apps.truncate(20);
+        apps
+    }
+
+    /// The energy the processor used over the range, in watt hours, and
+    /// whether any of it had to be worked out from its use.
+    fn energy(&self) -> (f64, bool) {
+        let end = self.range_end();
+        let start = end.saturating_sub(self.span.max(SHORTEST));
+        // The maker's design power, else a common desktop figure.
+        let design = self
+            .machine
+            .power_limits
+            .and_then(|l| l.design.or(l.long))
+            .unwrap_or(65.0);
+        let (mut joules, mut worked_out) = (0.0f64, false);
+        let mut last: Option<u64> = None;
+        for r in &self.records {
+            if r.time <= start || r.time > end {
+                continue;
+            }
+            // A record stands for the time since the one before it.
+            let seconds = last.map_or(EVERY, |l| (r.time - l).min(conn_core::history::MERGED));
+            last = Some(r.time);
+            let watts = r.watts.unwrap_or_else(|| {
+                worked_out = true;
+                design * (0.15 + 0.85 * r.cpu / 100.0)
+            });
+            joules += f64::from(watts) * seconds as f64;
+        }
+        (joules / 3600.0, worked_out)
+    }
+
+    /// Everything that was kept, small, with the part shown marked on it.
+    fn overview_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const STEPS: usize = 240;
+        let t = self.theme;
+        let first = self.records.first()?.time;
+        let last = self.records.last()?.time;
+        let all = last.saturating_sub(first).max(1);
+        let mut line = [0.0f32; STEPS];
+        for r in &self.records {
+            let at = ((r.time - first) * (STEPS as u64 - 1) / all) as usize;
+            line[at] = line[at].max(r.cpu / 100.0);
+        }
+        let end = self.range_end();
+        let shown = self.span.min(all);
+        let from = end.saturating_sub(shown).saturating_sub(first) as f32 / all as f32;
+        let wide = (shown as f32 / all as f32).clamp(0.005, 1.0);
+        let entity = cx.entity();
+        // A click puts the middle of the part shown there.
+        let click = canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, _, _, cx| {
+                    if e.button == MouseButton::Left && bounds.contains(&e.position) {
+                        let x = f32::from(e.position.x - bounds.origin.x)
+                            / f32::from(bounds.size.width).max(1.0);
+                        view.update(cx, |this, cx| {
+                            let time = first + (f64::from(x) * all as f64) as u64;
+                            let end = (time + this.span / 2).min(last);
+                            this.back = last - end;
+                            this.moment = None;
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .h(px(34.))
+                .rounded(px(8.))
+                .bg(t.well)
+                .child(spark(line.to_vec(), t.c3, t.acc, 0))
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(from.clamp(0.0, 1.0)))
+                        .w(relative(wide))
+                        .border_1()
+                        .border_color(t.t1)
+                        .rounded(px(4.)),
+                )
+                .child(click)
+                .into_any_element(),
+        )
     }
 
     /// How long history is kept, how much each record notes and where it is.
@@ -551,9 +845,14 @@ impl Conn {
             _ => 1,
         };
         let noted = match self.settings.history_top {
-            5 => 0,
-            50 => 2,
-            _ => 1,
+            40 => 1,
+            conn_core::history::ALL => 2,
+            _ => 0,
+        };
+        let most = match self.settings.history_mb {
+            20 => 1,
+            100 => 2,
+            _ => 0,
         };
         card(&t)
             .flex_none()
@@ -579,12 +878,25 @@ impl Conn {
             .child(text("Apps noted", 12.5, t.t3))
             .child(self.segments(
                 "noted",
-                &["5", "20", "50"],
+                &["20", "40", "All"],
                 noted,
                 48.,
                 true,
                 |this, i| {
-                    this.settings.history_top = [5, 0, 50][i.min(2)];
+                    this.settings.history_top = [0, 40, conn_core::history::ALL][i.min(2)];
+                    this.store_history();
+                },
+                cx,
+            ))
+            .child(text("Size", 12.5, t.t3))
+            .child(self.segments(
+                "history-size",
+                &["No limit", "20 MB", "100 MB"],
+                most,
+                72.,
+                true,
+                |this, i| {
+                    this.settings.history_mb = [0, 20, 100][i.min(2)];
                     this.store_history();
                 },
                 cx,
@@ -603,13 +915,12 @@ impl Conn {
     /// One square per hour of the last thirty days: the darker, the busier.
     fn heat_map(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let offset = when::local_offset();
         let last = self.records.last().map_or(0, |r| r.time);
-        let (today, _) = when::day_and_hour(last, offset);
+        let (today, _) = when::day_and_hour(last, when::offset_at(last));
         // Sum and count of CPU for each hour of each day, newest day first.
         let mut cells = vec![[(0.0f32, 0u32, 0u64); 24]; 30];
         for r in &self.records {
-            let (day, hour) = when::day_and_hour(r.time, offset);
+            let (day, hour) = when::day_and_hour(r.time, when::offset_at(r.time));
             if let Ok(row) = usize::try_from(today - day)
                 && row < cells.len()
             {
@@ -673,7 +984,6 @@ impl Conn {
     }
 
     fn export_history(&mut self) {
-        let offset = when::local_offset();
         let mut out = String::from(
             "Time,CPU %,GPU %,Memory bytes,GPU memory bytes,Disk bytes per second,\
              Network bytes per second,Busiest app,Its CPU %\r\n",
@@ -687,7 +997,7 @@ impl Conn {
                 });
             out += &format!(
                 "{},{:.1},{:.1},{},{},{},{},{name},{cpu}\r\n",
-                when::iso(r.time, offset),
+                when::iso(r.time, when::offset_at(r.time)),
                 r.cpu,
                 r.gpu,
                 r.ram,
@@ -781,6 +1091,15 @@ impl Conn {
                         cx.notify();
                     })),
             )
+            .child(
+                small("live", "bolt", "Live", self.back == 0).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.back = 0;
+                        this.moment = None;
+                        cx.notify();
+                    },
+                )),
+            )
             .child(div().flex_1());
         let chips = Metric::ALL.into_iter().enumerate().map(|(i, m)| {
             let on = self.lanes_off & (1 << i) == 0;
@@ -873,7 +1192,7 @@ impl Conn {
             lanes.push(self.event_lane(slices.len(), cx).into_any_element());
             let panel = self.moment_panel(&slices, cx);
             let end = self.range_end();
-            let offset = when::local_offset();
+            let start = end.saturating_sub(span);
             div()
                 .flex_rtl()
                 .flex_col()
@@ -884,8 +1203,8 @@ impl Conn {
                     format!(
                         "{} to {}. Click a graph for that moment, drag to move, scroll to \
                          zoom. Conn records only while it is open.",
-                        when::stamp(end.saturating_sub(span), offset),
-                        when::stamp(end, offset),
+                        when::stamp(start, when::offset_at(start)),
+                        when::stamp(end, when::offset_at(end)),
                     ),
                     12.5,
                     t.t3,
@@ -910,6 +1229,7 @@ impl Conn {
                 )
                 .into_any_element()
         };
+        let overview = (!heat).then(|| self.overview_bar(cx)).flatten();
         div()
             .flex_rtl()
             .flex_col()
@@ -918,6 +1238,7 @@ impl Conn {
             .child(toolbar)
             .child(second)
             .when(options, |el| el.child(self.history_settings(cx)))
+            .children(overview)
             .child(body)
             .into_any_element()
     }

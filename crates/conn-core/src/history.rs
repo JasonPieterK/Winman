@@ -35,10 +35,15 @@ pub struct Record {
     pub top: Vec<(String, f32)>,
     /// The processor's power, where the PC has a meter.
     pub watts: Option<f32>,
+    /// The highest processor and graphics percent seen between two records.
+    pub peaks: Option<(f32, f32)>,
 }
 
 /// Marks the pair that holds the power, among the app pairs.
 const WATTS: &str = "\u{1}W";
+/// Mark the pairs that hold the peaks.
+const PEAK_CPU: &str = "\u{1}C";
+const PEAK_GPU: &str = "\u{1}G";
 
 impl Record {
     pub fn to_line(&self) -> String {
@@ -48,6 +53,9 @@ impl Record {
         );
         if let Some(watts) = self.watts {
             line += &format!("\t{WATTS}\t{watts:.1}");
+        }
+        if let Some((cpu, gpu)) = self.peaks {
+            line += &format!("\t{PEAK_CPU}\t{cpu:.1}\t{PEAK_GPU}\t{gpu:.1}");
         }
         for (name, cpu) in &self.top {
             let name = name.replace(['\t', '\n', '\u{1}'], " ");
@@ -68,10 +76,15 @@ impl Record {
             net: f.next()?.parse().ok()?,
             top: Vec::new(),
             watts: None,
+            peaks: None,
         };
         while let (Some(name), Some(cpu)) = (f.next(), f.next()) {
             if name == WATTS {
                 record.watts = Some(cpu.parse().ok()?);
+            } else if name == PEAK_CPU {
+                record.peaks.get_or_insert_default().0 = cpu.parse().ok()?;
+            } else if name == PEAK_GPU {
+                record.peaks.get_or_insert_default().1 = cpu.parse().ok()?;
             } else {
                 record.top.push((name.to_owned(), cpu.parse().ok()?));
             }
@@ -113,9 +126,12 @@ pub fn thin(records: Vec<Record>, now: u64, keep: u64) -> Vec<Record> {
             && let Some(last) = kept.last_mut()
             && last.time / MERGED == record.time / MERGED
         {
+            let peak = |r: &Record| r.peaks.unwrap_or((r.cpu, r.gpu));
+            let (a, b) = (peak(last), peak(&record));
             if record.cpu > last.cpu {
                 *last = record;
             }
+            last.peaks = Some((a.0.max(b.0), a.1.max(b.1)));
             continue;
         }
         kept.push(record);
@@ -148,12 +164,79 @@ pub fn location(folder: &str) -> PathBuf {
     }
 }
 
-/// Apps noted in each record for a chosen number. 0 is 20.
+/// Apps noted in each record for a chosen number. 0 is 20, and `ALL` is
+/// every app that used the processor.
 pub fn top_for(top: u32) -> usize {
     match top {
         0 => TOP,
+        ALL => usize::MAX,
         top => top.min(100) as usize,
     }
+}
+
+/// The choice that notes every app.
+pub const ALL: u32 = u32::MAX;
+
+/// Drop the oldest records until the file they make is at most `bytes`.
+/// 0 means no limit.
+pub fn fit(mut records: Vec<Record>, bytes: u64) -> Vec<Record> {
+    if bytes == 0 {
+        return records;
+    }
+    let mut size = 0u64;
+    // Count from the newest until the limit is reached.
+    let kept = records
+        .iter()
+        .rev()
+        .take_while(|r| {
+            size += r.to_line().len() as u64 + 1;
+            size <= bytes
+        })
+        .count();
+    records.drain(..records.len() - kept);
+    records
+}
+
+/// A stretch where a reading stayed high.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stretch {
+    pub from: u64,
+    pub to: u64,
+    /// The highest percent in it.
+    pub peak: f32,
+}
+
+/// The stretches of at least `least` seconds where `read` gave 90 percent or
+/// more, with no gap between records longer than a merged record.
+pub fn stretches(records: &[Record], least: u64, read: impl Fn(&Record) -> f32) -> Vec<Stretch> {
+    let mut found = Vec::new();
+    let mut open: Option<Stretch> = None;
+    let close = |open: &mut Option<Stretch>, found: &mut Vec<Stretch>| {
+        if let Some(s) = open.take()
+            && s.to - s.from >= least
+        {
+            found.push(s);
+        }
+    };
+    for r in records {
+        let value = read(r);
+        if open.is_some_and(|s| r.time > s.to + MERGED) {
+            close(&mut open, &mut found);
+        }
+        if value >= 90.0 {
+            let s = open.get_or_insert(Stretch {
+                from: r.time,
+                to: r.time,
+                peak: value,
+            });
+            s.to = r.time;
+            s.peak = s.peak.max(value);
+        } else {
+            close(&mut open, &mut found);
+        }
+    }
+    close(&mut open, &mut found);
+    found
 }
 
 /// Something that happened, shown on the history.
@@ -230,6 +313,7 @@ mod tests {
             net: 8,
             top: vec![("Chrome".to_owned(), 4.5)],
             watts: Some(42.5),
+            peaks: Some((99.0, 12.0)),
         };
         append(&path, &record).unwrap();
         assert_eq!(load(&path, 1_000_010, KEEP), vec![record]);
@@ -250,5 +334,30 @@ mod tests {
         let thinned = thin(records, 3305 + FINE + 1, KEEP);
         let cpu: Vec<f32> = thinned.iter().map(|r| r.cpu).collect();
         assert_eq!(cpu, [9.0, 4.0]);
+    }
+
+    #[test]
+    fn high_stretches_are_found_and_the_file_is_capped() {
+        let at = |time, cpu| Record {
+            time,
+            cpu,
+            ..Record::default()
+        };
+        let records: Vec<Record> = [(0, 95.0), (5, 99.0), (40, 91.0), (45, 3.0), (50, 92.0)]
+            .map(|(t, c)| at(t, c))
+            .to_vec();
+        let high = stretches(&records, 30, |r| r.cpu);
+        assert_eq!(
+            high,
+            [Stretch {
+                from: 0,
+                to: 40,
+                peak: 99.0
+            }]
+        );
+        let line = records[4].to_line().len() as u64 + 1;
+        assert_eq!(fit(records.clone(), 0).len(), 5);
+        let kept = fit(records, line * 2);
+        assert_eq!(kept.iter().map(|r| r.time).collect::<Vec<_>>(), [45, 50]);
     }
 }

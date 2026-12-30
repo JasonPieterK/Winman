@@ -323,6 +323,10 @@ pub fn history(now: u64) -> Vec<Record> {
                 net: (reading.net as f32 * swell) as u64,
                 top,
                 watts: reading.power_watts.map(|w| w * swell),
+                peaks: Some((
+                    (reading.cpu * swell * 1.3).min(100.0),
+                    (reading.gpu.unwrap_or(0.0) * swell * 1.2).min(100.0),
+                )),
             }
         })
         .collect()

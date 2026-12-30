@@ -375,6 +375,8 @@ pub struct Conn {
     /// Where the pointer was last, while the graphs are dragged.
     history_drag: Option<f32>,
     history_options: bool,
+    /// The history's side panel lists the whole range, not one moment.
+    range_view: bool,
     /// Above the critical level now.
     critical: bool,
     /// Where the running block of the icon is.
@@ -562,6 +564,7 @@ impl Conn {
             overlay: false,
             history_drag: None,
             history_options: false,
+            range_view: false,
             critical: false,
             runner: 0,
             backdrop_changed: true,
