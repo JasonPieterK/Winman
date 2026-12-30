@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -249,6 +250,14 @@ const SLOW: Duration = Duration::from_millis(500);
 /// How often the graphs get a new point.
 const PULSE: Duration = Duration::from_millis(250);
 
+/// Set while no graph can be seen.
+static FEW_PULSES: AtomicBool = AtomicBool::new(false);
+
+/// Read for the graphs once a second only, while none of them can be seen.
+pub fn few_pulses(on: bool) {
+    FEW_PULSES.store(on, Ordering::Relaxed);
+}
+
 /// A thread of its own, so a slow full reading never makes the graphs stutter.
 fn pulses(demo: bool, events: &UnboundedSender<Event>) {
     // Stamped here, so readings keep their spacing if the window is busy.
@@ -274,7 +283,11 @@ fn pulses(demo: bool, events: &UnboundedSender<Event>) {
         if !send(pulse, Duration::ZERO) {
             return;
         }
-        std::thread::sleep(PULSE);
+        std::thread::sleep(if FEW_PULSES.load(Ordering::Relaxed) {
+            PULSE * 4
+        } else {
+            PULSE
+        });
     }
 }
 

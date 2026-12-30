@@ -241,6 +241,17 @@ pub fn window_state() -> u8 {
     }
 }
 
+/// True when nothing of the main window can be seen: minimized, hidden in the
+/// tray, or behind a program that fills its screen, such as a game.
+pub fn unseen() -> bool {
+    let Some(window) = own_window() else {
+        return false;
+    };
+    // SAFETY: a plain read.
+    let front = unsafe { GetForegroundWindow() };
+    window_state() != 0 || (front != window && covered(window))
+}
+
 /// Whether Windows animates the window as it opens, closes and minimizes.
 pub fn set_window_motion(on: bool) {
     if let Some(window) = own_window() {
@@ -354,7 +365,7 @@ fn rect(window: HWND) -> Option<RECT> {
     Some(area)
 }
 
-/// True while a program fills the whole screen the taskbar is on, such as a
+/// True while a program fills the whole screen this window is on, such as a
 /// game or a video.
 fn covered(bar: HWND) -> bool {
     // SAFETY: plain reads about windows that may be gone, which then fail.

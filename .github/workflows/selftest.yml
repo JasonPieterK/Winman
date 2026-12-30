@@ -28,3 +28,61 @@ jobs:
           $lines = Get-Content selftest.txt | Where-Object { $_ -notlike '...*' } | ForEach-Object { $_ -replace '%', '%25' }
           Write-Output "::notice::$($lines -join '%0A')"
           if ($test.ExitCode -ne 0) { Write-Output "::error::the self test found a control that did not work"; exit 1 }
+      # What Conn itself costs, on screen and put away. This machine has no
+      # graphics card, so the drawn figures are the processor drawing.
+      - name: Conn's own load
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path target/release/conn.exe).Path
+          $env:CONN_DATA = Join-Path $env:RUNNER_TEMP 'conn-load'
+          New-Item -ItemType Directory -Force $env:CONN_DATA | Out-Null
+          New-Item -ItemType File -Force (Join-Path $env:CONN_DATA 'accepted') | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Win {
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+          }
+          '@
+          $app = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 20
+          $app.Refresh()
+          $window = $app.MainWindowHandle
+          function Measure-Conn($what) {
+            Start-Sleep -Seconds 3
+            $app.Refresh()
+            $from = $app.TotalProcessorTime.TotalSeconds
+            $time = [Diagnostics.Stopwatch]::StartNew()
+            while ($time.Elapsed.TotalSeconds -lt 30) {
+              [Windows.Forms.Application]::DoEvents()
+              Start-Sleep -Milliseconds 100
+            }
+            $app.Refresh()
+            $share = ($app.TotalProcessorTime.TotalSeconds - $from) / $time.Elapsed.TotalSeconds * 100
+            '{0}: {1:N1}% of one core, {2:N0} MB' -f $what, $share, ($app.WorkingSet64 / 1MB)
+          }
+          [Win]::SetForegroundWindow($window) | Out-Null
+          $lines = @(Measure-Conn 'on screen')
+          # A borderless window over the whole screen stands in for a game.
+          $game = New-Object Windows.Forms.Form
+          $game.FormBorderStyle = 'None'
+          $game.WindowState = 'Maximized'
+          $game.TopMost = $true
+          $game.Show()
+          [Win]::SetForegroundWindow($game.Handle) | Out-Null
+          $front = [Win]::GetForegroundWindow() -eq $game.Handle
+          $lines += Measure-Conn "behind a full screen window (in front: $front)"
+          $game.Close()
+          [Win]::ShowWindow($window, 6) | Out-Null
+          $lines += Measure-Conn 'minimized'
+          [Win]::ShowWindow($window, 0) | Out-Null
+          $lines += Measure-Conn 'hidden in the tray'
+          $app.Refresh()
+          if ($app.HasExited) { Write-Output "::error::Conn closed by itself"; exit 1 }
+          $app.Kill()
+          $lines = $lines | ForEach-Object { $_ -replace '%', '%25' }
+          Write-Output "::notice::$($lines -join '%0A')"

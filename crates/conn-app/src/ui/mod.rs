@@ -412,6 +412,8 @@ pub struct Conn {
     pub applied: BTreeSet<String>,
     /// The hang guard has let go since Conn started.
     guard_let_go: bool,
+    /// Nothing of the main window can be seen, so it is not drawn again.
+    unseen: bool,
     pub plans: Vec<PowerPlan>,
     pub active_plan: Option<u128>,
     pub card_power: Option<CardPower>,
@@ -605,6 +607,7 @@ impl Conn {
             saved: stored,
             applied: BTreeSet::new(),
             guard_let_go: false,
+            unseen: false,
             plans: Vec::new(),
             active_plan: None,
             card_power: None,
@@ -723,7 +726,7 @@ impl Conn {
             loop {
                 cx.background_executor().timer(FRAME).await;
                 let redraw = this.update(cx, |this, cx| {
-                    if this.gliding {
+                    if this.gliding && !this.unseen {
                         cx.notify();
                     }
                 });
@@ -756,6 +759,7 @@ impl Conn {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         self.send(Command::Heartbeat);
+        self.look(cx);
         if let Some(bounds) = self.bounds_now.take()
             && bounds != self.settings.bounds
         {
@@ -764,7 +768,7 @@ impl Conn {
         }
         if self.check.is_some() {
             self.run_check();
-            cx.notify();
+            self.redraw(cx);
         }
         if let Some((until, _)) = &self.keep {
             if Instant::now() >= *until {
@@ -772,6 +776,34 @@ impl Conn {
                 self.note("Not kept in 15 seconds, so it went back.");
             }
             cx.notify();
+        }
+    }
+
+    /// See whether the main window can be seen at all.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        let unseen = crate::sys::unseen();
+        #[cfg(not(windows))]
+        let unseen = false;
+        let small = self.mini.is_some_and(|w| w.is_active(cx).is_some());
+        crate::worker::few_pulses(unseen && !small && self.strips.is_empty());
+        if std::mem::replace(&mut self.unseen, unseen) && !unseen {
+            cx.notify();
+        }
+    }
+
+    /// Draw again what can be seen. A window behind a game, or put away, is
+    /// left as it is; the small windows still move.
+    fn redraw(&self, cx: &mut Context<Self>) {
+        if !self.unseen {
+            cx.notify();
+            return;
+        }
+        for strip in &self.strips {
+            let _ = strip.update(cx, |_, _, cx| cx.notify());
+        }
+        if let Some(mini) = self.mini {
+            let _ = mini.update(cx, |_, _, cx| cx.notify());
         }
     }
 
@@ -3218,7 +3250,7 @@ pub fn run(options: Options) {
             while let Some(event) = inbox.next().await {
                 let taken = window.update(cx, |this, _, cx| {
                     this.take(event, cx);
-                    cx.notify();
+                    this.redraw(cx);
                 });
                 if taken.is_err() {
                     break;
