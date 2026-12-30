@@ -407,6 +407,8 @@ pub struct Conn {
     /// Values saved per app, and the ones already put on since Conn started.
     pub saved: BTreeMap<String, Saved>,
     pub applied: BTreeSet<String>,
+    /// The hang guard has let go since Conn started.
+    guard_let_go: bool,
     pub plans: Vec<PowerPlan>,
     pub active_plan: Option<u128>,
     pub card_power: Option<CardPower>,
@@ -599,6 +601,7 @@ impl Conn {
             settings,
             saved: stored,
             applied: BTreeSet::new(),
+            guard_let_go: false,
             plans: Vec::new(),
             active_plan: None,
             card_power: None,
@@ -886,6 +889,7 @@ impl Conn {
                 self.blocked = blocked;
             }
             Event::Cleared(why) => {
+                self.guard_let_go = true;
                 self.wanted.clear();
                 self.chosen.clear();
                 self.keep = None;

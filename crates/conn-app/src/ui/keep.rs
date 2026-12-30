@@ -1,7 +1,6 @@
 //! Values saved for an app, and putting them on by themselves.
 
 use super::widgets::Mirror as _;
-use conn_core::Limits;
 use conn_core::saved::{self, Saved};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, px};
 
@@ -32,19 +31,19 @@ impl Conn {
         self.store_saved();
     }
 
-    /// Put on the values of each app marked "at start" the first time it is seen.
+    /// Put on the values of each app marked for it, each time the app opens.
     pub(super) fn apply_saved(&mut self) {
-        let due: Vec<(String, Limits)> = self
-            .saved
+        // After the hang guard let go, nothing goes on by itself again.
+        if self.guard_let_go {
+            return;
+        }
+        let open = self
+            .apps
             .iter()
-            .filter(|(key, s)| {
-                s.at_start
-                    && !self.applied.contains(*key)
-                    && !self.wanted.contains_key(*key)
-                    && (*key == OTHERS || self.app(key).is_some_and(|a| !a.kind.locked()))
-            })
-            .map(|(key, s)| (key.clone(), s.limits.clone()))
+            .filter(|a| !a.kind.locked())
+            .map(|a| a.key.as_str())
             .collect();
+        let due = saved::due(&self.saved, &mut self.applied, &open, &self.wanted);
         if due.is_empty() {
             return;
         }
@@ -54,7 +53,6 @@ impl Conn {
             self.marks.push((self.samples, words.clone()));
             self.note(&words);
             self.notice = Some(words);
-            self.applied.insert(key.clone());
             wanted.insert(key, limits);
         }
         self.set_plan((wanted, chosen));
@@ -115,17 +113,20 @@ impl Conn {
                 )));
             }
             let at_start = s.at_start;
+            // "All other apps" never opens: it goes on when Conn starts.
+            let words = match (key == OTHERS, at_start) {
+                (true, true) => "On at start: yes",
+                (true, false) => "On at start: no",
+                (false, true) => "On when it opens: yes",
+                (false, false) => "On when it opens: no",
+            };
             let key = owned.clone();
             strip = strip
                 .child(
                     small(
                         "at-start",
                         if at_start { "check" } else { "startup" },
-                        if at_start {
-                            "On at start: yes"
-                        } else {
-                            "On at start: no"
-                        },
+                        words,
                     )
                     .on_press(cx.listener(move |this, _, _, cx| {
                         if let Some(s) = this.saved.get_mut(&key) {

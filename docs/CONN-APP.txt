@@ -103,7 +103,7 @@ Pages
 Keyboard: Tab and Shift+Tab move, Enter or Space press. Dates and decimal
 marks follow Windows' region.
 
-Saved values: on Controls press Save. "On at start" puts them on each time
+Saved values: on Controls press Save. "On when it opens" puts them on each time
 Conn sees the app. To remove an installed Conn: Windows Settings, Apps, Conn.
 
 Add or change words: Settings, Language, "Save the words to edit", then put

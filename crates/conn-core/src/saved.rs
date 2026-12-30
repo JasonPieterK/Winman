@@ -1,7 +1,7 @@
 //! What Conn remembers between runs: values saved for an app, and the window's
 //! own settings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,26 @@ pub struct Saved {
     pub limits: Limits,
     /// Put them on by themselves when the app is seen.
     pub at_start: bool,
+}
+
+/// The saved values to put on now. Each goes on once each time its app opens:
+/// a closed app is forgotten, so its next start counts as new. An app that
+/// already has values, in `on`, keeps those. "*others" is always open.
+pub fn due(
+    saved: &BTreeMap<String, Saved>,
+    done: &mut BTreeSet<String>,
+    open: &BTreeSet<&str>,
+    on: &BTreeMap<String, Limits>,
+) -> Vec<(String, Limits)> {
+    let there = |key: &str| key == "*others" || open.contains(key);
+    done.retain(|key| there(key));
+    let mut due = Vec::new();
+    for (key, s) in saved {
+        if s.at_start && there(key) && done.insert(key.clone()) && !on.contains_key(key) {
+            due.push((key.clone(), s.limits.clone()));
+        }
+    }
+    due
 }
 
 fn opt<T: ToString>(value: Option<T>) -> String {
@@ -542,6 +562,36 @@ pub fn write(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_values_go_on_each_time_the_app_opens() {
+        let limits = Limits {
+            cpu: 20,
+            ..Limits::default()
+        };
+        let saved = BTreeMap::from([(
+            "game.exe".to_owned(),
+            Saved {
+                limits: limits.clone(),
+                at_start: true,
+            },
+        )]);
+        let (mut done, mut on) = (BTreeSet::new(), BTreeMap::new());
+        let open = BTreeSet::from(["game.exe"]);
+        let shut = BTreeSet::new();
+        assert_eq!(due(&saved, &mut done, &shut, &on).len(), 0);
+        assert_eq!(due(&saved, &mut done, &open, &on).len(), 1);
+        // Still open: values taken off by hand stay off.
+        assert_eq!(due(&saved, &mut done, &open, &on).len(), 0);
+        due(&saved, &mut done, &shut, &on);
+        assert_eq!(due(&saved, &mut done, &open, &on).len(), 1);
+        // Values set by hand are not replaced, then or after they come off.
+        due(&saved, &mut done, &shut, &on);
+        on.insert("game.exe".to_owned(), limits);
+        assert_eq!(due(&saved, &mut done, &open, &on).len(), 0);
+        on.clear();
+        assert_eq!(due(&saved, &mut done, &open, &on).len(), 0);
+    }
 
     #[test]
     fn saved_values_come_back_inside_the_floor() {
