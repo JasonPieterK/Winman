@@ -4,9 +4,12 @@ use std::io::Write;
 use std::path::Path;
 
 use windows::Win32::Foundation::{
-    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT,
+    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, RECT, SYSTEMTIME,
 };
-use windows::Win32::Globalization::GetUserDefaultLocaleName;
+use windows::Win32::Globalization::{
+    DATE_SHORTDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, GetUserDefaultLocaleName,
+    LOCALE_SDECIMAL, TIME_NOSECONDS,
+};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
@@ -26,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
 };
-use windows::core::{BOOL, HSTRING, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
 /// Ask Windows to start Conn again as administrator. False if you said no.
 pub fn restart_as_admin() -> bool {
@@ -243,6 +246,57 @@ pub fn set_on_top(on: bool) {
         // SAFETY: only the order of our own window changes.
         let _ = unsafe { SetWindowPos(window, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE) };
     }
+}
+
+/// A moment's date and time as the PC's region writes them, from the local
+/// `YYYY-MM-DD HH:MM:SS`.
+pub fn regional(iso: &str) -> Option<(String, String)> {
+    let mut parts = iso.split(['-', ' ', ':']).map(str::parse::<u16>);
+    let mut next = || parts.next()?.ok();
+    let moment = SYSTEMTIME {
+        wYear: next()?,
+        wMonth: next()?,
+        wDay: next()?,
+        wHour: next()?,
+        wMinute: next()?,
+        ..SYSTEMTIME::default()
+    };
+    let words = |buffer: &[u16], length: i32| {
+        (length > 0).then(|| String::from_utf16_lossy(&buffer[..length as usize - 1]))
+    };
+    let mut date = [0u16; 64];
+    // SAFETY: a valid time and a buffer of the length the slice says.
+    let length = unsafe {
+        GetDateFormatEx(
+            PCWSTR::null(),
+            DATE_SHORTDATE,
+            Some(&moment),
+            PCWSTR::null(),
+            Some(&mut date),
+            PCWSTR::null(),
+        )
+    };
+    let date = words(&date, length)?;
+    let mut time = [0u16; 64];
+    // SAFETY: as above.
+    let length = unsafe {
+        GetTimeFormatEx(
+            PCWSTR::null(),
+            TIME_NOSECONDS,
+            Some(&moment),
+            PCWSTR::null(),
+            Some(&mut time),
+        )
+    };
+    Some((date, words(&time, length)?))
+}
+
+/// Whether the PC's region writes a comma for the decimal point.
+pub fn decimal_comma() -> bool {
+    let mut mark = [0u16; 8];
+    // SAFETY: the buffer is the length the slice says.
+    let length = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SDECIMAL, Some(&mut mark)) };
+    length > 1 && mark[0] == u16::from(b',')
 }
 
 /// The user's language as Windows names it, such as `id-ID`.

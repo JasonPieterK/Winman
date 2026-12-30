@@ -607,8 +607,10 @@ impl Conn {
                         self.fact("Busy", percent(d.active)),
                         self.fact(
                             "Response time",
-                            d.response
-                                .map_or_else(|| "n/a".to_owned(), |ms| format!("{ms:.1} ms")),
+                            d.response.map_or_else(
+                                || "n/a".to_owned(),
+                                |ms| super::widgets::regional(format!("{ms:.1} ms")),
+                            ),
                         ),
                     ]
                     .into_iter()
@@ -652,7 +654,10 @@ impl Conn {
             Device::Npu => {}
             Device::Cpu => {
                 if let Some(watts) = m.power_watts {
-                    facts.push(self.fact("Package power", format!("{watts:.1} W")));
+                    facts.push(self.fact(
+                        "Package power",
+                        super::widgets::regional(format!("{watts:.1} W")),
+                    ));
                 }
                 if let Some([c1, c2, c3]) = m.idle_states {
                     facts.push(self.fact(
@@ -774,7 +779,7 @@ impl Conn {
             Device::Net(name) => {
                 if let Some((_, bits)) = seldom.links.iter().find(|l| l.0 == *name) {
                     let words = if *bits >= 1_000_000_000 {
-                        format!("{:.1} Gbps", *bits as f64 / 1e9)
+                        super::widgets::regional(format!("{:.1} Gbps", *bits as f64 / 1e9))
                     } else {
                         format!("{} Mbps", bits / 1_000_000)
                     };

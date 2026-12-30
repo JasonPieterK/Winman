@@ -577,7 +577,11 @@ impl Conn {
             let time = start + m as u64 * step + step / 2;
             return panel
                 .child(strong("No record here", 17., t.t1))
-                .child(text(when::stamp(time, when::offset_at(time)), 12., t.t3))
+                .child(text(
+                    super::widgets::stamp(time, when::offset_at(time)),
+                    12.,
+                    t.t3,
+                ))
                 .child(text(self.gap_reason(time), 13., t.t2))
                 .into_any_element();
         }
@@ -595,7 +599,7 @@ impl Conn {
         } else {
             ago(end - r.time)
         };
-        let stamp = when::stamp(r.time, when::offset_at(r.time));
+        let stamp = super::widgets::stamp(r.time, when::offset_at(r.time));
         let line = |name: String, v: String| {
             div()
                 .flex_rtl()
@@ -629,9 +633,9 @@ impl Conn {
             .child(line("Energy in the range".to_owned(), {
                 let (wh, worked_out) = self.energy();
                 if worked_out {
-                    format!("about {wh:.1} Wh")
+                    super::widgets::regional(format!("about {wh:.1} Wh"))
                 } else {
-                    format!("{wh:.1} Wh")
+                    super::widgets::regional(format!("{wh:.1} Wh"))
                 }
             }))
             .children(self.notes_near(r.time, slices.len()))
@@ -668,7 +672,7 @@ impl Conn {
                     .map(|(i, (name, cpu, trace))| {
                         let on = self.follow.as_ref() == Some(&name);
                         let chosen = name.clone();
-                        line(name, format!("{cpu:.1}%"))
+                        line(name, super::widgets::regional(format!("{cpu:.1}%")))
                             .children(trace.map(|l| {
                                 div()
                                     .w(px(56.))
@@ -702,7 +706,7 @@ impl Conn {
             .take(6)
             .map(|(at, words)| {
                 div().child(text(
-                    format!("{} {words}", when::clock(at, when::offset_at(at))),
+                    format!("{} {words}", super::widgets::clock(at, when::offset_at(at))),
                     12.,
                     t.acct,
                 ))
@@ -965,7 +969,7 @@ impl Conn {
                 .gap(px(3.))
                 .items_center()
                 .child(div().w(px(84.)).flex_none().child(text(
-                    when::day_name(today - row as i64),
+                    super::widgets::day_name(today - row as i64),
                     11.,
                     t.t2,
                 )))
@@ -1204,8 +1208,8 @@ impl Conn {
                     format!(
                         "{} to {}. Click a graph for that moment, drag to move, scroll to \
                          zoom. Conn records only while it is open.",
-                        when::stamp(start, when::offset_at(start)),
-                        when::stamp(end, when::offset_at(end)),
+                        super::widgets::stamp(start, when::offset_at(start)),
+                        super::widgets::stamp(end, when::offset_at(end)),
                     ),
                     12.5,
                     t.t3,

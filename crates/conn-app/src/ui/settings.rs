@@ -784,6 +784,8 @@ impl Conn {
         let chosen = self.settings.language.clone();
         let chips = std::iter::once(("", "Windows"))
             .chain(lang::LANGUAGES)
+            .map(|(code, name)| (code.to_owned(), name.to_owned()))
+            .chain(lang::added())
             .enumerate()
             .map(|(i, (code, name))| {
                 let on = chosen == code;
@@ -799,7 +801,7 @@ impl Conn {
                     .cursor_pointer()
                     .child(text(name, 12.5, if on { t.t1 } else { t.t3 }))
                     .on_press(cx.listener(move |this, _, _, cx| {
-                        this.settings.language = code.to_owned();
+                        this.settings.language = code.clone();
                         this.apply_language();
                         this.store_settings();
                         cx.notify();
@@ -811,7 +813,7 @@ impl Conn {
             .child(heading("Language"))
             .child(div().flex_rtl().flex_wrap().gap(px(6.)).children(chips))
             .child(text(
-                "Longer explanations stay English. Arabic is laid out right to left.",
+                "Longer explanations stay English. A file in Conn's lang folder can add a language.",
                 12.,
                 t.t3,
             ))

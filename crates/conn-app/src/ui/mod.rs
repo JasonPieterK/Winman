@@ -657,6 +657,8 @@ impl Conn {
             }
         }
 
+        #[cfg(windows)]
+        widgets::set_comma(crate::sys::decimal_comma());
         widgets::set_units(this.settings.decimal, this.settings.bits, this.settings.iec);
         widgets::set_text_size(this.settings.text_size);
         this.apply_language();

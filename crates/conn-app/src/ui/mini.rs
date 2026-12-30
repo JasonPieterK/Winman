@@ -248,7 +248,7 @@ impl Mini {
         let ram = main.apps.iter().max_by_key(|a| a.ram).map(|a| {
             (
                 &a.name,
-                format!("{:.1} GB", a.ram as f64 / f64::from(1 << 30)),
+                super::widgets::regional(format!("{:.1} GB", a.ram as f64 / f64::from(1 << 30))),
             )
         });
         let owner = self.main.clone();

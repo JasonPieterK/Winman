@@ -345,13 +345,19 @@ fn value(row: &Row, column: Col) -> String {
         Col::Count => number(row.count as u64),
         Col::Pid => row.pid.map_or_else(String::new, |p| p.to_string()),
         Col::User => info.user.clone(),
-        Col::Cpu => format!("{:.1}%", row.cpu),
+        Col::Cpu => super::widgets::regional(format!("{:.1}%", row.cpu)),
         Col::CpuTime => duration(info.cpu_time),
-        Col::Gpu => row.gpu.map_or_else(|| "n/a".into(), |g| format!("{g:.1}%")),
-        Col::Memory if row.of > 0 => format!("{:.1}%", row.ram as f64 * 100.0 / row.of as f64),
-        Col::Private if row.of > 0 => {
-            format!("{:.1}%", info.private as f64 * 100.0 / row.of as f64)
+        Col::Gpu => row.gpu.map_or_else(
+            || "n/a".into(),
+            |g| super::widgets::regional(format!("{g:.1}%")),
+        ),
+        Col::Memory if row.of > 0 => {
+            super::widgets::regional(format!("{:.1}%", row.ram as f64 * 100.0 / row.of as f64))
         }
+        Col::Private if row.of > 0 => super::widgets::regional(format!(
+            "{:.1}%",
+            info.private as f64 * 100.0 / row.of as f64
+        )),
         Col::Memory => gigabytes(row.ram),
         Col::Private => gigabytes(info.private),
         Col::Disk => speed(row.disk),
@@ -378,9 +384,10 @@ fn value(row: &Row, column: Col) -> String {
         Col::PageFaults => number(u64::from(info.page_faults)),
         Col::ReadTotal => gigabytes(info.read),
         Col::WrittenTotal => gigabytes(info.written),
-        Col::Npu => info
-            .npu
-            .map_or_else(|| "n/a".into(), |n| format!("{n:.1}%")),
+        Col::Npu => info.npu.map_or_else(
+            || "n/a".into(),
+            |n| super::widgets::regional(format!("{n:.1}%")),
+        ),
         Col::Status if info.hung => "Not responding".into(),
         Col::Status => String::new(),
         Col::Parent => row.parent.clone(),
@@ -2610,7 +2617,7 @@ impl Conn {
         };
         let amount = |v: f32| {
             if by_cpu {
-                format!("{v:.1}% CPU")
+                super::widgets::regional(format!("{v:.1}% CPU"))
             } else {
                 gigabytes(v as u64)
             }
@@ -2641,7 +2648,7 @@ impl Conn {
                 };
                 let detail = match app {
                     Some(app) if by_cpu => gigabytes(app.ram),
-                    Some(app) => format!("{:.1}% CPU", app.cpu),
+                    Some(app) => super::widgets::regional(format!("{:.1}% CPU", app.cpu)),
                     None => String::new(),
                 };
                 let picked = app.map(|app| Picked {

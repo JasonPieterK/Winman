@@ -1,6 +1,7 @@
 //! Conn's words in other languages. The English words are the keys: what a
-//! table does not have stays English. You can change or add words with a file
-//! in Conn's folder, `lang\<code>.txt`, one `English|yours` pair to a line.
+//! table does not have stays English. You can change or add words, or add a
+//! whole language, with a file in Conn's folder, `lang\<code>.txt`, one
+//! `English|yours` pair to a line.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,17 +91,66 @@ fn add_own(words: &mut HashMap<String, SharedString>, text: &str) {
     }
 }
 
-/// Choose the language for everything drawn from now on.
-pub fn set(code: &str) {
-    RIGHT_TO_LEFT.store(code == "ar", Ordering::Relaxed);
-    let mut words = table(code);
+/// A code a language file may be named after, such as `nl` or `pt-PT`. Nothing
+/// else becomes part of a path.
+fn a_code(code: &str) -> bool {
+    (2..=10).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+}
+
+/// The text of the user's file for a language, when it is small enough.
+fn own_file(code: &str) -> Option<String> {
+    if !a_code(code) {
+        return None;
+    }
     let file = conn_core::journal::data_dir()
         .join("lang")
         .join(format!("{code}.txt"));
-    if LANGUAGES.iter().any(|(c, _)| *c == code)
-        && std::fs::metadata(&file).is_ok_and(|m| m.len() <= LARGEST)
-        && let Ok(text) = std::fs::read_to_string(&file)
-    {
+    std::fs::metadata(&file)
+        .is_ok_and(|m| m.len() <= LARGEST)
+        .then(|| std::fs::read_to_string(&file).ok())
+        .flatten()
+}
+
+/// The name a file gives its language with `@name|…`, and whether it says
+/// `@rtl` for a language read from the right.
+fn about(text: &str) -> (Option<String>, bool) {
+    let name = text
+        .lines()
+        .find_map(|l| l.strip_prefix("@name|"))
+        .map(|n| n.trim().chars().take(30).collect::<String>())
+        .filter(|n| !n.is_empty());
+    (name, text.lines().any(|l| l.trim() == "@rtl"))
+}
+
+/// The languages added by files, beyond the built in ones: code and name.
+pub fn added() -> Vec<(String, String)> {
+    let Ok(files) = std::fs::read_dir(conn_core::journal::data_dir().join("lang")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = files
+        .filter_map(Result::ok)
+        .filter_map(|f| {
+            let name = f.file_name().into_string().ok()?;
+            let code = name.strip_suffix(".txt")?.to_owned();
+            if LANGUAGES.iter().any(|(c, _)| *c == code) {
+                return None;
+            }
+            let shown = about(&own_file(&code)?).0.unwrap_or_else(|| code.clone());
+            Some((code, shown))
+        })
+        .take(30)
+        .collect();
+    found.sort();
+    found
+}
+
+/// Choose the language for everything drawn from now on.
+pub fn set(code: &str) {
+    let own = own_file(code);
+    let right = code == "ar" || own.as_deref().is_some_and(|t| about(t).1);
+    RIGHT_TO_LEFT.store(right, Ordering::Relaxed);
+    let mut words = table(code);
+    if let Some(text) = own {
         add_own(&mut words, &text);
     }
     *WORDS.write().unwrap_or_else(PoisonError::into_inner) = Some(words);
@@ -142,6 +192,15 @@ mod tests {
         }
         assert_eq!(table("id")["Settings"].as_ref(), "Pengaturan");
         assert_eq!(table("vi")["Pause"].as_ref(), "Tạm dừng");
+    }
+
+    #[test]
+    fn a_file_may_add_a_language() {
+        assert!(a_code("nl") && a_code("pt-PT"));
+        assert!(!a_code("..\\x") && !a_code("a") && !a_code("con.txt"));
+        let text = "@name|Nederlands\r\n@rtl\r\nSettings|Instellingen";
+        assert_eq!(about(text), (Some("Nederlands".to_owned()), true));
+        assert_eq!(about("Settings|x"), (None, false));
     }
 
     #[test]

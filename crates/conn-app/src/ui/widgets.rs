@@ -263,6 +263,54 @@ pub fn set_units(decimal: bool, bits: bool, iec: bool) {
     BITS.store(bits, Ordering::Relaxed);
 }
 
+static COMMA: AtomicBool = AtomicBool::new(false);
+
+/// Write numbers with the region's decimal mark.
+pub fn set_comma(on: bool) {
+    COMMA.store(on, Ordering::Relaxed);
+}
+
+/// A shown number with the region's decimal mark.
+pub fn regional(number: String) -> String {
+    if COMMA.load(Ordering::Relaxed) {
+        number.replace('.', ",")
+    } else {
+        number
+    }
+}
+
+/// Date and time the region's way, or `plain` where Windows cannot say.
+fn moment(
+    time: u64,
+    offset: i64,
+    plain: fn(u64, i64) -> String,
+) -> (Option<(String, String)>, String) {
+    #[cfg(windows)]
+    let regional = crate::sys::regional(&conn_core::when::iso(time, offset));
+    #[cfg(not(windows))]
+    let regional = None;
+    (regional, plain(time, offset))
+}
+
+/// The date and time of a moment.
+pub fn stamp(time: u64, offset: i64) -> String {
+    let (own, plain) = moment(time, offset, conn_core::when::stamp);
+    own.map_or(plain, |(date, clock)| format!("{date} {clock}"))
+}
+
+/// The time of day of a moment.
+pub fn clock(time: u64, offset: i64) -> String {
+    let (own, plain) = moment(time, offset, conn_core::when::clock);
+    own.map_or(plain, |(_, clock)| clock)
+}
+
+/// The date of a day counted from 1970.
+pub fn day_name(day: i64) -> String {
+    let noon = u64::try_from(day * 86_400 + 43_200).unwrap_or(0);
+    let (own, _) = moment(noon, 0, conn_core::when::clock);
+    own.map_or_else(|| conn_core::when::day_name(day), |(date, _)| date)
+}
+
 pub fn gigabytes(bytes: u64) -> String {
     let (giga, mega) = if DECIMAL.load(Ordering::Relaxed) {
         (1e9, 1e6)
@@ -276,7 +324,7 @@ pub fn gigabytes(bytes: u64) -> String {
         ("GB", "MB")
     };
     if gb >= 1.0 {
-        format!("{gb:.1} {large}")
+        regional(format!("{gb:.1} {large}"))
     } else {
         format!("{:.0} {small}", bytes as f64 / mega)
     }
@@ -301,7 +349,7 @@ fn scaled(per_second: f64, big: &'static str, small: &'static str) -> (String, &
     if mega >= 10.0 {
         (format!("{mega:.0}"), big)
     } else if mega >= 0.1 {
-        (format!("{mega:.1}"), big)
+        (regional(format!("{mega:.1}")), big)
     } else {
         (format!("{:.0}", per_second / 1000.0), small)
     }
