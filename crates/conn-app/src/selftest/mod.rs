@@ -733,7 +733,10 @@ fn gpu_limit(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
     let verdict = if blind {
         Verdict::CannotTest
     } else {
-        pass_if(held < free * 0.55 && after > free * 0.8)
+        // Held well under the limit is as wrong as not held. Software drawing
+        // is counted oddly, so there only the pausing is checked.
+        let floor = if gpu.software { 0.0 } else { free * 0.12 };
+        pass_if(held >= floor && held < free * 0.55 && after > free * 0.8)
     };
     rig.report.result(NAME, verdict, &detail);
 
