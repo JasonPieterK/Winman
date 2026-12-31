@@ -90,6 +90,16 @@ pub struct Engine {
     allowed: BTreeSet<String>,
 }
 
+impl Held {
+    /// What to put back. The graphics limit resumes what it paused itself, so
+    /// resuming again would lift a pause you set on that one process.
+    fn to_undo(&self) -> Original {
+        let mut original = self.original.clone();
+        original.paused &= self.applied.paused;
+        original
+    }
+}
+
 type Manual = HashMap<u32, (OwnedHandle, Original)>;
 
 /// A frame cap Conn wrote.
@@ -176,7 +186,7 @@ impl Engine {
         self.throttle.free(&leaving);
         for pid in leaving {
             if let Some(held) = self.held.remove(&pid) {
-                put_back(held.handle.as_handle(), &held.original, &mut failed);
+                put_back(held.handle.as_handle(), &held.to_undo(), &mut failed);
             }
         }
 
@@ -688,7 +698,7 @@ impl Engine {
             app_job.applied = Limits::default();
         }
         for (_, held) in self.held.drain() {
-            put_back(held.handle.as_handle(), &held.original, &mut failed);
+            put_back(held.handle.as_handle(), &held.to_undo(), &mut failed);
         }
         self.frame_caps.clear();
         self.trouble.clear();
