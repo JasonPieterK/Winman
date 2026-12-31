@@ -102,6 +102,57 @@ fn zeroed<T>() -> Box<T> {
     unsafe { Box::new_zeroed().assume_init() }
 }
 
+/// One value a clock or voltage can be moved by, with its range.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Delta {
+    value: i32,
+    least: i32,
+    most: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Clock {
+    domain: u32,
+    kind: u32,
+    flags: u32,
+    delta: Delta,
+    data: [u32; 5],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Voltage {
+    domain: u32,
+    flags: u32,
+    microvolts: u32,
+    delta: Delta,
+}
+
+#[repr(C)]
+struct Pstate {
+    id: u32,
+    flags: u32,
+    clocks: [Clock; 8],
+    voltages: [Voltage; 4],
+}
+
+/// `NV_GPU_PERF_PSTATES20_INFO`, version 2.
+#[repr(C)]
+struct Pstates {
+    version: u32,
+    flags: u32,
+    pstate_count: u32,
+    clock_count: u32,
+    voltage_count: u32,
+    pstates: [Pstate; 16],
+    over_count: u32,
+    over: [Voltage; 4],
+}
+
+const _: () = assert!(size_of::<Pstates>() == 0x1CF8);
+
 type Handle = *mut c_void;
 type Query = unsafe extern "C" fn(u32) -> *const c_void;
 
@@ -179,6 +230,72 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = nv!(self.query, 0xdad9_cff8, (Handle), (self.handle));
     }
+}
+
+/// How far the first card's clock is moved at full speed, and how far down it
+/// can be, both in kHz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockOffset {
+    pub now: i32,
+    pub least: i32,
+}
+
+impl Session {
+    fn card(&self) -> Result<Handle, NvError> {
+        let mut cards: [Handle; 64] = [std::ptr::null_mut(); 64];
+        let mut count = 0u32;
+        nv!(
+            self.query,
+            0xe5ac_921f,
+            (*mut Handle, *mut u32),
+            (cards.as_mut_ptr(), &mut count)
+        )?;
+        (count > 0).then_some(cards[0]).ok_or(NvError::NotAvailable)
+    }
+}
+
+/// The graphics clock's offset in the card's fastest state.
+pub fn clock_offset() -> Result<ClockOffset, NvError> {
+    let session = Session::open()?;
+    let card = session.card()?;
+    let mut info = zeroed::<Pstates>();
+    info.version = version::<Pstates>(2);
+    nv!(
+        session.query,
+        0x6ff8_1213,
+        (Handle, *mut Pstates),
+        (card, &mut *info)
+    )?;
+    info.pstates
+        .iter()
+        .take(info.pstate_count.min(16) as usize)
+        .filter(|state| state.id == 0)
+        .flat_map(|state| state.clocks.iter().take(info.clock_count.min(8) as usize))
+        // Domain 0 is the graphics clock.
+        .find(|clock| clock.domain == 0)
+        .map(|clock| ClockOffset {
+            now: clock.delta.value,
+            least: clock.delta.least,
+        })
+        .ok_or(NvError::NotAvailable)
+}
+
+/// Move the graphics clock by `khz` from the card's own. The driver forgets it
+/// at the next start of Windows.
+pub fn set_clock_offset(khz: i32) -> Result<(), NvError> {
+    let session = Session::open()?;
+    let card = session.card()?;
+    let mut info = zeroed::<Pstates>();
+    info.version = version::<Pstates>(2);
+    info.pstate_count = 1;
+    info.clock_count = 1;
+    info.pstates[0].clocks[0].delta.value = khz;
+    nv!(
+        session.query,
+        0x0f4d_ae6b,
+        (Handle, *mut Pstates),
+        (card, &mut *info)
+    )
 }
 
 /// Limit the frame rate of the program file `exe`, in a new driver profile.

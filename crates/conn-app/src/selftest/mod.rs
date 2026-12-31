@@ -552,9 +552,21 @@ impl Rig {
             .map_err(|_| io::Error::other("bad frame rate"))
     }
 
+    /// Work per frame that lets one load alone draw about 60 frames a second.
+    fn calibrate(&mut self, load: &mut Load) -> io::Result<u32> {
+        let mut steps = 200;
+        for _ in 0..2 {
+            self.work(load, steps)?;
+            let rate = self.frames(load, 2)?;
+            steps = (f64::from(steps) * rate / 60.0).clamp(10.0, 20_000.0) as u32;
+        }
+        self.work(load, steps)?;
+        Ok(steps)
+    }
+
     fn both(&mut self, first: &mut Load, second: &mut Load) -> io::Result<(f64, f64)> {
-        Self::send(first, "go 6")?;
-        Self::send(second, "go 6")?;
+        Self::send(first, "go 10")?;
+        Self::send(second, "go 10")?;
         Ok((self.rate(first)?, self.rate(second)?))
     }
 }
@@ -600,14 +612,7 @@ impl Graphics {
 
 fn gpu_priority(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
     let (mut first, _) = gpu.renderer(rig, "conn-load-gpu1.exe", 40)?;
-    // Work per frame that lets one load draw about 60 frames a second.
-    let mut steps = 200;
-    for _ in 0..2 {
-        rig.work(&mut first, steps)?;
-        let rate = rig.frames(&mut first, 2)?;
-        steps = (f64::from(steps) * rate / 60.0).clamp(10.0, 20_000.0) as u32;
-    }
-    rig.work(&mut first, steps)?;
+    let steps = rig.calibrate(&mut first)?;
     let (mut second, _) = gpu.renderer(rig, "conn-load-gpu2.exe", 400)?;
     rig.work(&mut second, steps)?;
     rig.seconds(2);
@@ -627,6 +632,13 @@ fn gpu_priority(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
     rig.seconds(2);
     let up_second = rig.both(&mut first, &mut second)?;
     rig.all_off();
+    // The card drifts and other programs draw too, so "equal" is measured on
+    // both sides of the test.
+    let again = rig.both(&mut first, &mut second)?;
+    let even = (
+        f64::midpoint(even.0, again.0),
+        f64::midpoint(even.1, again.1),
+    );
 
     let gain_first = share(up_first.0, up_first.1) - share(even.0, even.1);
     let gain_second = share(up_second.1, up_second.0) - share(even.1, even.0);
@@ -686,6 +698,116 @@ fn gpu_priority(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
     };
     rig.report
         .result("GPU priority (High only)", gpu.judged(verdict), &detail);
+    Ok(())
+}
+
+/// A graphics limit on one app, then the same with Conn killed while it holds.
+fn gpu_limit(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
+    const NAME: &str = "GPU limit (one app)";
+    const KILLED: &str = "GPU limit after Conn is killed";
+    let (mut load, _) = gpu.renderer(rig, "conn-load-limit.exe", 40)?;
+    rig.calibrate(&mut load)?;
+    let free = rig.frames(&mut load, 5)?;
+    let limits = Limits {
+        gpu_cap: Some(30),
+        ..Limits::default()
+    };
+    rig.want(&[(&load, limits)]);
+    // The pause is worked out from one reading a second, so give it a few.
+    rig.frames(&mut load, 10)?;
+    let held = rig.frames(&mut load, 8)?;
+    let counted = rig
+        .apps
+        .iter()
+        .find(|a| a.key == load.key)
+        .and_then(|a| a.gpu);
+    rig.all_off();
+    let after = rig.frames(&mut load, 4)?;
+    let detail = format!(
+        "{free:.0} fps free, {held:.0} at a 30% limit (card counter {}), {after:.0} after ALL OFF.{}",
+        counted.map_or_else(|| "none".to_owned(), |g| format!("{g:.0}%")),
+        gpu.note()
+    );
+    // Without a counter that reads the load, there is nothing to hold it to.
+    let blind = gpu.software && counted.is_none_or(|g| g < 1.0);
+    let verdict = if blind {
+        Verdict::CannotTest
+    } else {
+        pass_if(held < free * 0.55 && after > free * 0.8)
+    };
+    rig.report.result(NAME, verdict, &detail);
+
+    let mut holder = Program::new(std::env::current_exe()?)
+        .args(["--selftest-hold", &load.key, "gpu"])
+        .env("CONN_DATA", rig.folder.join("hold-gpu"))
+        .stdout(Stdio::piped())
+        .creation_flags(NO_WINDOW)
+        .spawn()?;
+    let lines = read_lines(&mut holder)?;
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && lines.try_recv().is_err() {
+        rig.wait(Duration::from_millis(100));
+    }
+    rig.frames(&mut load, 8)?;
+    let held = rig.frames(&mut load, 5)?;
+    holder.kill()?;
+    let _ = holder.wait();
+    rig.seconds(4);
+    let after = rig.frames(&mut load, 4)?;
+    let detail = format!("{free:.0} fps free, {held:.0} held, {after:.0} after Conn was killed");
+    let verdict = if held >= free * 0.7 {
+        // The limit did not bite, so this shows nothing about undoing it.
+        Verdict::CannotTest
+    } else {
+        pass_if(after > free * 0.8)
+    };
+    rig.report.result(KILLED, verdict, &detail);
+    Ok(())
+}
+
+/// The card's clock turned down, read back from the card under load.
+fn clock_limit(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
+    const NAME: &str = "GPU clock limit";
+    let Some(range) = engine::Engine::gpu_clock().filter(|_| !gpu.software) else {
+        let why = "no NVIDIA card whose clock Conn can lower";
+        rig.report.result(NAME, Verdict::CannotTest, why);
+        return Ok(());
+    };
+    if !process::is_elevated() {
+        let why = "run Conn as administrator to include it";
+        rig.report.result(NAME, Verdict::CannotTest, why);
+        return Ok(());
+    }
+    let (mut load, _) = gpu.renderer(rig, "conn-load-clock.exe", 40)?;
+    rig.work(&mut load, 1500)?;
+    let fastest = |rig: &mut Rig, load: &mut Load| -> io::Result<u32> {
+        Rig::send(load, "go 8")?;
+        let mut most = 0;
+        for i in 0..14 {
+            rig.wait(Duration::from_millis(500));
+            // The first moments are the card waking up.
+            if i >= 4 {
+                most = most.max(nvml::clock().unwrap_or(0));
+            }
+        }
+        rig.rate(load)?;
+        Ok(most)
+    };
+    let free = fastest(rig, &mut load)?;
+    let mhz = range.most.min(500);
+    let _ = rig.commands.send(Command::GpuClock(Some(mhz)));
+    rig.seconds(2);
+    let set = engine::Engine::gpu_clock().map_or(0, |c| c.lower);
+    let held = fastest(rig, &mut load)?;
+    let _ = rig.commands.send(Command::GpuClock(None));
+    rig.seconds(2);
+    let back = engine::Engine::gpu_clock().map_or(u32::MAX, |c| c.lower);
+    let good = set == mhz && back == range.lower && held + mhz / 2 <= free;
+    let detail = format!(
+        "{free} MHz under load, {held} MHz turned down by {mhz}; offset {back} again afterwards.{}",
+        rig.refusals()
+    );
+    rig.report.result(NAME, pass_if(good), &detail);
     Ok(())
 }
 
@@ -816,12 +938,8 @@ fn power_limit(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
         rig.report.result(NAME, Verdict::CannotTest, why);
         return Ok(());
     }
-    // About 70 percent of the default, or the card's lowest.
-    let target = range
-        .steps()
-        .into_iter()
-        .rfind(|(percent, _)| *percent >= 70)
-        .map_or(range.min, |(_, mw)| mw);
+    // The card's lowest, so that the effect shows.
+    let target = range.min;
     let (mut load, _) = gpu.renderer(rig, "conn-load-gpu1.exe", 40)?;
     rig.work(&mut load, 6000)?;
     let peak = |rig: &mut Rig, load: &mut Load| -> io::Result<u32> {
@@ -962,7 +1080,7 @@ fn lost(rig: &mut Rig, frozen: bool) -> io::Result<()> {
 }
 
 /// The second Conn of [`lost`]: hold one limit until it is killed.
-pub fn hold(key: &str) {
+pub fn hold(key: &str, what: &str) {
     crate::sys::run_ahead();
     let (send, events) = futures::channel::mpsc::unbounded();
     let commands = worker::start(false, send);
@@ -984,9 +1102,16 @@ pub fn hold(key: &str) {
         },
     };
     rig.seconds(3);
-    let limits = Limits {
-        cpu: 25,
-        ..Limits::default()
+    let limits = if what == "gpu" {
+        Limits {
+            gpu_cap: Some(10),
+            ..Limits::default()
+        }
+    } else {
+        Limits {
+            cpu: 25,
+            ..Limits::default()
+        }
     };
     let _ = rig.commands.send(Command::Want {
         wanted: BTreeMap::from([(key.to_owned(), limits)]),
@@ -1067,7 +1192,7 @@ fn hardware(rig: &mut Rig) -> io::Result<()> {
         "Graphics card sensors",
         m.gpu_temperature.map(|c| {
             format!(
-                "{c:.0} °C, {} W, fan {}%",
+                "{c:.0} °C, {} W, fan {} RPM",
                 m.gpu_power.map_or(0.0, f32::round),
                 m.gpu_fan.unwrap_or(0)
             )
@@ -1236,7 +1361,7 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
     let _ = rig.commands.send(Command::Guard(false));
     rig.seconds(3);
     // Ask a load which card Windows would give it.
-    let card = match rig.load("conn-load-card.exe", &["card"]) {
+    let card = match rig.load("conn-load-card.exe", &["card", "hags"]) {
         Ok((_, name)) => name,
         Err(_) => "none".to_owned(),
     };
@@ -1258,6 +1383,8 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
     check(&mut rig, "GPU priority", |rig| gpu_priority(rig, &gpu));
     check(&mut rig, "Frame cap", |rig| frame_caps(rig, &gpu));
     check(&mut rig, "GPU power limit", |rig| power_limit(rig, &gpu));
+    check(&mut rig, "GPU clock limit", |rig| clock_limit(rig, &gpu));
+    check(&mut rig, "GPU limit", |rig| gpu_limit(rig, &gpu));
     check(&mut rig, "Which graphics card", |rig| {
         card_choice(rig, &gpu)
     });

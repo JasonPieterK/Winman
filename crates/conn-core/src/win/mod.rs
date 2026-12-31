@@ -26,6 +26,7 @@ pub mod signature;
 pub mod smart;
 pub mod startup;
 pub mod tasks;
+pub mod throttle;
 pub mod tools;
 
 /// The file name of a running process, if Windows will say.

@@ -156,7 +156,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: conn-app
+          name: portable-no-install
           path: app
       - name: Installer
         shell: pwsh
@@ -234,8 +234,12 @@ jobs:
           exit 0
       - uses: actions/upload-artifact@v7
         with:
-          name: conn-setup
-          path: installer
+          name: Conn-Setup
+          path: installer/conn-setup.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winget-files
+          path: installer/winget
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -219,7 +219,7 @@ impl Conn {
         if !others.is_neutral() {
             wanted.insert(OTHERS.to_owned(), others);
         }
-        if self.app(&key).is_some_and(|a| !a.kind.locked()) {
+        if self.app(&key).is_some_and(|a| !self.locked(a)) {
             let mut own = wanted.remove(&key).unwrap_or_default();
             own.gpu = if low { GPU_HIGH } else { GPU_NORMAL };
             if !own.is_neutral() {

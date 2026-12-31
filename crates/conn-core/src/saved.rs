@@ -46,7 +46,7 @@ pub fn apps_to_text(apps: &BTreeMap<String, Saved>) -> String {
     for (key, saved) in apps {
         let l = &saved.limits;
         out += &format!(
-            "{key}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{key}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             l.cpu,
             l.cores,
             l.priority,
@@ -60,6 +60,7 @@ pub fn apps_to_text(apps: &BTreeMap<String, Saved>) -> String {
             opt(l.upload),
             u8::from(saved.at_start),
             opt(l.ram_keep),
+            opt(l.gpu_cap),
         );
     }
     out
@@ -107,6 +108,7 @@ fn app_line(line: &str, cores: usize) -> Option<(String, Saved)> {
         // Files written before this had no such field.
         ram_keep: number(more.first().copied().unwrap_or("-"))?,
         fps: number(fps)?,
+        gpu_cap: number(more.get(1).copied().unwrap_or("-"))?,
         upload: number(upload)?,
         paused: false,
     };

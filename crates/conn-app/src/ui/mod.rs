@@ -32,7 +32,7 @@ use widgets::Press as _;
 use conn_core::history::Record;
 use conn_core::limits::REALTIME;
 use conn_core::netuse::Traffic;
-use conn_core::power::{CardPower, Plan as PowerPlan};
+use conn_core::power::{CardClock, CardPower, Plan as PowerPlan};
 use conn_core::procs::Info;
 use conn_core::saved::{self, Saved, Settings};
 use conn_core::services::{Action, Service};
@@ -195,6 +195,8 @@ pub enum Lever {
     RamTotal,
     Frames,
     Upload,
+    /// Most of the graphics card the app may use.
+    Gpu,
 }
 
 /// One second of history. Shares are of the whole PC, 0..1.
@@ -242,6 +244,9 @@ enum Dialog {
         key: String,
     },
     FpsCheck {
+        key: String,
+    },
+    IgnoreAntiCheat {
         key: String,
     },
     Cut(Connection),
@@ -417,6 +422,9 @@ pub struct Conn {
     pub plans: Vec<PowerPlan>,
     pub active_plan: Option<u128>,
     pub card_power: Option<CardPower>,
+    pub card_clock: Option<CardClock>,
+    /// Games with anti-cheat you chose to change anyway, until Conn closes.
+    pub allowed: BTreeSet<String>,
     pub cpu_ceiling: Option<u32>,
     /// Hardware that seldom changes, read when Performance is opened.
     pub facts: conn_core::detail::Facts,
@@ -611,6 +619,8 @@ impl Conn {
             plans: Vec::new(),
             active_plan: None,
             card_power: None,
+            card_clock: None,
+            allowed: BTreeSet::new(),
             cpu_ceiling: None,
             facts: conn_core::detail::Facts::default(),
             marked: Vec::new(),
@@ -837,6 +847,7 @@ impl Conn {
             Event::Suspended(pids) => self.suspended = pids.into_iter().collect(),
             Event::Found { title, lines } => self.dialog = Some(Dialog::Found { title, lines }),
             Event::CardPower(card) => self.card_power = card,
+            Event::CardClock(clock) => self.card_clock = clock,
             Event::CpuCeiling(percent) => self.cpu_ceiling = percent,
             Event::GpuStatus(status) => self.gpu_status = status,
             Event::SelfTest(line) => {
@@ -934,6 +945,8 @@ impl Conn {
             }
             Event::Cleared(why) => {
                 self.guard_let_go = true;
+                self.allowed.clear();
+                self.send(Command::Allow(BTreeSet::new()));
                 // A running check would put the limits back.
                 self.drop_check();
                 self.wanted.clear();
@@ -1292,9 +1305,33 @@ impl Conn {
         self.send(Command::Want { wanted, chosen });
     }
 
+    /// Whether Conn leaves this app alone. A game with anti-cheat is opened
+    /// only by your own yes, and security software never is.
+    pub fn locked(&self, app: &PcApp) -> bool {
+        app.kind.locked() && !self.overridden(app)
+    }
+
+    /// A game with anti-cheat you chose to change anyway.
+    pub fn overridden(&self, app: &PcApp) -> bool {
+        app.kind == Kind::Game && self.allowed.contains(&app.key)
+    }
+
+    /// Stop changing a game with anti-cheat and put it back.
+    pub fn respect_anti_cheat(&mut self, key: &str) {
+        let (mut wanted, chosen) = self.plan();
+        wanted.remove(key);
+        self.set_plan((wanted, chosen));
+        self.allowed.remove(key);
+        self.send(Command::Allow(self.allowed.clone()));
+        self.note(&format!(
+            "Anti-cheat rules on again for {}",
+            self.name_of(key)
+        ));
+    }
+
     /// Ask for new limits. Dangerous steps wait for a yes.
     pub fn propose(&mut self, key: &str, limits: Limits) {
-        if self.app(key).is_some_and(|a| a.kind.locked()) {
+        if self.app(key).is_some_and(|a| self.locked(a)) {
             return;
         }
         let limits = limits.clamped(key == OTHERS, self.cores);
@@ -1436,7 +1473,7 @@ impl Conn {
                 self.undo.push(before.clone());
                 let mut wanted = before.0.clone();
                 wanted.insert(OTHERS.to_owned(), Limits::others_for_give_all());
-                if self.app(&key).is_some_and(|a| !a.kind.locked()) {
+                if self.app(&key).is_some_and(|a| !self.locked(a)) {
                     wanted.insert(key.clone(), Limits::chosen_for_give_all());
                 } else {
                     wanted.remove(&key);
@@ -1450,6 +1487,13 @@ impl Conn {
             Some(Dialog::Service { name, action }) => self.do_service(&name, action),
             Some(Dialog::Hotkey) => {}
             Some(Dialog::GuardOff) => self.set_guard(false),
+            Some(Dialog::IgnoreAntiCheat { key }) => {
+                self.allowed.insert(key.clone());
+                self.send(Command::Allow(self.allowed.clone()));
+                let words = format!("Anti-cheat rules ignored for {}", self.name_of(&key));
+                self.marks.push((self.samples, words.clone()));
+                self.note(&words);
+            }
             Some(Dialog::DeleteStartup { place, name, title }) => {
                 self.note(&format!("Deleted the startup entry {title}"));
                 self.send(Command::DeleteStartup { place, name });
@@ -1657,6 +1701,8 @@ impl Conn {
         self.keep = None;
         self.marks.push((self.samples, "ALL OFF".to_owned()));
         self.note("ALL OFF: everything went back to how it was");
+        self.allowed.clear();
+        self.send(Command::Allow(BTreeSet::new()));
         self.send(Command::AllOff);
     }
 
@@ -2483,6 +2529,20 @@ impl Conn {
                 ],
                 "Anti-cheat may object. FACEIT has blocked older PawnIO versions, and Conn could not confirm that Fortnite's Easy Anti-Cheat accepts it. Remove it from Windows' list of apps if a game complains.",
                 "Open the page",
+            ),
+            Dialog::IgnoreAntiCheat { key } => (
+                format!("Ignore anti-cheat for {}?", self.name_of(key)),
+                vec![
+                    row(
+                        "sliders",
+                        "Your controls reach the game",
+                        "Ordinary Windows calls",
+                    ),
+                    row("lock", "Still off", "Pause, GPU limit"),
+                    row("shield", "If the anti-cheat refuses", "Nothing changes"),
+                ],
+                "The game can ban your account. Conn does not hide from the anti-cheat.",
+                "Ignore anti-cheat",
             ),
             Dialog::GuardOff => (
                 "Turn the hang guard off?".to_owned(),

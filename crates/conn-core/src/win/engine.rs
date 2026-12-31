@@ -3,18 +3,22 @@
 //! Every old value is saved to the journal before the first change.
 
 use std::collections::hash_map::Entry as Entry_;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use conn_power::job::Job;
 use conn_power::restore::{Entry, RestoreList};
 use conn_power::{apps, nvapi, nvml, process};
 
+use crate::classify::Kind;
 use crate::journal::{Journal, Original};
 use crate::limits::{GPU_CLASSES, GPU_NORMAL, GPU_PRIORITIES, Limits, NORMAL};
-use crate::power::CardPower;
+use crate::plan;
+use crate::power::{CardClock, CardPower, lowered};
 use crate::sample::App;
+use crate::win::throttle::{self, Throttle, Want};
 
 /// The key for the limits that reach every other app.
 pub const OTHERS: &str = "*others";
@@ -74,7 +78,16 @@ pub struct Engine {
     manual: Manual,
     /// The graphics power limit to go back to, while Conn holds a lower one.
     power_before: Option<u32>,
+    /// The graphics clock offset to go back to, while Conn holds a lower one.
+    clock_before: Option<i32>,
     cpu_before: Option<(u128, u32, u32)>,
+    /// Pauses the apps under a graphics limit.
+    throttle: Throttle,
+    /// Per limited app: the limit, the pause in milliseconds that holds it, and
+    /// when that was last worked out.
+    holds: HashMap<String, (u32, f32, Instant)>,
+    /// Games with anti-cheat you chose to change anyway.
+    allowed: BTreeSet<String>,
 }
 
 type Manual = HashMap<u32, (OwnedHandle, Original)>;
@@ -106,7 +119,11 @@ impl Engine {
             frame_caps: HashMap::new(),
             manual: HashMap::new(),
             power_before: None,
+            clock_before: None,
             cpu_before: None,
+            throttle: Throttle::default(),
+            holds: HashMap::new(),
+            allowed: BTreeSet::new(),
         }
     }
 
@@ -123,14 +140,25 @@ impl Engine {
         let mut failed = Vec::new();
         let others = wanted.get(OTHERS);
         let mut apps_wanted: HashMap<&str, (&App, Limits)> = HashMap::new();
-        for app in running.iter().filter(|a| !a.kind.locked()) {
+        for app in running {
+            // A game you allowed gets only what was set on it by name.
+            let game = app.kind == Kind::Game && self.allowed.contains(&app.key);
+            if app.kind.locked() && !game {
+                continue;
+            }
             let limits = match wanted.get(&app.key) {
                 Some(own) => Some(own),
-                None if chosen.contains(&app.key) => None,
+                None if game || chosen.contains(&app.key) => None,
                 None => others,
             };
-            if let Some(limits) = limits.filter(|l| !l.is_neutral()) {
-                apps_wanted.insert(app.key.as_str(), (app, limits.clone()));
+            let mut limits = limits.cloned().unwrap_or_default();
+            if game {
+                // A protected game is never paused.
+                limits.paused = false;
+                limits.gpu_cap = None;
+            }
+            if !limits.is_neutral() {
+                apps_wanted.insert(app.key.as_str(), (app, limits));
             }
         }
         let target: HashMap<u32, (&App, &Limits)> = apps_wanted
@@ -145,6 +173,7 @@ impl Engine {
             .filter(|pid| !target.contains_key(pid))
             .copied()
             .collect();
+        self.throttle.free(&leaving);
         for pid in leaving {
             if let Some(held) = self.held.remove(&pid) {
                 put_back(held.handle.as_handle(), &held.original, &mut failed);
@@ -174,6 +203,7 @@ impl Engine {
         }
         self.notes = notes;
 
+        self.hold_graphics(&apps_wanted);
         self.sync_frame_caps(running, wanted, &mut failed);
         save_journal(
             &self.journal,
@@ -182,11 +212,55 @@ impl Engine {
             &self.manual,
             self.power_before,
             self.cpu_before,
+            self.clock_before,
             &mut failed,
         );
         failed.sort();
         failed.dedup();
         failed
+    }
+
+    /// Change games with anti-cheat that are named here, from the next sync.
+    pub fn allow(&mut self, games: BTreeSet<String>) {
+        self.allowed = games;
+    }
+
+    /// Work out how long each app under a graphics limit pauses, from what it
+    /// used of the card since the last time.
+    fn hold_graphics(&mut self, apps: &HashMap<&str, (&App, Limits)>) {
+        let run = throttle::RUN.as_secs_f32() * 1000.0;
+        let mut wanted = HashMap::new();
+        for (key, (app, limits)) in apps {
+            let Some(cap) = limits.gpu_cap.filter(|_| !limits.paused) else {
+                continue;
+            };
+            // A first guess, as if it filled the card while running.
+            let first = run * (100.0 / cap as f32 - 1.0);
+            let hold = self
+                .holds
+                .entry((*key).to_owned())
+                .or_insert((cap, first, Instant::now()));
+            if hold.0 != cap {
+                *hold = (cap, first, Instant::now());
+            } else if let Some(used) = app.gpu
+                && hold.2.elapsed() >= Duration::from_millis(900)
+            {
+                hold.1 = plan::next_pause(hold.1, used, cap as f32, run);
+                hold.2 = Instant::now();
+            }
+            let members = app
+                .procs
+                .iter()
+                .filter_map(|p| {
+                    let handle = self.held.get(&p.pid)?.handle.try_clone().ok()?;
+                    Some((p.pid, handle))
+                })
+                .collect();
+            let off = Duration::from_secs_f32(hold.1 / 1000.0);
+            wanted.insert((*key).to_owned(), Want { members, off });
+        }
+        self.holds.retain(|key, _| wanted.contains_key(key));
+        self.throttle.set(wanted);
     }
 
     /// Per app, what Windows is not doing that was asked of it.
@@ -342,6 +416,7 @@ impl Engine {
             &self.manual,
             self.power_before,
             self.cpu_before,
+            self.clock_before,
             failed,
         );
 
@@ -566,6 +641,19 @@ impl Engine {
                     ),
                 });
             }
+            if let Some(cap) = limits.gpu_cap
+                && let Some(&(_, pause, _)) = self.holds.get(key)
+            {
+                let used = app.gpu.map_or_else(
+                    || "Windows does not report what it uses".to_owned(),
+                    |g| format!("it uses {g:.0}% of the card now"),
+                );
+                let held = app.gpu.is_none_or(|g| g <= cap as f32 + 10.0);
+                lines.push((
+                    held,
+                    format!("GPU limit {cap}%: {used}. Paused {pause:.0} ms at a time."),
+                ));
+            }
             if let Some(cap) = self.frame_caps.get(key) {
                 let fps = cap.fps;
                 lines.push(match &cap.error {
@@ -593,6 +681,8 @@ impl Engine {
     /// ALL OFF: every changed value goes back.
     pub fn release_all(&mut self) -> Vec<String> {
         let mut failed = Vec::new();
+        self.throttle.clear();
+        self.holds.clear();
         for app_job in self.jobs.values_mut() {
             failed.extend(app_job.job.release_all());
             app_job.applied = Limits::default();
@@ -612,6 +702,11 @@ impl Engine {
         {
             failed.push(e);
         }
+        if let Some(before) = self.clock_before.take()
+            && let Err(e) = nvapi::set_clock_offset(before)
+        {
+            failed.push(format!("graphics clock not put back, {e}"));
+        }
         if let Some((plan, plugged, battery)) = self.cpu_before.take()
             && let Err(e) = crate::win::power::set_ceiling(plan, plugged, battery)
         {
@@ -624,6 +719,7 @@ impl Engine {
             &self.manual,
             self.power_before,
             self.cpu_before,
+            self.clock_before,
             &mut failed,
         );
         failed
@@ -660,6 +756,7 @@ impl Engine {
                 &self.manual,
                 self.power_before,
                 self.cpu_before,
+                self.clock_before,
                 &mut failed,
             );
             let wanted = wanted.clamp(power::LOWEST_CEILING, 100);
@@ -672,6 +769,66 @@ impl Engine {
             &self.manual,
             self.power_before,
             self.cpu_before,
+            self.clock_before,
+            &mut failed,
+        );
+        failed.into_iter().next().map_or(Ok(()), Err)
+    }
+
+    /// How far the graphics card's clock is turned down, if it can be.
+    pub fn gpu_clock() -> Option<CardClock> {
+        let offset = nvapi::clock_offset().ok().filter(|o| o.least < 0)?;
+        Some(CardClock {
+            lower: (-offset.now.min(0) / 1000).unsigned_abs(),
+            most: (offset.least / 1000).unsigned_abs(),
+        })
+    }
+
+    /// Slow the graphics card's clock by `mhz` from its own. `None` puts back
+    /// what was on before. It is never raised.
+    pub fn set_gpu_clock(&mut self, mhz: Option<u32>) -> Result<(), String> {
+        let offset = nvapi::clock_offset().map_err(|e| e.to_string())?;
+        let mut failed = Vec::new();
+        match mhz {
+            Some(mhz) => {
+                let first = self.clock_before.is_none();
+                let before = *self.clock_before.get_or_insert(offset.now);
+                // Written down before the change, so a crash still undoes it.
+                save_journal(
+                    &self.journal,
+                    &self.jobs,
+                    &self.held,
+                    &self.manual,
+                    self.power_before,
+                    self.cpu_before,
+                    self.clock_before,
+                    &mut failed,
+                );
+                let khz = lowered(before, offset.least, mhz);
+                if let Err(e) = nvapi::set_clock_offset(khz) {
+                    if first {
+                        self.clock_before = None;
+                    }
+                    failed.push(format!("NVIDIA refused the clock change, {e}"));
+                }
+            }
+            None => {
+                if let Some(before) = self.clock_before.take()
+                    && let Err(e) = nvapi::set_clock_offset(before)
+                {
+                    self.clock_before = Some(before);
+                    failed.push(format!("graphics clock not put back, {e}"));
+                }
+            }
+        }
+        save_journal(
+            &self.journal,
+            &self.jobs,
+            &self.held,
+            &self.manual,
+            self.power_before,
+            self.cpu_before,
+            self.clock_before,
             &mut failed,
         );
         failed.into_iter().next().map_or(Ok(()), Err)
@@ -703,6 +860,7 @@ impl Engine {
                     &self.manual,
                     self.power_before,
                     self.cpu_before,
+                    self.clock_before,
                     &mut failed,
                 );
                 if let Err(e) = nvml::set(wanted) {
@@ -725,6 +883,7 @@ impl Engine {
             &self.manual,
             self.power_before,
             self.cpu_before,
+            self.clock_before,
             &mut failed,
         );
         failed.into_iter().next().map_or(Ok(()), Err)
@@ -771,6 +930,7 @@ impl Engine {
             &self.manual,
             self.power_before,
             self.cpu_before,
+            self.clock_before,
             &mut failed,
         );
         if let Some(error) = failed.pop() {
@@ -819,6 +979,7 @@ fn profile_name(key: &str) -> String {
     format!("Conn frame cap {key}")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn save_journal(
     path: &std::path::Path,
     jobs: &HashMap<String, AppJob>,
@@ -826,11 +987,13 @@ fn save_journal(
     manual: &Manual,
     gpu_power: Option<u32>,
     cpu_max: Option<(u128, u32, u32)>,
+    gpu_clock: Option<i32>,
     failed: &mut Vec<String>,
 ) {
     let journal = Journal {
         gpu_power,
         cpu_max,
+        gpu_clock,
         jobs: jobs
             .values()
             .filter(|j| j.applied.needs_job())
@@ -867,7 +1030,8 @@ fn record(process: std::os::windows::io::BorrowedHandle<'_>, want: &Limits, o: &
     }
     o.ram_low |= want.ram_low;
     o.ram_loaded |= want.ram_loaded.is_some() || want.ram_keep.is_some();
-    o.paused |= want.paused;
+    // A graphics limit pauses too, so the guard knows to resume.
+    o.paused |= want.paused || want.gpu_cap.is_some();
 }
 
 fn apply(
@@ -1112,6 +1276,13 @@ pub fn restore_from(journal: &Journal, jobs: &HashMap<String, Job>) -> Vec<Strin
     failed.extend(RestoreList::default_location().restore_all());
     if let Some(before) = journal.gpu_power {
         failed.extend(nvml::restore(before).err());
+    }
+    if let Some(before) = journal.gpu_clock {
+        failed.extend(
+            nvapi::set_clock_offset(before)
+                .err()
+                .map(|e| format!("graphics clock not put back, {e}")),
+        );
     }
     if let Some((plan, plugged, battery)) = journal.cpu_max {
         failed.extend(crate::win::power::set_ceiling(plan, plugged, battery).err());

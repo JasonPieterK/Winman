@@ -92,6 +92,17 @@ pub fn owners(list: &[Member]) -> HashMap<u32, u32> {
     owners
 }
 
+/// The longest pause a graphics limit uses, in milliseconds.
+pub const MOST_PAUSE: f32 = 600.0;
+
+/// How long to pause an app between `run` milliseconds of running, given what
+/// it `used` of the card with the pause it had and what it may use.
+pub fn next_pause(pause: f32, used: f32, cap: f32, run: f32) -> f32 {
+    let ratio = (used.max(1.0) / cap.max(1.0)).clamp(0.5, 2.0);
+    let period = (run + pause) * ratio.powf(0.7);
+    (period - run).clamp(0.0, MOST_PAUSE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +114,22 @@ mod tests {
         assert_eq!(cores_for(20, 12), 0xC00);
         assert_eq!(cores_for(1, 12), 0x800);
         assert_eq!(cores_for(50, 64), 0xFFFF_FFFF_0000_0000);
+    }
+
+    #[test]
+    fn a_pause_grows_while_over_and_goes_when_under() {
+        let mut pause = 0.0;
+        // An app that fills the card while it runs, held to 30 percent.
+        let used = |pause: f32| 100.0 * 15.0 / (15.0 + pause);
+        for _ in 0..30 {
+            pause = next_pause(pause, used(pause), 30.0, 15.0);
+        }
+        assert!((used(pause) - 30.0).abs() < 1.0, "{}", used(pause));
+        for _ in 0..30 {
+            pause = next_pause(pause, 5.0, 30.0, 15.0);
+        }
+        assert_eq!(pause, 0.0);
+        assert_eq!(next_pause(MOST_PAUSE, 100.0, 10.0, 15.0), MOST_PAUSE);
     }
 
     #[test]

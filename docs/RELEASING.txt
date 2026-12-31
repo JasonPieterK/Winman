@@ -18,7 +18,7 @@ Fill the placeholders
 
 Make the release
 ----------------
-1. Set the version in Cargo.toml and push. Download the build's "conn-app" and
+1. Set the version in Cargo.toml and push. Download the build's "portable-no-install" and
    installer files.
 2. Sign the update file for the program people already run:
    cargo run -p conn-release -- sign <folder> conn.exe <version> <url> <notes>

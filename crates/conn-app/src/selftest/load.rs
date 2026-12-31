@@ -8,6 +8,10 @@ use std::io::{self, BufRead, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use windows::Wdk::Graphics::Direct3D::{
+    D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMTCloseAdapter,
+    D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_WDDM_2_7_CAPS,
+};
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, TRUE, WPARAM};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
@@ -171,9 +175,12 @@ impl Renderer {
                return float4(float2((i << 1) & 2, i & 2) * float2(2, -2) + float2(-1, 1), 0, 1);\n\
              }}\n\
              float4 ps(float4 p : SV_Position) : SV_Target {{\n\
-               float a = p.x * 0.001 + p.y * 0.002;\n\
-               [loop] for (int i = 0; i < {steps}; i++) a = sin(a) * 1.0001 + 0.0001;\n\
-               return float4(frac(a), 0, 0, 1);\n\
+               float4 a = p.xyxy * 0.0001, b = a + 0.25, c = a + 0.5, d = a + 0.75;\n\
+               [loop] for (int i = 0; i < {steps}; i++) {{\n\
+                 a = a * a * 0.4999 + 0.3; b = b * b * 0.4999 + 0.3;\n\
+                 c = c * c * 0.4999 + 0.3; d = d * d * 0.4999 + 0.3;\n\
+               }}\n\
+               return float4(frac(dot(a + b + c + d, 0.25)), 0, 0, 1);\n\
              }}\n"
         );
         let vertex = compile(&source, s!("vs"), s!("vs_5_0"))?;
@@ -276,6 +283,46 @@ fn default_card() -> windows::core::Result<String> {
     Ok(String::from_utf16_lossy(
         &info.Description[..end.unwrap_or(128)],
     ))
+}
+
+/// Whether Windows lets the card schedule its own work, which changes what
+/// GPU priority can do.
+fn scheduling(adapter: &IDXGIAdapter1) -> String {
+    // SAFETY: plain query calls with valid structs; the adapter is closed again.
+    let bits = unsafe {
+        let Ok(info) = adapter.GetDesc1() else {
+            return String::new();
+        };
+        let mut open = D3DKMT_OPENADAPTERFROMLUID {
+            AdapterLuid: info.AdapterLuid,
+            hAdapter: 0,
+        };
+        if D3DKMTOpenAdapterFromLuid(&mut open).is_err() {
+            return String::new();
+        }
+        let mut caps = 0u32;
+        let mut query = D3DKMT_QUERYADAPTERINFO {
+            hAdapter: open.hAdapter,
+            Type: KMTQAITYPE_WDDM_2_7_CAPS,
+            pPrivateDriverData: std::ptr::from_mut(&mut caps).cast(),
+            PrivateDriverDataSize: 4,
+        };
+        let status = D3DKMTQueryAdapterInfo(&mut query);
+        let _ = D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
+            hAdapter: open.hAdapter,
+        });
+        if status.is_err() {
+            return String::new();
+        }
+        caps
+    };
+    // Bit 0: the card supports it. Bit 1: it is on.
+    let state = match (bits & 1 != 0, bits & 2 != 0) {
+        (_, true) => "on",
+        (true, false) => "off, the card supports it",
+        (false, false) => "not supported",
+    };
+    format!(" (hardware GPU scheduling: {state})")
 }
 
 /// Answers `ready <card>`, then takes `load <steps>` and `go <seconds>`.
@@ -393,7 +440,13 @@ pub fn run(args: &[String]) -> io::Result<()> {
         Some("memory") => memory(number(1).min(2048)),
         Some("card") => {
             let name = default_card().unwrap_or_else(|_| "none".to_owned());
-            writeln!(io::stdout(), "ready {name}")
+            let extra = Some(())
+                .filter(|()| args.get(1).is_some_and(|a| a == "hags"))
+                .and_then(|()| best_adapter(false).ok())
+                .flatten()
+                .map(|(adapter, _)| scheduling(&adapter))
+                .unwrap_or_default();
+            writeln!(io::stdout(), "ready {name}{extra}")
         }
         _ => Ok(()),
     }

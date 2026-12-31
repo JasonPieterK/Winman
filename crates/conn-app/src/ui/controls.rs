@@ -2,8 +2,8 @@
 
 use super::widgets::Mirror as _;
 use conn_core::limits::{
-    CPU_FLOOR, FPS_FLOOR, FPS_TOP, GPU_PRIORITIES, OTHERS_CPU_FLOOR, PRIORITIES, RAM_FLOOR,
-    UPLOAD_FLOOR,
+    CPU_FLOOR, FPS_FLOOR, FPS_TOP, GPU_CAP_FLOOR, GPU_CAP_TOP, GPU_PRIORITIES, OTHERS_CPU_FLOOR,
+    PRIORITIES, RAM_FLOOR, UPLOAD_FLOOR,
 };
 use conn_core::{Kind, Limits};
 use gpui::{
@@ -42,6 +42,9 @@ impl Conn {
             Lever::Frames => l.fps.map_or(1.0, |f| {
                 (f - FPS_FLOOR) as f32 / (FPS_TOP - FPS_FLOOR) as f32
             }),
+            Lever::Gpu => l.gpu_cap.map_or(1.0, |c| {
+                (c.saturating_sub(GPU_CAP_FLOOR)) as f32 / (100 - GPU_CAP_FLOOR) as f32
+            }),
             Lever::Upload => l.upload.map_or(1.0, |u| {
                 let floor = UPLOAD_FLOOR as f64;
                 ((u as f64 / floor).ln() / (UPLOAD_TOP / floor).ln()) as f32
@@ -67,6 +70,11 @@ impl Conn {
                 let fps = FPS_FLOOR as f32 + at * (FPS_TOP - FPS_FLOOR) as f32;
                 l.fps = (!off).then(|| (fps / 5.0).round() as u32 * 5);
             }
+            Lever::Gpu => {
+                let percent = GPU_CAP_FLOOR as f32 + at * (100 - GPU_CAP_FLOOR) as f32;
+                let percent = ((percent / 5.0).round() as u32 * 5).min(GPU_CAP_TOP);
+                l.gpu_cap = (!off).then_some(percent);
+            }
             Lever::Upload => {
                 let floor = UPLOAD_FLOOR as f64;
                 let bytes = floor * (UPLOAD_TOP / floor).powf(f64::from(at));
@@ -84,6 +92,7 @@ impl Conn {
             Lever::RamLoaded => l.ram_loaded.map_or_else(none, gigabytes),
             Lever::RamTotal => l.ram_total.map_or_else(none, gigabytes),
             Lever::Frames => l.fps.map_or_else(none, |f| format!("{f} fps")),
+            Lever::Gpu => l.gpu_cap.map_or_else(none, |c| format!("{c}%")),
             Lever::Upload => l.upload.map_or_else(none, |u| {
                 let (v, unit) = net_rate(u);
                 format!("{v} {unit}")
@@ -138,6 +147,12 @@ impl Conn {
                 "film",
                 "Caution",
                 "NVIDIA only. Restart the app after.",
+            ),
+            Lever::Gpu => (
+                "GPU limit",
+                "gpu",
+                "Caution",
+                "Pauses the app in short bursts. It stutters.",
             ),
             Lever::Upload => (
                 "Upload cap",
@@ -360,6 +375,95 @@ impl Conn {
             .into_any_element()
     }
 
+    /// Limits of the whole graphics card, which every app shares.
+    fn card_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = self.theme;
+        let row = |glyph: &'static str, words: &'static str, choices: AnyElement| {
+            div()
+                .flex_rtl()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex_rtl()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(8.))
+                        .w(px(128.))
+                        .child(icon(glyph, 15., t.acct))
+                        .child(strong(words, 13.5, t.t1)),
+                )
+                .child(choices)
+                .child(
+                    text("Whole card, every app.", 12.5, t.t3)
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .into_any_element()
+        };
+        let mut rows = Vec::new();
+        if let Some(card) = self.card_power {
+            let steps = card.steps();
+            let labels: Vec<&'static str> = steps
+                .iter()
+                .map(|(percent, _)| match percent {
+                    100 => "Full",
+                    90 => "90%",
+                    80 => "80%",
+                    70 => "70%",
+                    60 => "60%",
+                    _ => "50%",
+                })
+                .collect();
+            let current = steps.iter().position(|(_, mw)| *mw == card.now);
+            let choices = self.segments(
+                "card-power",
+                &labels,
+                current.unwrap_or(0),
+                58.,
+                true,
+                move |this, i| {
+                    if let Some(&(percent, mw)) = steps.get(i) {
+                        this.send(Command::GpuPower((percent < 100).then_some(mw)));
+                        this.note("Changed the graphics power limit");
+                    }
+                },
+                cx,
+            );
+            rows.push(row("plug", "Card power", choices));
+        }
+        if let Some(clock) = self.card_clock {
+            let steps = clock.steps();
+            let labels: Vec<&'static str> = steps
+                .iter()
+                .map(|mhz| match mhz {
+                    0 => "Full",
+                    100 => "-100",
+                    200 => "-200",
+                    300 => "-300",
+                    _ => "-500",
+                })
+                .collect();
+            let current = steps.iter().position(|mhz| *mhz == clock.lower);
+            let choices = self.segments(
+                "card-clock",
+                &labels,
+                current.unwrap_or(0),
+                58.,
+                true,
+                move |this, i| {
+                    if let Some(&mhz) = steps.get(i) {
+                        this.send(Command::GpuClock((mhz > 0).then_some(mhz)));
+                        this.note("Changed the graphics clock limit");
+                    }
+                },
+                cx,
+            );
+            rows.push(row("gauge", "Card clock MHz", choices));
+        }
+        rows
+    }
+
     fn switches(
         &self,
         key: &str,
@@ -571,6 +675,7 @@ impl Conn {
                             .min_w_0(),
                     ),
             )
+            .children(self.card_rows(cx))
             .child(
                 row()
                     .child(label("ram", "RAM priority"))
@@ -669,7 +774,7 @@ impl Conn {
             .into_iter()
             .map(|a| {
                 let summary = self.limits(&a.key).summary();
-                let sub = if a.kind == Kind::Game {
+                let sub = if a.kind == Kind::Game && self.locked(a) {
                     "Protected game".to_owned()
                 } else if summary.is_empty() {
                     "Neutral".to_owned()
@@ -813,7 +918,7 @@ impl Conn {
         let cannot = [
             (
                 "gpu",
-                "GPU: no share of its power. Only order, frame caps and closing other apps.",
+                "GPU: Windows has no share to set. Conn holds one by pausing the app.",
             ),
             ("plug", "Power supply: software cannot split it."),
             ("layers", "NPU and GPU memory: no control per app."),
@@ -880,7 +985,8 @@ impl Conn {
         let app = self.app(&key);
         let is_others = key == OTHERS;
         let kind = app.map_or(Kind::App, |a| a.kind);
-        let enabled = is_others || (app.is_some() && !kind.locked());
+        let overridden = app.is_some_and(|a| self.overridden(a));
+        let enabled = is_others || app.is_some_and(|a| !self.locked(a));
         let name = self.name_of(&key);
         let detail = match app {
             Some(a) if a.procs.len() == 1 => "1 process".to_owned(),
@@ -939,8 +1045,9 @@ impl Conn {
         }
         if !is_others && app.is_some() {
             if enabled {
+                // A protected game is never paused.
                 header = header
-                    .child(
+                    .children((!overridden).then(|| {
                         button(
                             &t,
                             "pause",
@@ -953,8 +1060,8 @@ impl Conn {
                             next.paused = !next.paused;
                             this.propose(&pause_key, next);
                             cx.notify();
-                        })),
-                    )
+                        }))
+                    }))
                     .child(
                         button(&t, "close", "x_box", "Close app", Look::Quiet).on_press(
                             cx.listener(move |this, _, _, cx| {
@@ -978,6 +1085,11 @@ impl Conn {
 
         let warning = if !enabled && app.is_some() {
             Some(("lock", kind.why_locked()))
+        } else if overridden {
+            Some((
+                "alert",
+                "Anti-cheat ignored: your account can be banned. No pause or GPU limit.",
+            ))
         } else if key == "hd-player.exe" {
             Some((
                 "alert",
@@ -1056,7 +1168,28 @@ impl Conn {
                     .border_color(t.acc)
                     .bg(t.well)
                     .child(icon(glyph, 17., t.acct))
-                    .child(text(words, 13., t.t1).min_w_0().truncate()),
+                    .child(text(words, 13., t.t1).flex_1().min_w_0().truncate())
+                    .children((kind == Kind::Game).then(|| {
+                        let asked = key.clone();
+                        let words = if overridden {
+                            "Stop ignoring"
+                        } else {
+                            "Ignore anti-cheat"
+                        };
+                        button(&t, "anti-cheat", "shield", words, Look::Quiet)
+                            .flex_none()
+                            .h(px(30.))
+                            .px(px(12.))
+                            .on_press(cx.listener(move |this, _, _, cx| {
+                                if overridden {
+                                    this.respect_anti_cheat(&asked);
+                                } else {
+                                    this.dialog =
+                                        Some(Dialog::IgnoreAntiCheat { key: asked.clone() });
+                                }
+                                cx.notify();
+                            }))
+                    })),
             );
         }
         for words in self.blocked.get(&key).into_iter().flatten() {
@@ -1101,6 +1234,7 @@ impl Conn {
         }
         let levers = [
             Lever::Cpu,
+            Lever::Gpu,
             Lever::RamLoaded,
             Lever::RamTotal,
             Lever::Frames,
@@ -1108,7 +1242,10 @@ impl Conn {
         ]
         .map(|l| {
             // A frame cap is set per program file, so it has no shared form.
-            let on = enabled && !(is_others && l == Lever::Frames);
+            let on = enabled
+                && !(is_others && l == Lever::Frames)
+                // A protected game is never paused, which this limit does.
+                && !(kind == Kind::Game && l == Lever::Gpu);
             self.lever(l, &key, on, cx)
         });
         center = center

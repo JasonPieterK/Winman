@@ -25,9 +25,42 @@ impl CardPower {
     }
 }
 
+/// How far the card's clock is turned down, and how far it can be, in MHz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardClock {
+    pub lower: u32,
+    pub most: u32,
+}
+
+impl CardClock {
+    /// The choices offered, in MHz below the card's own clock.
+    pub fn steps(&self) -> Vec<u32> {
+        [0, 100, 200, 300, 500]
+            .into_iter()
+            .filter(|mhz| *mhz <= self.most)
+            .collect()
+    }
+}
+
+/// The offset to write, in kHz, to run `mhz` below the card's own clock. It is
+/// never above what was there `before`, so it can only slow the card.
+pub fn lowered(before: i32, least: i32, mhz: u32) -> i32 {
+    let wanted = -i32::try_from(mhz.min(1000)).unwrap_or(0) * 1000;
+    wanted.max(least).min(before)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_is_only_ever_lowered() {
+        assert_eq!(lowered(0, -1_000_000, 300), -300_000);
+        assert_eq!(lowered(0, -200_000, 500), -200_000);
+        // Your own overclock is taken off too, and your own underclock kept.
+        assert_eq!(lowered(100_000, -1_000_000, 100), -100_000);
+        assert_eq!(lowered(-400_000, -1_000_000, 100), -400_000);
+    }
 
     #[test]
     fn power_is_never_above_the_default() {

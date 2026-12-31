@@ -28,6 +28,9 @@ pub const OTHERS_CPU_FLOOR: u32 = 10;
 pub const RAM_FLOOR: u64 = 256 * 1024 * 1024;
 /// The most memory one app can be made to keep in RAM.
 pub const KEEP_TOP: u64 = 8 * 1024 * 1024 * 1024;
+/// The least and most a graphics limit can hold an app to, percent of the card.
+pub const GPU_CAP_FLOOR: u32 = 10;
+pub const GPU_CAP_TOP: u32 = 95;
 pub const FPS_FLOOR: u32 = 20;
 pub const FPS_TOP: u32 = 240;
 pub const UPLOAD_FLOOR: u64 = 16 * 1024;
@@ -52,6 +55,9 @@ pub struct Limits {
     /// Memory the whole app is to keep in RAM, whatever else wants it.
     pub ram_keep: Option<u64>,
     pub fps: Option<u32>,
+    /// Most of the graphics card the app may use, percent. Held by pausing it
+    /// in short bursts.
+    pub gpu_cap: Option<u32>,
     /// Bytes per second.
     pub upload: Option<u64>,
     pub paused: bool,
@@ -71,6 +77,7 @@ impl Default for Limits {
             ram_total: None,
             ram_keep: None,
             fps: None,
+            gpu_cap: None,
             upload: None,
             paused: false,
         }
@@ -85,6 +92,7 @@ impl Limits {
     /// Changes that can crash or freeze something.
     pub fn is_dangerous(&self) -> bool {
         self.paused
+            || self.gpu_cap.is_some()
             || self.ram_total.is_some()
             || self.ram_loaded.is_some()
             || self.ram_keep.is_some()
@@ -131,6 +139,9 @@ impl Limits {
         if let Some(fps) = self.fps {
             parts.push(format!("{fps} fps"));
         }
+        if let Some(cap) = self.gpu_cap {
+            parts.push(format!("GPU limit {cap}%"));
+        }
         if self.upload.is_some() {
             parts.push("Upload cap".to_owned());
         }
@@ -166,6 +177,7 @@ impl Limits {
         }
         self.fps = self.fps.map(|f| f.clamp(FPS_FLOOR, FPS_TOP));
         self.upload = self.upload.map(|u| u.max(UPLOAD_FLOOR));
+        self.gpu_cap = self.gpu_cap.map(|c| c.clamp(GPU_CAP_FLOOR, GPU_CAP_TOP));
         self
     }
 

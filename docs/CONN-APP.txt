@@ -6,8 +6,8 @@ Save your work first. Conn does not overclock.
 
 Run it
 ------
-1. Run conn-setup.exe to install, or unzip the download and double-click
-   conn.exe.
+1. From the build page, take the download named Conn-Setup, open it and run
+   conn-setup.exe. It installs Conn and adds it to the Start menu.
 2. Windows may show "Windows protected your PC", because the program is not
    code signed. Choose "More info", then "Run anyway".
 3. Press "Run as administrator" in the top bar. Some programs can only be
@@ -47,15 +47,25 @@ after you set it.
 
 Limits cover every process of an app, new ones too. Where Windows walls a
 process off (browsers do), Conn holds it to fewer cores instead and says so.
-Windows has no percentage limit for the GPU: only priority, a frame cap and a
-power limit. Under them, Controls says whether each one took: "Restart the app"
-for a frame cap, or that Windows refused.
+Graphics card limits, on Controls:
+- GPU limit (one app): Windows has no such setting, so Conn pauses the app in
+  short bursts until its share of the card is under the limit. It stutters.
+- Frame cap (one app, NVIDIA): restart the app after setting it.
+- Card power and card clock (whole card, NVIDIA, administrator): lower only.
+  ALL OFF, the hang guard or a restart of the PC puts them back.
+- GPU priority: the order on a busy card.
+Under them, Controls says whether each one took.
+
+Games with anti-cheat: Conn leaves them alone. "Ignore anti-cheat" on Controls
+lets your controls reach one until Conn closes, after a warning. The game can
+ban your account for it. Conn does not hide from the anti-cheat, never pauses
+such a game and puts nothing into it.
 A build test limits a real browser under load to check CPU and RAM.
 
 Not proven: GPU priority for a game in front. To check: pick the game on
 Controls, press "Check in your game", switch to the game and play for a
 minute. Conn then shows the game's share of the card both ways. A game with
-anti-cheat is measured and never changed.
+anti-cheat is measured and, unless you chose to ignore that, never changed.
 
 Did it help: with a control set, pick the game on Controls and press "Check
 FPS". Conn counts its frames for 30 seconds with your controls off, then 30

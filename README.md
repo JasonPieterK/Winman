@@ -11,7 +11,8 @@ App build: all pages, controls, hang guard, background service, taskbar and
 small monitors, quick panel, 15 languages and an installer. A Windows build
 machine runs the tests and the self test; hardware readings such as fans and RAM
 timings have not been tried on a real PC. GPU priority is proven with two windows side by side, not with
-a game in front. No release is published. Run it as described in
+a game in front, and did nothing in a later run on the same card. The GPU limit
+and card clock controls are new and not yet tried on a real card. No release is published. Run it as described in
 [docs/CONN-APP.txt](docs/CONN-APP.txt).
 
 | Folder | What |

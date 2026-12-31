@@ -1,6 +1,6 @@
 //! The background thread: reads the PC, applies limits and feeds the guard.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use conn_core::history::{self, Record};
 use conn_core::netuse::Traffic;
-use conn_core::power::{CardPower, Plan};
+use conn_core::power::{CardClock, CardPower, Plan};
 use conn_core::procs::{Info, WindowAction};
 use conn_core::pulse::{Pulse, Pulser};
 use conn_core::services::{Action, Service};
@@ -65,6 +65,10 @@ pub enum Command {
     PowerPlan(u128),
     /// Lower the graphics power limit, or put it back.
     GpuPower(Option<u32>),
+    /// Slow the graphics card's clock by so many MHz, or put it back.
+    GpuClock(Option<u32>),
+    /// Games with anti-cheat that you chose to change anyway.
+    Allow(BTreeSet<String>),
     /// Cap the processor's speed as a percentage; `None` puts it back.
     CpuCeiling(Option<u32>),
     /// Read the hardware facts that seldom change.
@@ -209,6 +213,8 @@ pub enum Event {
     Plans(Vec<Plan>, Option<u128>),
     /// The graphics card's power limit, if it can be set.
     CardPower(Option<CardPower>),
+    /// How far the card's clock is turned down, if it can be.
+    CardClock(Option<CardClock>),
     CpuCeiling(Option<u32>),
     /// `None` when the service is not installed, else whether it runs, and
     /// what went wrong with the last change.
@@ -371,6 +377,11 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
         now: 250_000,
     };
     send(Event::CardPower(Some(card)));
+    let mut clock = CardClock {
+        lower: 0,
+        most: 1000,
+    };
+    send(Event::CardClock(Some(clock)));
     send(Event::CpuCeiling(Some(100)));
     let mut choices = HashMap::new();
     send(Event::GpuChoices {
@@ -429,6 +440,10 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
             Ok(Some(Command::GpuPower(wanted))) => {
                 card.now = wanted.unwrap_or(card.default);
                 send(Event::CardPower(Some(card)));
+            }
+            Ok(Some(Command::GpuClock(wanted))) => {
+                clock.lower = wanted.unwrap_or(0);
+                send(Event::CardClock(Some(clock)));
             }
             Ok(Some(Command::CpuCeiling(wanted))) => {
                 send(Event::CpuCeiling(Some(wanted.unwrap_or(100))));
@@ -782,6 +797,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let mut plan_before = None;
     send(Event::Plans(win::power::list(), win::power::active()));
     send(Event::CardPower(engine::Engine::gpu_power()));
+    send(Event::CardClock(engine::Engine::gpu_clock()));
     send(Event::CpuCeiling(engine::Engine::cpu_ceiling()));
     let cards = win::gpupref::cards();
     send(Event::GpuChoices {
@@ -837,6 +853,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 send(Event::GpuStatus(BTreeMap::new()));
                 send(Event::Suspended(Vec::new()));
                 send(Event::CardPower(engine::Engine::gpu_power()));
+                send(Event::CardClock(engine::Engine::gpu_clock()));
                 send(Event::CpuCeiling(engine::Engine::cpu_ceiling()));
                 if let Some(id) = plan_before.take() {
                     let _ = win::power::set(id);
@@ -1041,6 +1058,13 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 send(Event::CardPower(engine::Engine::gpu_power()));
             }
+            Ok(Some(Command::GpuClock(wanted))) => {
+                if let Err(e) = engine.set_gpu_clock(wanted) {
+                    send(Event::Refused(vec![format!("Graphics clock: {e}")]));
+                }
+                send(Event::CardClock(engine::Engine::gpu_clock()));
+            }
+            Ok(Some(Command::Allow(games))) => engine.allow(games),
             // Stopping and starting a service takes seconds.
             Ok(Some(Command::Helper(change))) => {
                 use conn_core::win::helper;

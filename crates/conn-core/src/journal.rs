@@ -30,6 +30,8 @@ pub struct Journal {
     pub programs: Vec<Original>,
     /// The graphics power limit that was on before Conn lowered it, in mW.
     pub gpu_power: Option<u32>,
+    /// The graphics clock offset that was on before Conn lowered it, in kHz.
+    pub gpu_clock: Option<i32>,
     /// The power plan and its two processor ceilings, plugged in and on
     /// battery, from before Conn lowered them.
     pub cpu_max: Option<(u128, u32, u32)>,
@@ -44,6 +46,7 @@ impl Journal {
         self.jobs.is_empty()
             && self.programs.is_empty()
             && self.gpu_power.is_none()
+            && self.gpu_clock.is_none()
             && self.cpu_max.is_none()
     }
 
@@ -51,6 +54,9 @@ impl Journal {
         let mut out = String::new();
         for job in &self.jobs {
             out += &format!("job\t{job}\n");
+        }
+        if let Some(offset) = self.gpu_clock {
+            out += &format!("clock\t{offset}\n");
         }
         if let Some(limit) = self.gpu_power {
             out += &format!("power\t{limit}\n");
@@ -83,6 +89,7 @@ impl Journal {
             match f.as_slice() {
                 ["job", name] if !name.is_empty() => journal.jobs.push((*name).to_owned()),
                 ["power", limit] => journal.gpu_power = limit.parse().ok(),
+                ["clock", offset] => journal.gpu_clock = offset.parse().ok(),
                 ["cpumax", plan, plugged, battery] => {
                     if let (Ok(plan), Ok(plugged), Ok(battery)) = (
                         u128::from_str_radix(plan, 16),
@@ -169,6 +176,7 @@ mod tests {
     fn round_trip() {
         let journal = Journal {
             gpu_power: Some(250_000),
+            gpu_clock: Some(-200_000),
             cpu_max: Some((0x381b4222, 100, 90)),
             jobs: vec!["Local\\Conn-1-chrome.exe".to_owned()],
             programs: vec![Original {

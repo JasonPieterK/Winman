@@ -135,6 +135,19 @@ pub fn details() -> Vec<(&'static str, String)> {
     found
 }
 
+/// The graphics clock right now, in MHz.
+pub fn clock() -> Option<u32> {
+    let card = Card::open()?;
+    let mut value = 0;
+    // SAFETY: a device, which clock (0 is graphics), and one output number.
+    let status = unsafe {
+        let get: unsafe extern "C" fn(Device, u32, *mut u32) -> i32 =
+            std::mem::transmute(card.find(s!("nvmlDeviceGetClockInfo"))?);
+        get(card.device, 0, &mut value)
+    };
+    (status == 0).then_some(value)
+}
+
 /// The first NVIDIA card's limits, or `None` if it has none to set.
 pub fn range() -> Option<PowerRange> {
     Card::open()?.range()

@@ -1,0 +1,174 @@
+//! Holding an app to a share of the graphics card by pausing it in short
+//! bursts. Windows has no such limit to set, and a paused program sends the
+//! card no new work.
+//!
+//! Every pause ends by itself: when the limit goes, when this is dropped, and
+//! when no word comes for a while. The hang guard resumes the programs if Conn
+//! is gone.
+
+use std::collections::HashMap;
+use std::os::windows::io::{AsHandle, OwnedHandle};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use conn_power::process;
+
+/// How long a limited app runs between two pauses.
+pub const RUN: Duration = Duration::from_millis(15);
+/// With no word for this long, every app is let run.
+const DEAD_MAN: Duration = Duration::from_secs(30);
+
+/// One app's processes, which pause and run together.
+struct Group {
+    members: Vec<(u32, OwnedHandle)>,
+    off: Duration,
+    paused: bool,
+    until: Instant,
+}
+
+impl Group {
+    fn set(&mut self, paused: bool) {
+        if self.paused != paused {
+            for (_, handle) in &self.members {
+                // One that has ended needs nothing.
+                let _ = process::set_paused(handle.as_handle(), paused);
+            }
+            self.paused = paused;
+        }
+    }
+}
+
+struct State {
+    groups: HashMap<String, Group>,
+    fed: Instant,
+    stop: bool,
+}
+
+impl State {
+    fn release(&mut self) {
+        for group in self.groups.values_mut() {
+            group.set(false);
+        }
+        self.groups.clear();
+    }
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What one app is to get: its processes and how long each pause lasts.
+pub struct Want {
+    pub members: Vec<(u32, OwnedHandle)>,
+    pub off: Duration,
+}
+
+#[derive(Default)]
+pub struct Throttle {
+    running: Option<(Arc<Mutex<State>>, JoinHandle<()>)>,
+}
+
+impl Throttle {
+    /// Replace what is held. An app left out runs freely again.
+    pub fn set(&mut self, wanted: HashMap<String, Want>) {
+        if wanted.is_empty() && self.running.is_none() {
+            return;
+        }
+        let (state, _) = self.running.get_or_insert_with(start);
+        let mut state = lock(state);
+        state.fed = Instant::now();
+        state.groups.retain(|key, group| {
+            let kept = wanted.contains_key(key);
+            if !kept {
+                group.set(false);
+            }
+            kept
+        });
+        for (key, want) in wanted {
+            let group = state.groups.entry(key).or_insert_with(|| Group {
+                members: Vec::new(),
+                off: want.off,
+                paused: false,
+                until: Instant::now(),
+            });
+            group.off = want.off;
+            let same = group.members.len() == want.members.len()
+                && group
+                    .members
+                    .iter()
+                    .zip(&want.members)
+                    .all(|(a, b)| a.0 == b.0);
+            if !same {
+                // Whoever leaves must not stay paused.
+                group.set(false);
+                group.members = want.members;
+            }
+        }
+    }
+
+    /// Let these processes run, before their other values are put back.
+    pub fn free(&mut self, pids: &[u32]) {
+        let Some((state, _)) = &self.running else {
+            return;
+        };
+        for group in lock(state).groups.values_mut() {
+            if group.members.iter().any(|(pid, _)| pids.contains(pid)) {
+                group.set(false);
+                group.members.retain(|(pid, _)| !pids.contains(pid));
+            }
+        }
+    }
+
+    /// Let everything run.
+    pub fn clear(&mut self) {
+        if let Some((state, _)) = &self.running {
+            lock(state).release();
+        }
+    }
+}
+
+impl Drop for Throttle {
+    fn drop(&mut self) {
+        if let Some((state, thread)) = self.running.take() {
+            lock(&state).stop = true;
+            let _ = thread.join();
+        }
+    }
+}
+
+fn start() -> (Arc<Mutex<State>>, JoinHandle<()>) {
+    let state = Arc::new(Mutex::new(State {
+        groups: HashMap::new(),
+        fed: Instant::now(),
+        stop: false,
+    }));
+    let shared = state.clone();
+    let thread = thread::spawn(move || {
+        // Ahead of the programs it pauses, or a busy PC stretches a pause.
+        let _ = process::raise_this_thread();
+        loop {
+            let idle = {
+                let mut state = lock(&shared);
+                if state.stop {
+                    state.release();
+                    return;
+                }
+                let stale = state.fed.elapsed() > DEAD_MAN;
+                let now = Instant::now();
+                for group in state.groups.values_mut() {
+                    if stale || group.off.is_zero() {
+                        group.set(false);
+                    } else if now >= group.until {
+                        let pause = !group.paused;
+                        group.set(pause);
+                        group.until = now + if pause { group.off } else { RUN };
+                    }
+                }
+                stale || state.groups.values().all(|g| g.off.is_zero())
+            };
+            thread::sleep(Duration::from_millis(if idle { 50 } else { 3 }));
+        }
+    });
+    (state, thread)
+}

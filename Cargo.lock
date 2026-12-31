@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "conn-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "conn-core",
  "conn-power",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "conn-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "conn-power",
  "ed25519-dalek",
@@ -802,14 +802,14 @@ dependencies = [
 
 [[package]]
 name = "conn-power"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "conn-proof"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "conn-power",
  "windows 0.101.0",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "conn-release"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "conn-core",
  "ed25519-dalek",

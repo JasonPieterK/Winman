@@ -74,7 +74,10 @@ fn main() {
         Some("--load") => std::process::exit(i32::from(selftest::run_load(&args[1..]).is_err())),
         Some("--selftest") => std::process::exit(selftest::run(&args[1..])),
         Some("--selftest-hold") => {
-            selftest::hold(args.get(1).map_or("", String::as_str));
+            selftest::hold(
+                args.get(1).map_or("", String::as_str),
+                args.get(2).map_or("", String::as_str),
+            );
             return;
         }
         _ => {}

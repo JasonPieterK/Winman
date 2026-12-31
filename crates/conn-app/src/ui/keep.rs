@@ -41,7 +41,7 @@ impl Conn {
         let open = self
             .apps
             .iter()
-            .filter(|a| !a.kind.locked())
+            .filter(|a| !self.locked(a))
             .map(|a| a.key.as_str())
             .collect();
         let due = saved::due(&self.saved, &mut self.applied, &open, &self.wanted);
