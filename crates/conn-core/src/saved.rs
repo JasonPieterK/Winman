@@ -288,8 +288,8 @@ pub struct Settings {
     pub solid: bool,
     /// The parts of Overview that are switched off.
     pub overview_off: String,
-    /// Frosted glass: what is behind the window shows through, blurred.
-    pub glass: bool,
+    /// No frosted glass: an opaque window. Glass is the default.
+    pub no_glass: bool,
     /// The words' font. Empty is Figtree.
     pub font: String,
     /// The day Conn was first opened, counted from 1970.
@@ -400,7 +400,7 @@ impl Settings {
             ("esc_hides", &self.esc_hides),
             ("solid", &self.solid),
             ("overview_off", &self.overview_off),
-            ("glass", &self.glass),
+            ("no_glass", &self.no_glass),
             ("font", &self.font),
             ("since", &self.since),
             ("star_asked", &self.star_asked),
@@ -516,7 +516,7 @@ impl Settings {
                 "esc_hides" => settings.esc_hides = value == "true",
                 "solid" => settings.solid = value == "true",
                 "overview_off" => value.clone_into(&mut settings.overview_off),
-                "glass" => settings.glass = value == "true",
+                "no_glass" => settings.no_glass = value == "true",
                 "font" => value.clone_into(&mut settings.font),
                 _ => {}
             }
@@ -707,7 +707,7 @@ mod tests {
             esc_hides: true,
             overview_off: "chart".to_owned(),
             solid: true,
-            glass: true,
+            no_glass: true,
             font: "Segoe UI".to_owned(),
             since: 20_800,
             star_asked: true,

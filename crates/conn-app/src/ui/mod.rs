@@ -3094,7 +3094,7 @@ impl Render for Conn {
                 Page::Overview | Page::Controls | Page::Performance
             );
         if std::mem::take(&mut self.backdrop_changed) {
-            self.frosted = self.settings.glass && glass_possible();
+            self.frosted = !self.settings.no_glass && glass_possible();
             window.set_background_appearance(if self.frosted {
                 gpui::WindowBackgroundAppearance::Blurred
             } else {

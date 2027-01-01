@@ -171,9 +171,9 @@ impl Conn {
         );
         let glass = self.on_off(
             "set-glass",
-            self.settings.glass,
+            !self.settings.no_glass,
             |this, on| {
-                this.settings.glass = on;
+                this.settings.no_glass = !on;
                 this.backdrop_changed = true;
                 this.store_settings();
             },

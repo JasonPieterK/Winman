@@ -100,10 +100,33 @@ jobs:
             $picture.Dispose()
             if ($colors.Count -lt 50) { Write-Output "::error::$($run[0]): the window looks blank"; exit 1 }
           }
+          $test = Start-Process $exe -ArgumentList '--selftest', '--report', "$pwd\selftest.txt" -PassThru
+          if (-not $test.WaitForExit(900000)) { $test.Kill($true); Write-Output "::error::the self test did not end"; exit 1 }
+          $lines = Get-Content selftest.txt | Where-Object { $_ -notlike '...*' } | ForEach-Object { $_ -replace '%', '%25' }
+          Write-Output "::notice::$($lines -join '%0A')"
+          if ($test.ExitCode -ne 0) { Write-Output "::error::the self test found a control that did not work"; exit 1 }
+
+  glass:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Conn-Setup-linux-built
+      - name: See through and blur
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Process .\conn-setup.exe -ArgumentList '/S' -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\Conn\conn.exe"
+          Add-Type -AssemblyName System.Drawing
           # Frosted glass: put plain red, plain blue and then fine stripes behind
           # Conn and read the empty part of its title bar. See-through shows as a
           # difference between red and blue; blur as stripes that are gone.
           Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' EnableTransparency 1 -Type DWord -ErrorAction SilentlyContinue
+          $set = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue).EnableTransparency
+          Write-Output "::notice::transparency effects setting: $set"
           @'
           param($kind)
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -135,8 +158,3 @@ jobs:
             $picture.Dispose()
             Write-Output ("::notice::glass over {0}: average {1:N0},{2:N0},{3:N0}, spread {4}" -f $kind, ($r / $n), ($g / $n), ($b / $n), ($high - $low))
           }
-          $test = Start-Process $exe -ArgumentList '--selftest', '--report', "$pwd\selftest.txt" -PassThru
-          if (-not $test.WaitForExit(900000)) { $test.Kill($true); Write-Output "::error::the self test did not end"; exit 1 }
-          $lines = Get-Content selftest.txt | Where-Object { $_ -notlike '...*' } | ForEach-Object { $_ -replace '%', '%25' }
-          Write-Output "::notice::$($lines -join '%0A')"
-          if ($test.ExitCode -ne 0) { Write-Output "::error::the self test found a control that did not work"; exit 1 }
