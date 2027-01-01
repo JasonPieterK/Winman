@@ -4,8 +4,8 @@
 //! with Ed25519 and once with ML-DSA, which a quantum computer cannot forge.
 //! Both must hold before Conn downloads anything.
 //!
-//! The addresses and keys below are placeholders. Until they are filled in,
-//! Conn never asks any server for anything.
+//! The keys below are placeholders. Until they are filled in, Conn never asks
+//! any server for anything.
 
 use ed25519_dalek::{Signature as EdSignature, VerifyingKey as EdKey};
 use ml_dsa::common::Key;
@@ -14,7 +14,9 @@ use sha2::{Digest, Sha256};
 
 /// Where the newest release file is. Several addresses may be given, with
 /// spaces between them: they are tried in order.
-pub const URL: &str = "REPLACE_ME_UPDATE_URL";
+/// GitHub's address for the newest release that is not a test version.
+pub const URL: &str =
+    "https://github.com/JasonPieterK/conn/releases/latest/download/conn-update.txt";
 /// The same for test versions.
 pub const BETA_URL: &str = "REPLACE_ME_UPDATE_BETA_URL";
 /// 64 hexadecimal digits, printed by `conn-release keys`.
@@ -65,9 +67,9 @@ impl Source<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
-    /// Where the program file is: one or more places, tried in order.
+    /// Where the setup program is: one or more places, tried in order.
     pub urls: Vec<String>,
-    /// Of the program file, in hexadecimal.
+    /// Of the setup program, in hexadecimal.
     pub sha256: String,
     /// What is new. One line in the file, where `\n` starts a new line.
     pub notes: String,
@@ -92,6 +94,51 @@ impl Release {
     pub fn matches(&self, program: &[u8]) -> bool {
         hex(&Sha256::digest(program)) == self.sha256.to_ascii_lowercase()
     }
+}
+
+/// The setup program a release names. `get` reads one address, carrying on
+/// from what it left behind last time; `discard` drops what does not match.
+pub fn fetch_checked(
+    release: &Release,
+    mut get: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    mut discard: impl FnMut(),
+    pause: std::time::Duration,
+) -> Result<Vec<u8>, String> {
+    let mut why = "The release names no address.".to_owned();
+    for url in &release.urls {
+        for attempt in 1..=5 {
+            match get(url) {
+                Ok(got) if release.matches(&got) => return Ok(got),
+                Ok(_) => {
+                    discard();
+                    why = "The download does not match the signed release.".to_owned();
+                    // Once more from the start, then the next address.
+                    if attempt == 2 {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    why = e;
+                    std::thread::sleep(pause * attempt);
+                }
+            }
+        }
+    }
+    Err(why)
+}
+
+/// The bulleted lines under `## version` in the change log.
+pub fn changelog(text: &str, version: &str) -> Vec<String> {
+    text.lines()
+        .skip_while(|l| {
+            l.strip_prefix("## ")
+                .and_then(|rest| rest.split_whitespace().next())
+                != Some(version)
+        })
+        .skip(1)
+        .take_while(|l| !l.starts_with("## "))
+        .filter_map(|l| l.trim().strip_prefix("- ").map(str::to_owned))
+        .collect()
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -198,6 +245,43 @@ mod tests {
         assert!(open(&SOURCE, "version=9.9.9\n").is_err());
         assert_eq!(unhex("0aff"), Some(vec![10, 255]));
         assert_eq!(unhex("zz"), None);
+    }
+
+    #[test]
+    fn a_download_is_retried_and_must_match() {
+        let release = Release {
+            version: "1.0.0".into(),
+            urls: vec!["https://a".into()],
+            sha256: hex(&Sha256::digest(b"good")),
+            notes: String::new(),
+        };
+        let run = |mut answers: Vec<Result<Vec<u8>, String>>| {
+            let mut dropped = 0;
+            let got = fetch_checked(
+                &release,
+                |_| answers.remove(0),
+                || dropped += 1,
+                std::time::Duration::ZERO,
+            );
+            (got, dropped)
+        };
+        let broke = || Err("broke".to_owned());
+        assert_eq!(
+            run(vec![broke(), Ok(b"good".to_vec())]).0,
+            Ok(b"good".to_vec())
+        );
+        let (got, dropped) = run(vec![Ok(b"bad".to_vec()), Ok(b"bad".to_vec())]);
+        assert!(got.is_err());
+        assert_eq!(dropped, 2);
+    }
+
+    #[test]
+    fn the_change_log_has_this_version() {
+        let text = "# C\n## 1.0.10\n- no\n## 1.0.1 - 2027-01-01\n- yes\ntext\n## 1.0.0\n- old\n";
+        assert_eq!(changelog(text, "1.0.1"), ["yes"]);
+        assert!(changelog(text, "2.0.0").is_empty());
+        let own = include_str!("../../../CHANGELOG.md");
+        assert!(!changelog(own, env!("CARGO_PKG_VERSION")).is_empty());
     }
 
     #[test]

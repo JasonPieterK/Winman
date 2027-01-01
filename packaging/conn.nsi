@@ -5,6 +5,7 @@
 ;   makensis -DVERSION=0.2.0 -DAPP=<folder with conn.exe> packaging/conn.nsi
 ;
 ; /S installs or removes without a window.
+; /S /UPDATE is Conn's own update: it waits for Conn to end and starts it again.
 
 ; Only so that the window can be checked under Wine on a build machine.
 !ifdef TARGET
@@ -19,6 +20,7 @@ SetCompressor /SOLID lzma
 !include "WinMessages.nsh"
 !include "nsDialogs.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
 
 !ifndef VERSION
   !define VERSION "0.0.0"
@@ -68,6 +70,7 @@ Var SwitchDesktop
 Var SwitchData
 Var DeleteData
 Var Image
+Var Updating
 
 ; A length in the window, grown with the screen's scaling.
 !macro Scale VAR VALUE
@@ -328,6 +331,13 @@ Function .onInit
   SetShellVarContext all
   StrCpy $AtSignIn 0
   StrCpy $WantDesktop 0
+  StrCpy $Updating 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Updating 1
+  ${EndIf}
   ${IfNot} ${Silent}
     Call Setup
   ${EndIf}
@@ -346,6 +356,22 @@ Section "Conn"
     Sleep 2000
   ${EndIf}
   SetOutPath $INSTDIR
+  ${If} $Updating == 1
+    ; The Conn that started this is on its way out.
+    ${For} $1 1 50
+      ClearErrors
+      Delete "$INSTDIR\conn.exe"
+      ${IfNot} ${Errors}
+        ${ExitFor}
+      ${EndIf}
+      Sleep 200
+    ${Next}
+    ; Something else of Conn still runs: a running file may be renamed.
+    ${If} ${FileExists} "$INSTDIR\conn.exe"
+      Delete "$INSTDIR\conn.old"
+      Rename "$INSTDIR\conn.exe" "$INSTDIR\conn.old"
+    ${EndIf}
+  ${EndIf}
   ; A running Conn keeps its file locked.
   ${If} ${FileExists} "$INSTDIR\conn.exe"
     ClearErrors
@@ -397,6 +423,9 @@ Section "Conn"
   WriteRegDWORD HKLM "${UNINSTALL}" "EstimatedSize" $0
   nsExec::Exec '"$SYSDIR\sc.exe" start ConnService'
   Pop $0
+  ${If} $Updating == 1
+    Exec '"$INSTDIR\conn.exe" --again'
+  ${EndIf}
 SectionEnd
 
 ; ---- remove
@@ -455,6 +484,8 @@ Section "un.Conn"
   Delete "$INSTDIR\PawnIO-modules-COPYING.txt"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\uninstall.exe"
+  Delete "$INSTDIR\conn.old"
+  RMDir /r "$INSTDIR\update"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\Conn.lnk"
   Delete "$DESKTOP\Conn.lnk"

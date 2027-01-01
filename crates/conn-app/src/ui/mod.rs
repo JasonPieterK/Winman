@@ -5,6 +5,7 @@ mod controls;
 mod history;
 mod keep;
 mod lang;
+pub(crate) use lang::tr;
 mod live;
 mod mini;
 mod network;
@@ -38,7 +39,7 @@ use conn_core::saved::{self, Saved, Settings};
 use conn_core::services::{Action, Service};
 use conn_core::startup::{Item, Place};
 use conn_core::thermal::Sensor;
-use conn_core::update::SOURCE;
+use conn_core::update::{Release, SOURCE, changelog, newer};
 use conn_core::{App as PcApp, Connection, Kind, Limits, Machine, Reading};
 use futures::StreamExt;
 use gpui::{
@@ -464,6 +465,8 @@ pub struct Conn {
     pub at_sign_in: bool,
     pub sensor: Sensor,
     pub update: updater::State,
+    /// The update banner was put off until the next start or check.
+    update_later: bool,
     pub installed: bool,
     /// Whether Task Manager's shortcuts open Conn.
     pub replaces_taskmgr: bool,
@@ -494,6 +497,117 @@ fn accepted_file() -> std::path::PathBuf {
 }
 
 impl Conn {
+    /// The change log's lines for this version, once after an update.
+    fn whats_new(&mut self) {
+        let now = env!("CARGO_PKG_VERSION");
+        if self.demo || self.settings.seen_version == now {
+            return;
+        }
+        // No version seen but an earlier start: an update from before this.
+        let updated = if self.settings.seen_version.is_empty() {
+            self.settings.since != 0
+        } else {
+            newer(&self.settings.seen_version, now)
+        };
+        let lines = changelog(include_str!("../../../../CHANGELOG.md"), now);
+        if updated && !lines.is_empty() {
+            self.dialog = Some(Dialog::Found {
+                title: tr("What's new".into()).to_string(),
+                lines,
+            });
+        }
+        now.clone_into(&mut self.settings.seen_version);
+        self.store_settings();
+    }
+
+    fn check_updates(&mut self) {
+        if SOURCE.configured() && !self.update.busy() {
+            self.update = updater::State::Checking;
+            self.update_later = false;
+            self.send(Command::CheckUpdate {
+                beta: self.settings.beta,
+            });
+        }
+    }
+
+    fn install_update(&mut self, release: Release) {
+        self.update = updater::State::Downloading(release.clone(), 0);
+        self.update_later = false;
+        self.send(Command::InstallUpdate(release));
+    }
+
+    /// The update banner: what is new, how far it is, or why it failed.
+    fn update_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let busy = self.update.busy();
+        let (release, action) = match &self.update {
+            updater::State::Available(r) if r.version != self.settings.skipped => {
+                (Some(r), "Update now")
+            }
+            updater::State::Failed(_, Some(r)) => (Some(r), "Try again"),
+            _ => (None, ""),
+        };
+        if !busy && (release.is_none() || self.update_later) {
+            return None;
+        }
+        // The notes have their place in Settings; one line here.
+        let words = match &self.update {
+            updater::State::Available(r) => {
+                format!("{} {}", tr("New version".into()), r.version)
+            }
+            state => state.words(),
+        };
+        let mut body = div()
+            .flex_rtl()
+            .flex_none()
+            .items_center()
+            .gap(px(12.))
+            .h(px(52.))
+            .px(px(18.))
+            .rounded(px(18.))
+            .border_1()
+            .border_color(t.acc)
+            .bg(t.badbg)
+            .child(icon("download", 18., t.acct))
+            .child(text(words, 13.5, t.t1).flex_1().min_w_0().truncate());
+        if let updater::State::Downloading(_, percent) = self.update {
+            body = body.child(
+                div()
+                    .w(px(160.))
+                    .h(px(6.))
+                    .rounded(px(3.))
+                    .bg(t.well)
+                    .child(
+                        div()
+                            .w(px(f32::from(percent) * 1.6))
+                            .h_full()
+                            .rounded(px(3.))
+                            .bg(t.acc),
+                    ),
+            );
+        }
+        if let Some(release) = release.cloned() {
+            body = body
+                .child(
+                    button(&t, "banner-update", "download", action, Look::Main)
+                        .h(px(34.))
+                        .on_press(cx.listener(move |this, _, _, cx| {
+                            this.install_update(release.clone());
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    button(&t, "banner-later", "x", "Later", Look::Quiet)
+                        .h(px(34.))
+                        .on_press(cx.listener(|this, _, _, cx| {
+                            this.update_later = true;
+                            cx.notify();
+                        })),
+                );
+        }
+        Some(body.into_any_element())
+    }
+
     /// One gentle request, a week after Conn was first opened, and never again.
     fn ask_for_a_star(&mut self) {
         if self.demo || self.settings.star_asked {
@@ -673,6 +787,7 @@ impl Conn {
             bounds_now: None,
             sensor: Sensor::Off,
             update: updater::State::Idle,
+            update_later: false,
             check: None,
             check_report: None,
             tween_from: Instant::now(),
@@ -743,11 +858,8 @@ impl Conn {
         if this.settings.guard_end {
             this.send(Command::GuardEnds(true));
         }
-        if !this.demo && SOURCE.configured() && !this.settings.no_update_check {
-            this.update = updater::State::Checking;
-            this.send(Command::CheckUpdate {
-                beta: this.settings.beta,
-            });
+        if !this.demo && !this.settings.no_update_check {
+            this.check_updates();
         }
         if this.settings.cpu_sensor {
             this.send(Command::CpuSensor(true));
@@ -770,6 +882,9 @@ impl Conn {
 
         if !this.settings.strip.is_empty() {
             this.apply_strips(cx);
+        }
+        if options.shot.is_none() {
+            this.whats_new();
         }
         this.ask_for_a_star();
 
@@ -915,19 +1030,17 @@ impl Conn {
             Event::Tray(Tray::Quit) => cx.quit(),
             Event::Sensor(sensor) => self.sensor = sensor,
             Event::Update(state) => {
+                // Windows' own notice, for when the window is hidden. The
+                // banner says the rest.
+                #[cfg(windows)]
                 if let updater::State::Available(release) = &state
                     && release.version != self.settings.skipped
+                    && !self.demo
                 {
-                    let words = format!(
-                        "Conn {} is ready. Install it from Settings.",
+                    crate::tray::notify(&format!(
+                        "Conn {} is ready. Install it from Conn.",
                         release.version
-                    );
-                    // Windows' own notice too, for when the window is hidden.
-                    #[cfg(windows)]
-                    if !self.demo {
-                        crate::tray::notify(&words);
-                    }
-                    self.notice = Some(words);
+                    ));
                 }
                 let restart = state == updater::State::Restart;
                 self.update = state;
@@ -2346,6 +2459,8 @@ impl Conn {
                     )
                     .into_any_element(),
             )
+        } else if let Some(update) = self.update_bar(cx) {
+            ("update", update)
         } else if let Some(notice) = &self.notice {
             (
                 "notice",

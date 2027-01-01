@@ -1,0 +1,75 @@
+# A tag such as v0.3.0 builds, signs and publishes that version.
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  # Everything that can be wrong without building, first.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag, change log and secrets
+        env:
+          ED25519: ${{ secrets.CONN_UPDATE_ED25519_KEY }}
+          MLDSA: ${{ secrets.CONN_UPDATE_MLDSA_KEY }}
+        run: |
+          bad=0
+          fail() { echo "::error::$1"; bad=1; }
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || fail "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version."
+          awk -v v="$version" '/^## /{on=($2==v);next} on' CHANGELOG.md | grep -q '^- ' \
+            || fail "CHANGELOG.md has no '## $version' section with bullets."
+          [ -n "$ED25519" ] || fail "The secret CONN_UPDATE_ED25519_KEY is missing. See docs/RELEASING.txt."
+          [ -n "$MLDSA" ] || fail "The secret CONN_UPDATE_MLDSA_KEY is missing. See docs/RELEASING.txt."
+          ! grep -q '"REPLACE_ME_UPDATE_ED25519_PUBLIC_KEY"\|"REPLACE_ME_UPDATE_MLDSA_PUBLIC_KEY"' crates/conn-core/src/update.rs \
+            || fail "The public keys in crates/conn-core/src/update.rs are placeholders. See docs/RELEASING.txt."
+          exit $bad
+
+  # Tests, the programs and the installer, as for every push.
+  build:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Conn-Setup
+          path: dist
+      - name: Sign the release file
+        shell: bash
+        env:
+          ED25519: ${{ secrets.CONN_UPDATE_ED25519_KEY }}
+          MLDSA: ${{ secrets.CONN_UPDATE_MLDSA_KEY }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="$version" '/^## /{on=($2==v);next} on' CHANGELOG.md > dist/notes.md
+          keys=$(mktemp -d)
+          trap 'rm -rf "$keys"' EXIT
+          printf '%s' "$ED25519" > "$keys/ed25519.key"
+          printf '%s' "$MLDSA" > "$keys/mldsa.key"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/conn-setup.exe"
+          cargo run --release --locked -p conn-release -- sign "$keys" dist/conn-setup.exe \
+            "$version" "$url" "$(cat dist/notes.md)" > dist/conn-update.txt
+      # Draft first: "latest" never sees a release that lacks a file.
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft $pre --verify-tag --title "Conn $GITHUB_REF_NAME" \
+            --notes-file dist/notes.md dist/conn-setup.exe dist/conn-update.txt
+          gh release edit "$GITHUB_REF_NAME" --draft=false

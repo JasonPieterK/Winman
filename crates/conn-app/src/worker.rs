@@ -1065,7 +1065,10 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             Ok(Some(Command::InstallUpdate(release))) => {
                 let events = events.clone();
                 std::thread::spawn(move || {
-                    let _ = events.unbounded_send(Event::Update(updater::install(&release)));
+                    let report = |state| {
+                        let _ = events.unbounded_send(Event::Update(state));
+                    };
+                    report(updater::install(&release, report));
                 });
             }
             Ok(Some(Command::PowerPlan(id))) => {
