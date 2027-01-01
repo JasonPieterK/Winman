@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
 };
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize,
 };
@@ -31,6 +32,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
+
+/// Whether Windows' "Transparency effects" setting is on. Without it there is
+/// no blur, and a see-through window would be hard to read.
+pub fn transparency_on() -> bool {
+    let mut value = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: the value and its size live for the whole call.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    // A missing value is Windows' own default, which is on.
+    read.is_err() || value != 0
+}
 
 /// Ask Windows to start Conn again as administrator. False if you said no.
 pub fn restart_as_admin() -> bool {

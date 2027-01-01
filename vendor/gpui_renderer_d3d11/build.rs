@@ -42,6 +42,16 @@ fn main() {
     let debug_assertions = env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
+    // Without fxc.exe a release build carries the HLSL and compiles it on the
+    // PC it runs on. GPUI_RUNTIME_SHADERS asks for that on Windows too.
+    println!("cargo:rerun-if-env-changed=GPUI_RUNTIME_SHADERS");
+    let asked = env::var_os("GPUI_RUNTIME_SHADERS").is_some_and(|value| !value.is_empty());
+    if asked || (cfg!(not(windows)) && !debug_assertions && env::var_os("GPUI_SHADERS_DIR").is_none())
+    {
+        println!("cargo::rustc-cfg=runtime_shaders");
+        return;
+    }
+
     if let Some(shaders_dir) = env::var_os("GPUI_SHADERS_DIR") {
         copy_precompiled_shaders(Path::new(&shaders_dir), &out_dir);
     } else {
@@ -49,15 +59,7 @@ fn main() {
         shader_compilation::compile_shaders(&out_dir, debug_assertions);
 
         #[cfg(not(windows))]
-        if debug_assertions {
-            write_placeholder_shaders(&out_dir);
-        } else {
-            panic!(
-                "Release builds for Windows compile shaders with fxc.exe, which only runs on Windows. \
-                 Set GPUI_SHADERS_DIR to a directory containing the .cso files from gpui_renderer_d3d11's \
-                 OUT_DIR in a Windows build."
-            );
-        }
+        write_placeholder_shaders(&out_dir);
     }
 }
 

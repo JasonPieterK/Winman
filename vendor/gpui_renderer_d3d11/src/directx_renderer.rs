@@ -1788,12 +1788,86 @@ pub(crate) mod shader_resources {
         Fragment,
     }
 
+    /// The same HLSL, entry points, profiles and optimisation as the fxc.exe
+    /// step of the build script, compiled by Windows on first use.
+    #[cfg(runtime_shaders)]
+    pub(crate) fn shader_bytes(module: ShaderModule, stage: ShaderStage) -> Result<&'static [u8]> {
+        use std::sync::OnceLock;
+
+        static COMPILED: [OnceLock<Vec<u8>>; 16] = [const { OnceLock::new() }; 16];
+        let slot = &COMPILED[module as usize * 2 + stage as usize];
+        if let Some(bytes) = slot.get() {
+            return Ok(bytes);
+        }
+        let bytes = compile(module, stage)?;
+        Ok(slot.get_or_init(|| bytes))
+    }
+
+    #[cfg(runtime_shaders)]
+    fn compile(module: ShaderModule, stage: ShaderStage) -> Result<Vec<u8>> {
+        use windows::Win32::Graphics::Direct3D::Fxc::{
+            D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile,
+        };
+        use windows::core::{PCSTR, s};
+
+        const SOURCE: &str = include_str!("shaders.hlsl");
+        let name = match module {
+            ShaderModule::Quad => "quad",
+            ShaderModule::OpaqueQuad => "opaque_quad",
+            ShaderModule::Shadow => "shadow",
+            ShaderModule::Underline => "underline",
+            ShaderModule::PathTile => "path_tile",
+            ShaderModule::MonochromeSprite => "monochrome_sprite",
+            ShaderModule::SubpixelSprite => "subpixel_sprite",
+            ShaderModule::PolychromeSprite => "polychrome_sprite",
+        };
+        let (suffix, profile) = match stage {
+            ShaderStage::Vertex => ("vertex", s!("vs_4_1")),
+            ShaderStage::Fragment => ("fragment", s!("ps_4_1")),
+        };
+        let entry = std::ffi::CString::new(format!("{name}_{suffix}"))?;
+        let mut code = None;
+        let mut errors = None;
+        let compiled = unsafe {
+            D3DCompile(
+                SOURCE.as_ptr().cast(),
+                SOURCE.len(),
+                PCSTR::null(),
+                None,
+                None,
+                PCSTR(entry.as_ptr().cast()),
+                profile,
+                D3DCOMPILE_OPTIMIZATION_LEVEL3,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        if let Err(error) = compiled {
+            let text = errors.map_or_else(String::new, |blob| unsafe {
+                String::from_utf8_lossy(std::slice::from_raw_parts(
+                    blob.GetBufferPointer().cast::<u8>(),
+                    blob.GetBufferSize(),
+                ))
+                .into_owned()
+            });
+            anyhow::bail!("shader {name}_{suffix} did not compile: {error} {text}");
+        }
+        let blob = code.ok_or_else(|| anyhow::anyhow!("shader {name}_{suffix} gave no code"))?;
+        Ok(unsafe {
+            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
+        }
+        .to_vec())
+    }
+
+    #[cfg(not(runtime_shaders))]
     macro_rules! compiled_shader {
         ($name:literal) => {
             include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".cso"))
         };
     }
 
+    #[cfg(not(runtime_shaders))]
     pub(crate) fn shader_bytes(module: ShaderModule, stage: ShaderStage) -> Result<&'static [u8]> {
         let bytes: &'static [u8] = match (module, stage) {
             (ShaderModule::Quad, ShaderStage::Vertex) => compiled_shader!("quad_vs"),

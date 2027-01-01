@@ -169,11 +169,11 @@ impl Conn {
             },
             cx,
         );
-        let mica = self.on_off(
-            "set-mica",
-            self.settings.mica,
+        let glass = self.on_off(
+            "set-glass",
+            self.settings.glass,
             |this, on| {
-                this.settings.mica = on;
+                this.settings.glass = on;
                 this.backdrop_changed = true;
                 this.store_settings();
             },
@@ -1068,7 +1068,12 @@ impl Conn {
                 "When nothing else is open.",
                 escape,
             ))
-            .child(self.setting("moon", "Mica backdrop", "Windows 11 only.", mica))
+            .child(self.setting(
+                "moon",
+                "Frosted glass",
+                "Blurs what is behind. Needs Windows transparency effects.",
+                glass,
+            ))
             .child(self.setting("file", "Font", "All words in the window.", font));
 
         let readings = card(&t)

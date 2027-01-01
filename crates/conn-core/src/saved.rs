@@ -288,8 +288,8 @@ pub struct Settings {
     pub solid: bool,
     /// The parts of Overview that are switched off.
     pub overview_off: String,
-    /// Windows' Mica material behind the window.
-    pub mica: bool,
+    /// Frosted glass: what is behind the window shows through, blurred.
+    pub glass: bool,
     /// The words' font. Empty is Figtree.
     pub font: String,
     /// The day Conn was first opened, counted from 1970.
@@ -400,7 +400,7 @@ impl Settings {
             ("esc_hides", &self.esc_hides),
             ("solid", &self.solid),
             ("overview_off", &self.overview_off),
-            ("mica", &self.mica),
+            ("glass", &self.glass),
             ("font", &self.font),
             ("since", &self.since),
             ("star_asked", &self.star_asked),
@@ -516,7 +516,7 @@ impl Settings {
                 "esc_hides" => settings.esc_hides = value == "true",
                 "solid" => settings.solid = value == "true",
                 "overview_off" => value.clone_into(&mut settings.overview_off),
-                "mica" => settings.mica = value == "true",
+                "glass" => settings.glass = value == "true",
                 "font" => value.clone_into(&mut settings.font),
                 _ => {}
             }
@@ -707,7 +707,7 @@ mod tests {
             esc_hides: true,
             overview_off: "chart".to_owned(),
             solid: true,
-            mica: true,
+            glass: true,
             font: "Segoe UI".to_owned(),
             since: 20_800,
             star_asked: true,

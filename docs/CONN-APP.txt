@@ -106,7 +106,7 @@ Pages
   reorder), heat map, follow one program, detected events and gaps, energy
   estimate, how long and how much to keep, and where. Recorded only while
   Conn is open, on this PC.
-- Settings (searchable): colours, font, Mica, menu along the top, text size,
+- Settings (searchable): colours, font, frosted glass, menu along the top, text size,
   animations, drawing without a graphics card, language (15, plus your own
   files), what Overview shows and card size, status bar, icon beside the clock
   (six looks or hidden) and what a click opens (Conn or a quick panel),
@@ -163,7 +163,7 @@ name, winget address and hash.
 Written but not tried on real hardware: fan speeds, Intel and DDR5 RAM
 timings, module and core temperatures, power limits, SAS and USB box health,
 NPU readings, package power, SATA health, the new tray and monitor looks,
-Mica, input methods, software drawing and Arabic on Windows. "Test my
+frosted glass, input methods, software drawing and Arabic on Windows. "Test my
 controls" reports each hardware reading it finds.
 
 What Windows or the hardware does not give:

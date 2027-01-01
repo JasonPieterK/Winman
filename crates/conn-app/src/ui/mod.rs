@@ -43,8 +43,8 @@ use conn_core::{App as PcApp, Connection, Kind, Limits, Machine, Reading};
 use futures::StreamExt;
 use gpui::{
     AnimationExt as _, AnyElement, App, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent,
-    RenderImage, SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
-    prelude::*, px, size,
+    RenderImage, SharedString, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions, div, img, prelude::*, px, size,
 };
 
 use self::theme::Theme;
@@ -406,6 +406,8 @@ pub struct Conn {
     runner: usize,
     /// The window's backdrop has to be set again.
     pub backdrop_changed: bool,
+    /// The window is see-through and Windows blurs what is behind it.
+    frosted: bool,
     /// Seconds the history graphs are stepped back from now.
     back: u64,
     heat: bool,
@@ -608,6 +610,7 @@ impl Conn {
             critical: false,
             runner: 0,
             backdrop_changed: true,
+            frosted: false,
             back: 0,
             heat: false,
             moment: None,
@@ -1995,6 +1998,62 @@ impl Conn {
             .child(div().relative().child(highlight).children(items))
     }
 
+    /// Conn's own title bar, so that the glass reaches the top edge. Windows
+    /// still moves, snaps and closes the window through these areas.
+    fn title_bar(&self, maximized: bool) -> impl IntoElement {
+        let t = self.theme;
+        let button = |id: &'static str, area, mark: AnyElement| {
+            let close = matches!(area, WindowControlArea::Close);
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(46.))
+                .h_full()
+                .occlude()
+                .hover(move |s| s.bg(if close { t.badbg } else { t.glass }))
+                .window_control_area(area)
+                .child(mark)
+        };
+        let square = div()
+            .size(px(if maximized { 8. } else { 10. }))
+            .border_1()
+            .border_color(t.t2);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(36.))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .h_full()
+                    .items_center()
+                    .gap(px(9.))
+                    .pl(px(18.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(icon("logo", 16., t.acc))
+                    .child(strong("Conn", 12.5, t.t1)),
+            )
+            .child(button(
+                "window-min",
+                WindowControlArea::Min,
+                div().w(px(10.)).h(px(1.)).bg(t.t2).into_any_element(),
+            ))
+            .child(button(
+                "window-max",
+                WindowControlArea::Max,
+                square.into_any_element(),
+            ))
+            .child(button(
+                "window-close",
+                WindowControlArea::Close,
+                icon("x", 14., t.t2),
+            ))
+    }
+
     /// The pages in a row along the top.
     fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme;
@@ -3035,8 +3094,9 @@ impl Render for Conn {
                 Page::Overview | Page::Controls | Page::Performance
             );
         if std::mem::take(&mut self.backdrop_changed) {
-            window.set_background_appearance(if self.settings.mica {
-                gpui::WindowBackgroundAppearance::MicaBackdrop
+            self.frosted = self.settings.glass && glass_possible();
+            window.set_background_appearance(if self.frosted {
+                gpui::WindowBackgroundAppearance::Blurred
             } else {
                 gpui::WindowBackgroundAppearance::Opaque
             });
@@ -3062,10 +3122,12 @@ impl Render for Conn {
             .font_family(font_of(&self.settings))
             .font_weight(FontWeight::NORMAL)
             .text_color(t.t1)
-            .bg(gpui::Rgba {
-                // Mica shows the desktop's colour through a little.
-                a: if self.settings.mica { 0.72 } else { 1.0 },
-                ..gpui::rgb(t.bg)
+            .flex()
+            .flex_col()
+            .bg(if self.frosted {
+                t.tint
+            } else {
+                gpui::rgb(t.bg)
             })
             .track_focus(&self.focus)
             .child(self.text_input(cx))
@@ -3088,49 +3150,69 @@ impl Render for Conn {
                     }
                 },
             ))
+            .child(self.title_bar(window.is_maximized()))
             .child(
                 div()
                     .relative()
-                    .flex_rtl()
-                    .size_full()
-                    .gap(px(18.))
-                    .p(px(18.))
-                    .when(self.settings.nav_top, |el| el.flex_col().gap(px(12.)))
-                    .child(if self.settings.nav_top {
-                        self.top_bar(cx).into_any_element()
-                    } else {
-                        self.rail(window.viewport_size().height, cx)
-                            .into_any_element()
-                    })
+                    .flex_1()
+                    .min_h_0()
                     .child(
                         div()
+                            .relative()
                             .flex_rtl()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .h_full()
-                            .gap(px(14.))
-                            .child(self.header(cx))
-                            .children(self.bar(cx))
+                            .size_full()
+                            .gap(px(18.))
+                            .px(px(18.))
+                            .pb(px(18.))
+                            .when(self.settings.nav_top, |el| el.flex_col().gap(px(12.)))
+                            .child(if self.settings.nav_top {
+                                self.top_bar(cx).into_any_element()
+                            } else {
+                                self.rail(window.viewport_size().height, cx)
+                                    .into_any_element()
+                            })
                             .child(
                                 div()
+                                    .flex_rtl()
+                                    .flex_col()
                                     .flex_1()
+                                    .min_w_0()
                                     .min_h_0()
-                                    .relative()
-                                    .child(body)
-                                    .with_animation(page, theme::enter(360), |el, d| {
-                                        el.opacity(d).top(px((1.0 - d) * 12.))
-                                    }),
-                            )
-                            // Overview shows the readings itself, in large.
-                            .when(
-                                !self.settings.no_status && self.page != Page::Overview,
-                                |el| el.child(self.status_bar(cx)),
+                                    .h_full()
+                                    .gap(px(14.))
+                                    .child(self.header(cx))
+                                    .children(self.bar(cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .relative()
+                                            .child(body)
+                                            .with_animation(page, theme::enter(360), |el, d| {
+                                                el.opacity(d).top(px((1.0 - d) * 12.))
+                                            }),
+                                    )
+                                    // Overview shows the readings itself, in large.
+                                    .when(
+                                        !self.settings.no_status && self.page != Page::Overview,
+                                        |el| el.child(self.status_bar(cx)),
+                                    ),
                             ),
-                    ),
+                    )
+                    .children(self.overlay(cx)),
             )
-            .children(self.overlay(cx))
+    }
+}
+
+/// Windows can blur behind the window.
+fn glass_possible() -> bool {
+    #[cfg(windows)]
+    {
+        crate::sys::transparency_on()
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 
@@ -3224,6 +3306,7 @@ pub fn run(options: Options) {
                 window_min_size: Some(size(px(1100.), px(620.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Conn".into()),
+                    appears_transparent: true,
                     ..TitlebarOptions::default()
                 }),
                 ..WindowOptions::default()
@@ -3234,6 +3317,14 @@ pub fn run(options: Options) {
                     let view = cx.new(|cx| Conn::new(&options, commands, cx));
                     view.update(cx, |this, cx| {
                         window.focus(&this.focus, cx);
+                        // The Windows setting may have changed while Conn was away.
+                        cx.observe_window_activation(window, |this, window, cx| {
+                            if window.is_window_active() {
+                                this.backdrop_changed = true;
+                                cx.notify();
+                            }
+                        })
+                        .detach();
                         cx.observe_window_bounds(window, |this, window, _| {
                             if !window.is_maximized() && !this.demo {
                                 let b = window.bounds();

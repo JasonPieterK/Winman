@@ -1,0 +1,142 @@
+name: Linux build
+
+# The installer as it can be made without a Windows computer: cross-built on
+# Linux, then installed and run on Windows.
+on:
+  push:
+    branches: [app-ui]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nsis
+      - run: rustup target add x86_64-pc-windows-gnu
+      - run: cargo build --release --locked -p conn-app --target x86_64-pc-windows-gnu
+      - name: Sensor modules
+        # Signed by their author and only run by his signed driver. LGPL-2.1,
+        # shipped as separate files with the licence.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir sensor pawn
+          gh release download 0.2.11 -R namazso/PawnIO.Modules -D pawn \
+            2>pawn.err || { echo "::error::download: $(tr '\n' ' ' <pawn.err)"; exit 1; }
+          echo "::notice::release files: $(ls pawn | tr '\n' ' ')"
+          for z in pawn/*; do 7z x -y -opawn/unzipped "$z" >/dev/null || true; done
+          echo "::notice::inside: $(find pawn/unzipped -type f -printf '%f ' | head -c 600)"
+          for m in IntelMSR.bin AMDFamily17.bin LpcIO.bin IntelMCHBAR.bin SmbusI801.bin SmbusPIIX4.bin; do
+            f=$(find pawn -name "$m" | head -1)
+            test -n "$f" || { echo "::error::$m is not in the release"; exit 1; }
+            cp "$f" sensor/
+          done
+          # The files as first checked. A change in the release stops the build.
+          sha256sum -c <<'SUMS' || { echo "::error::a sensor module changed"; exit 1; }
+          d6ed85d65ab17a22f813ef98207d6d537155ee2ded5976a21cb48413c9b92e5f  sensor/IntelMSR.bin
+          dae74615761b78bdf064dfb3e136252ddcc6fc727d88f14738d0e5800d427a91  sensor/AMDFamily17.bin
+          b3896a1cab0d808fca31fe2ebcae045d59dac690da87b17c858bb8da357eb45e  sensor/LpcIO.bin
+          3f82b832d99b4aac37d2a20fdb7c9baa2a3bc0488612c9019c9484eb0e8a6eae  sensor/IntelMCHBAR.bin
+          a0f7d066e7efda28c0e754c1f52dbd8dc280d388ba8575b514a80cb67490530c  sensor/SmbusI801.bin
+          91f9b4b1c39e3d399ce48477a89d8f6bd3e58a2241064a4daec3a1513dff56e5  sensor/SmbusPIIX4.bin
+          SUMS
+          gh api repos/namazso/PawnIO.Modules/contents/COPYING -q .content | base64 -d > sensor/PawnIO-modules-COPYING.txt
+      - name: Installer
+        shell: bash
+        run: |
+          mkdir app installer
+          cp target/x86_64-pc-windows-gnu/release/conn.exe docs/CONN-APP.txt LICENSE app/
+          cp crates/conn-app/assets/fonts/OFL.txt app/FONT-LICENSE.txt
+          cp sensor/*.bin sensor/PawnIO-modules-COPYING.txt app/
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          makensis -V2 "-DVERSION=$version" "-DAPP=$PWD/app" "-DOUT=$PWD/installer/conn-setup.exe" packaging/conn.nsi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Conn-Setup-linux-built
+          path: installer/conn-setup.exe
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Conn-Setup-linux-built
+      - name: Install, draw and test
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          $setup = Start-Process .\conn-setup.exe -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { Write-Output "::error::setup ended with $($setup.ExitCode)"; exit 1 }
+          $exe = "$env:LOCALAPPDATA\Programs\Conn\conn.exe"
+          if (-not (Test-Path $exe)) { Write-Output "::error::setup did not make $exe"; exit 1 }
+          Add-Type -AssemblyName System.Drawing
+          $runs = @(
+            @('overview', '--page overview'), @('controls', '--page controls'),
+            @('processes', '--page processes'), @('safety', '--page safety'),
+            @('performance', '--page performance'), @('settings', '--page settings')
+          )
+          foreach ($run in $runs) {
+            $file = "$pwd\$($run[0]).bmp"
+            $p = Start-Process $exe -ArgumentList "$($run[1]) --shot $file" -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill() }
+            if (-not (Test-Path $file)) { Write-Output "::error::$($run[0]): no picture"; exit 1 }
+            $picture = [System.Drawing.Bitmap]::new($file)
+            $colors = @{}
+            for ($x = 0; $x -lt $picture.Width; $x += 9) {
+              for ($y = 0; $y -lt $picture.Height; $y += 9) { $colors[$picture.GetPixel($x, $y).ToArgb()] = 1 }
+            }
+            Write-Output "::notice::$($run[0]): $($picture.Width)x$($picture.Height), $($colors.Count) colours"
+            $picture.Dispose()
+            if ($colors.Count -lt 50) { Write-Output "::error::$($run[0]): the window looks blank"; exit 1 }
+          }
+          # Frosted glass: put plain red, plain blue and then fine stripes behind
+          # Conn and read the empty part of its title bar. See-through shows as a
+          # difference between red and blue; blur as stripes that are gone.
+          Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' EnableTransparency 1 -Type DWord -ErrorAction SilentlyContinue
+          @'
+          param($kind)
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $form = New-Object Windows.Forms.Form
+          $form.FormBorderStyle = 'None'
+          $form.WindowState = 'Maximized'
+          if ($kind -eq 'stripes') {
+            $tile = New-Object Drawing.Bitmap 16, 16
+            for ($x = 0; $x -lt 16; $x++) { for ($y = 0; $y -lt 16; $y++) { $tile.SetPixel($x, $y, $(if ($x -lt 8) { [Drawing.Color]::Black } else { [Drawing.Color]::White })) } }
+            $form.BackgroundImage = $tile
+            $form.BackgroundImageLayout = 'Tile'
+          } else { $form.BackColor = [Drawing.Color]::FromName($kind) }
+          [Windows.Forms.Application]::Run($form)
+          '@ | Set-Content behind.ps1
+          foreach ($kind in 'Red', 'Blue', 'stripes') {
+            $behind = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "$pwd\behind.ps1", $kind -PassThru -WindowStyle Hidden
+            Start-Sleep -Seconds 6
+            $file = "$pwd\glass-$kind.bmp"
+            $p = Start-Process $exe -ArgumentList "--demo --page overview --shot $file" -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill() }
+            $behind.Kill()
+            if (-not (Test-Path $file)) { Write-Output "::error::glass $($kind): no picture"; exit 1 }
+            $picture = [System.Drawing.Bitmap]::new($file)
+            $r = 0; $g = 0; $b = 0; $n = 0; $low = 765; $high = 0
+            for ($x = [int]($picture.Width * 0.4); $x -lt [int]($picture.Width * 0.7); $x++) {
+              $c = $picture.GetPixel($x, 20); $r += $c.R; $g += $c.G; $b += $c.B; $n++
+              $sum = $c.R + $c.G + $c.B; $low = [Math]::Min($low, $sum); $high = [Math]::Max($high, $sum)
+            }
+            $picture.Dispose()
+            Write-Output ("::notice::glass over {0}: average {1:N0},{2:N0},{3:N0}, spread {4}" -f $kind, ($r / $n), ($g / $n), ($b / $n), ($high - $low))
+          }
+          $test = Start-Process $exe -ArgumentList '--selftest', '--report', "$pwd\selftest.txt" -PassThru
+          if (-not $test.WaitForExit(900000)) { $test.Kill($true); Write-Output "::error::the self test did not end"; exit 1 }
+          $lines = Get-Content selftest.txt | Where-Object { $_ -notlike '...*' } | ForEach-Object { $_ -replace '%', '%25' }
+          Write-Output "::notice::$($lines -join '%0A')"
+          if ($test.ExitCode -ne 0) { Write-Output "::error::the self test found a control that did not work"; exit 1 }

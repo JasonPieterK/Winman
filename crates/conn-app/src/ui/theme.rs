@@ -9,6 +9,8 @@ use gpui::{Animation, Hsla, Rgba, SpringAnimation, SpringConfig, ease_out_quint,
 pub struct Theme {
     pub light: bool,
     pub bg: u32,
+    /// The window's own fill over the blur.
+    pub tint: Rgba,
     pub glass: Rgba,
     pub line: Rgba,
     pub solid: Rgba,
@@ -34,6 +36,7 @@ pub fn dark() -> Theme {
     Theme {
         light: false,
         bg: 0x15100d,
+        tint: rgba(0x14100fa8),
         glass: rgba(0xffecdc13),
         line: rgba(0xffe8d621),
         solid: rgb(0x231a15),
@@ -59,6 +62,7 @@ pub fn light() -> Theme {
     Theme {
         light: true,
         bg: 0xe8e9f1,
+        tint: rgba(0xf3f4f8b3),
         glass: rgba(0xffffffa3),
         line: rgba(0x2828461c),
         solid: rgb(0xffffff),
