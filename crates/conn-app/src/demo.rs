@@ -303,18 +303,41 @@ pub fn history(now: u64) -> Vec<Record> {
         .map(|i| now - (count - i) * history::MERGED)
         .filter(|time| *time + history::FINE < now);
     let new = (0..fine).map(|i| now - (fine - i) * history::EVERY);
+    let moved = net_use();
     old.chain(new)
         .map(|time| {
             let (reading, apps) = sample(time / 15);
             // A swell over the day, so longer ranges have a shape.
             let swell = 0.6 + 0.4 * (time as f32 * std::f32::consts::TAU / 86_400.0).sin();
-            let mut top: Vec<(String, f32)> = apps
+            let mut top: Vec<_> = apps
                 .iter()
-                .map(|a| (a.name.clone(), a.cpu * swell))
+                .map(|a| (history::intern(&a.name), a.cpu * swell))
                 .collect();
             top.sort_by(|a, b| b.1.total_cmp(&a.1));
             top.truncate(history::TOP);
+            let part = |of: &dyn Fn(&App) -> f32| {
+                let mut found: Vec<_> = apps
+                    .iter()
+                    .map(|a| (history::intern(&a.name), of(a) * swell))
+                    .filter(|p| p.1 > 0.0)
+                    .collect();
+                found.sort_by(|a, b| b.1.total_cmp(&a.1));
+                found.truncate(history::PARTS);
+                found
+            };
+            let by_app = [
+                part(&|a| a.gpu.unwrap_or(0.0)),
+                part(&|a| a.ram as f32),
+                part(&|a| a.ram as f32 / 8.0),
+                part(&|a| a.disk as f32),
+                part(&|a| {
+                    moved
+                        .get(&a.key)
+                        .map_or(0.0, |t| (t.sent + t.received) as f32)
+                }),
+            ];
             Record {
+                by_app,
                 time,
                 cpu: reading.cpu * swell,
                 gpu: reading.gpu.unwrap_or(0.0) * swell,

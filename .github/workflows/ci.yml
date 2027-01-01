@@ -187,11 +187,11 @@ jobs:
             Write-Output "::warning::winget could not check the manifests: $($_.Exception.Message)"
           }
 
-          $folder = "$env:LOCALAPPDATA\Programs\Conn"
-          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Conn'
+          $folder = "$env:ProgramFiles\Conn"
+          $key = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Conn'
           $setup = Start-Process installer\conn-setup.exe -ArgumentList '/S' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { Write-Output "::error::setup ended with $($setup.ExitCode)"; exit 1 }
-          foreach ($file in "$folder\conn.exe", "$folder\uninstall.exe", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Conn.lnk", $key) {
+          foreach ($file in "$folder\conn.exe", "$folder\uninstall.exe", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Conn.lnk", $key) {
             if (-not (Test-Path $file)) { Write-Output "::error::setup did not make $file"; exit 1 }
           }
           # _?= keeps the remover in place, so that it can be waited for.

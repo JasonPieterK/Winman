@@ -325,14 +325,7 @@ impl Conn {
                 .flex_col()
                 .flex_none()
                 .mt_auto()
-                .child(if given {
-                    button(&t, "stop-give", "power", "Stop giving all", Look::Quiet).on_press(
-                        cx.listener(|this, _, _, cx| {
-                            this.all_off();
-                            cx.notify();
-                        }),
-                    )
-                } else {
+                .children((!given).then(|| {
                     button(
                         &t,
                         "give",
@@ -344,7 +337,7 @@ impl Conn {
                         this.ask_give_all(&key);
                         cx.notify();
                     }))
-                }),
+                })),
         )
         .into_any_element()
     }

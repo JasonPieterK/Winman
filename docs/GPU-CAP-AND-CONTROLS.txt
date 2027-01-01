@@ -1,0 +1,24 @@
+GPU limit and Controls page
+
+Goal
+- The GPU limit moves in 1% steps, from 10% to 95%.
+- The GPU limit follows the card quickly.
+- The Controls page is simpler. It keeps every function.
+
+Facts
+- Windows has no GPU percentage limit. Conn pauses the app in short bursts.
+- Work that the app already sent to the card still finishes.
+  Short spikes above the limit can occur.
+
+Work
+1. The pause loop reads the GPU use of each limited app about every 100 ms.
+   It holds a 1 s budget. Done: the 1 s average is within 2 points of the limit.
+2. One RAM lever with handles: "Keep in RAM" (bottom), "in use" (soft),
+   "total" (hard). All three work at the same time.
+3. Card power and card clock are levers in a "Whole card" group.
+   They keep the same values.
+4. CPU, GPU, RAM and disk priority and graphics card are one row of dropdowns.
+   All choices stay.
+5. Efficiency is a toggle. Cores fold into "Cores: All". The presets stay.
+
+Not in scope: download limit.

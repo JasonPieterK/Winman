@@ -2,18 +2,20 @@
 
 use super::widgets::Mirror as _;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use conn_core::Machine;
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Styled, Window, canvas, div, prelude::*, px, relative,
+    AnyElement, App, Bounds, Context, Div, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement, Pixels, SharedString, Styled, Window, canvas, div, prelude::*,
+    px, relative,
 };
 
 use super::theme::Theme;
 use super::widgets::{
     Look, Press as _, area, button, card, gigabytes, icon, net_rate, rate, spaced, strong, text,
 };
-use super::{Conn, Dialog, Metric, Words};
+use super::{Conn, Dialog, Menu, Metric, Words};
 use crate::worker::Command;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -105,57 +107,18 @@ impl Conn {
         self.settings.device_names = names.join("|");
     }
 
-    /// Move, name, hide or save the part that is shown.
-    fn device_tools(&self, device: &Device, keys: Vec<String>, cx: &mut Context<Self>) -> Div {
+    /// Save what is known of this PC and of the part that is shown.
+    fn device_tools(&self, device: &Device, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let key = device.key();
         let small = |id: &'static str, glyph: &str, label: &'static str| {
             button(&t, id, glyph, label, Look::Quiet)
                 .h(px(28.))
                 .px(px(9.))
         };
-        let step = |id: &'static str, glyph: &'static str, label: &'static str, down: bool| {
-            let key = key.clone();
-            let keys = keys.clone();
-            small(id, glyph, label).on_press(cx.listener(move |this, _, _, cx| {
-                let mut keys = keys.clone();
-                if let Some(at) = keys.iter().position(|k| *k == key) {
-                    let to = if down {
-                        (at + 1).min(keys.len() - 1)
-                    } else {
-                        at.saturating_sub(1)
-                    };
-                    keys.swap(at, to);
-                    this.settings.device_order = keys.join("|");
-                    this.store_settings();
-                }
-                cx.notify();
-            }))
-        };
-        let rename = key.clone();
-        let hide = key.clone();
         let mut row = div()
             .flex_rtl()
             .flex_wrap()
             .gap(px(6.))
-            .child(step("device-up", "upload", "Move up", false))
-            .child(step("device-down", "down", "Move down", true))
-            .child(small("device-name", "save", "Rename").on_press(cx.listener(
-                move |this, _, _, cx| {
-                    this.input = this.device_name(&rename).unwrap_or_default();
-                    this.dialog = Some(Dialog::Words(Words::DeviceName(rename.clone())));
-                    cx.notify();
-                },
-            )))
-            .child(small("device-hide", "x_box", "Hide").on_press(cx.listener(
-                move |this, _, _, cx| {
-                    this.settings.hidden_devices =
-                        super::processes::toggled(&this.settings.hidden_devices, &hide, true)
-                            .replace(',', "|");
-                    this.store_settings();
-                    cx.notify();
-                },
-            )))
             .child(
                 small("copy-specs", "save", "Copy specs").on_press(cx.listener(
                     |this, _, _, cx| {
@@ -259,18 +222,67 @@ impl Conn {
 
     fn device_row(
         &self,
-        i: usize,
         device: Device,
         glyph: &'static str,
         name: String,
         value: String,
+        keys: Rc<[String]>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let on = self.device == device;
         let tail = self.device_line(&device);
-        div()
-            .id(("device", i))
+        let key = device.key();
+        let menu = (self.menu == Some(Menu::Device(key.clone()))).then(|| {
+            let rename = key.clone();
+            let hide = key.clone();
+            let rename: Box<dyn Fn(&mut Conn)> = Box::new(move |this| this.rename_device(&rename));
+            let hide: Box<dyn Fn(&mut Conn)> = Box::new(move |this| this.hide_device(&hide));
+            self.popup(vec![("Rename", false, rename), ("Hide", false, hide)], cx)
+        });
+        let (right, typed, dropped) = (key.clone(), key.clone(), key.clone());
+        let (keyed, moved) = (keys.clone(), keys);
+        let row = div()
+            .id(SharedString::from(format!("device-{key}")))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    this.menu = Some(Menu::Device(right.clone()));
+                    cx.notify();
+                }),
+            )
+            .on_drag(Moved(key, name.clone()), |dragged, _, _, cx| {
+                cx.new(|_| dragged.clone())
+            })
+            .on_drop(cx.listener(move |this, from: &Moved, _, cx| {
+                this.move_device(&moved, &from.0, &dropped);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let held = &event.keystroke.modifiers;
+                let at = keyed.iter().position(|k| *k == typed).unwrap_or(0);
+                // The neighbour that is shown: a hidden one is stepped over.
+                let hidden = this.settings.hidden_devices.clone();
+                let shown = |k: &&String| !hidden.split('|').any(|h| h == k.as_str());
+                match event.keystroke.key.as_str() {
+                    "up" if held.alt => {
+                        if let Some(to) = keyed[..at].iter().rev().find(shown) {
+                            this.move_device(&keyed, &typed, to);
+                        }
+                    }
+                    "down" if held.alt => {
+                        if let Some(to) = keyed.iter().skip(at + 1).find(shown) {
+                            this.move_device(&keyed, &typed, to);
+                        }
+                    }
+                    "f2" => this.rename_device(&typed),
+                    "menu" | "apps" => this.menu = Some(Menu::Device(typed.clone())),
+                    "f10" if held.shift => this.menu = Some(Menu::Device(typed.clone())),
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .flex_rtl()
             .flex_none()
             .items_center()
@@ -306,8 +318,29 @@ impl Conn {
             .on_press(cx.listener(move |this, _, _, cx| {
                 this.device = device.clone();
                 cx.notify();
-            }))
+            }));
+        div()
+            .flex_none()
+            .child(row)
+            .children(menu)
             .into_any_element()
+    }
+
+    fn rename_device(&mut self, key: &str) {
+        self.input = self.device_name(key).unwrap_or_default();
+        self.dialog = Some(Dialog::Words(Words::DeviceName(key.to_owned())));
+    }
+
+    fn hide_device(&mut self, key: &str) {
+        self.settings.hidden_devices =
+            super::processes::toggled(&self.settings.hidden_devices, key, true).replace(',', "|");
+        self.store_settings();
+    }
+
+    /// Put one part where another is.
+    fn move_device(&mut self, keys: &[String], from: &str, to: &str) {
+        self.settings.device_order = reordered(keys, from, to).join("|");
+        self.store_settings();
     }
 
     /// The bar between the device list and the rest: drag it to change the
@@ -476,7 +509,7 @@ impl Conn {
             let key = e.0.key();
             order.iter().position(|k| *k == key).unwrap_or(order.len())
         });
-        let all_keys: Vec<String> = entries.iter().map(|e| e.0.key()).collect();
+        let all_keys: Rc<[String]> = entries.iter().map(|e| e.0.key()).collect();
         let hidden: Vec<&str> = self.settings.hidden_devices.split('|').collect();
         let before = entries.len();
         entries.retain(|e| !hidden.contains(&e.0.key().as_str()));
@@ -800,14 +833,9 @@ impl Conn {
             .p(px(8.))
             .gap(px(4.))
             .overflow_y_scroll()
-            .children(
-                entries
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (d, glyph, name, value))| {
-                        self.device_row(i, d, glyph, name, value, cx)
-                    }),
-            )
+            .children(entries.into_iter().map(|(d, glyph, name, value)| {
+                self.device_row(d, glyph, name, value, all_keys.clone(), cx)
+            }))
             .when(hidden_count > 0, |el| {
                 el.child(
                     button(&t, "show-devices", "layers", "Show hidden", Look::Quiet)
@@ -835,7 +863,7 @@ impl Conn {
                     .child(text(sub, 13., t.t3).flex_1().min_w_0().truncate())
                     .child(text("last 60 seconds", 12., t.t3)),
             )
-            .child(self.device_tools(&device, all_keys, cx))
+            .child(self.device_tools(&device, cx))
             .child(div().flex_1().min_h_0().child(area(
                 self.device_line(&device),
                 60.0,
@@ -1037,5 +1065,37 @@ impl Conn {
             .child(self.width_handle(width, cx))
             .child(right)
             .into_any_element()
+    }
+}
+
+/// A part being dragged to another place in the list.
+#[derive(Clone)]
+struct Moved(String, String);
+
+impl gpui::Render for Moved {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(self.1.clone())
+    }
+}
+
+/// The keys with `from` put where `to` is.
+fn reordered(keys: &[String], from: &str, to: &str) -> Vec<String> {
+    let mut keys = keys.to_vec();
+    let find = |keys: &[String], k: &str| keys.iter().position(|x| x == k);
+    if let (Some(a), Some(b)) = (find(&keys, from), find(&keys, to)) {
+        let moved = keys.remove(a);
+        keys.insert(b, moved);
+    }
+    keys
+}
+
+#[cfg(test)]
+mod reorder_tests {
+    #[test]
+    fn a_part_takes_the_place_it_is_dropped_on() {
+        let keys: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        assert_eq!(super::reordered(&keys, "a", "c"), ["b", "c", "a"]);
+        assert_eq!(super::reordered(&keys, "c", "a"), ["c", "a", "b"]);
+        assert_eq!(super::reordered(&keys, "x", "a"), keys);
     }
 }

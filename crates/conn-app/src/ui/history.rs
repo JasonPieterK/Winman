@@ -11,8 +11,8 @@ use gpui::{
 
 use super::theme::Theme;
 use super::widgets::{
-    Look, Press as _, area, button, card, gigabytes, icon, net_rate, rate, spaced, spark, strong,
-    text,
+    Look, Press as _, area, button, card, gigabytes, icon, net_rate, rate, spaced, spark, stack,
+    strong, text,
 };
 use super::{Conn, Dialog, Metric, Words};
 use crate::worker::Command;
@@ -59,6 +59,75 @@ fn value(r: &Record, metric: Metric) -> f64 {
         Metric::Disk => r.disk as f64,
         Metric::Net => r.net as f64,
     }
+}
+
+/// Each app's part of one reading in a record. Records of older versions name
+/// apps for the processor only.
+fn parts_of(r: &Record, metric: Metric) -> &[(std::sync::Arc<str>, f32)] {
+    match metric {
+        Metric::Cpu => &r.top,
+        Metric::Gpu => &r.by_app[0],
+        Metric::Ram => &r.by_app[1],
+        Metric::Vram => &r.by_app[2],
+        Metric::Disk => &r.by_app[3],
+        Metric::Net => &r.by_app[4],
+    }
+}
+
+/// The five apps with the largest share of any one reading, by name so that a
+/// change of rank alone does not change a colour.
+fn chosen_apps(slices: &[Option<&Record>]) -> Vec<String> {
+    let mut best: std::collections::HashMap<&str, f64> = Default::default();
+    for metric in Metric::ALL {
+        let total: f64 = slices.iter().flatten().map(|r| value(r, metric)).sum();
+        let mut sums: std::collections::HashMap<&str, f64> = Default::default();
+        for r in slices.iter().flatten() {
+            for (name, v) in parts_of(r, metric) {
+                *sums.entry(name).or_default() += f64::from(*v);
+            }
+        }
+        for (name, sum) in sums {
+            let share = sum / total.max(1.0);
+            let slot = best.entry(name).or_default();
+            *slot = slot.max(share);
+        }
+    }
+    let mut ranked: Vec<(&str, f64)> = best.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let mut names: Vec<String> = ranked.iter().take(5).map(|a| a.0.to_owned()).collect();
+    names.sort();
+    names
+}
+
+/// One bar in parts: each chosen app that is in it, by its number, and the rest
+/// (`None`). The parts never add up to more than the total: memory that apps
+/// share, for one, would be counted twice.
+fn split(r: &Record, metric: Metric, apps: &[String]) -> Vec<(Option<usize>, f64, f64)> {
+    let total = value(r, metric);
+    let found: Vec<(usize, f64)> = apps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, app)| {
+            let sum: f64 = parts_of(r, metric)
+                .iter()
+                .filter(|p| *p.0 == **app)
+                .map(|p| f64::from(p.1))
+                .sum();
+            (sum > 0.0).then_some((i, sum))
+        })
+        .collect();
+    let sum: f64 = found.iter().map(|p| p.1).sum();
+    let fit = if sum > total { total / sum } else { 1.0 };
+    // (app, its reading, the height it takes)
+    let mut parts: Vec<(Option<usize>, f64, f64)> = found
+        .into_iter()
+        .map(|(i, v)| (Some(i), v, v * fit))
+        .collect();
+    let rest = (total - sum).max(0.0);
+    if rest > 0.0 || parts.is_empty() {
+        parts.push((None, rest, rest));
+    }
+    parts
 }
 
 fn shown(metric: Metric, v: f64) -> String {
@@ -126,7 +195,7 @@ impl Conn {
     }
 
     /// Cover half or twice the time, around the same end.
-    fn zoom(&mut self, closer: bool) {
+    pub(super) fn zoom(&mut self, closer: bool) {
         let most = conn_core::history::keep_for(self.settings.history_days);
         self.span = if closer {
             (self.span / 2).max(SHORTEST)
@@ -141,7 +210,7 @@ impl Conn {
     }
 
     /// Move the graphs by a share of their width; a positive share goes back.
-    fn pan(&mut self, share: f32) {
+    pub(super) fn pan(&mut self, share: f32) {
         let first = self.records.first().map_or(0, |r| r.time);
         let last = self.records.last().map_or(0, |r| r.time);
         let most = (last - first).saturating_sub(self.span);
@@ -180,7 +249,12 @@ impl Conn {
     }
 
     /// Takes clicks, the wheel and dragging over a graph.
-    fn input(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn input(
+        &self,
+        count: usize,
+        lane: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let entity = cx.entity();
         canvas(
             |_, _, _| (),
@@ -202,10 +276,23 @@ impl Conn {
                 let view = entity.clone();
                 window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
                     if !bounds.contains(&e.position) {
+                        view.update(cx, |this, cx| {
+                            if lane.is_some() && this.hover.map(|h| h.0) == lane {
+                                this.hover = None;
+                                cx.notify();
+                            }
+                        });
                         return;
                     }
                     let x = across(e.position);
+                    let up = (bounds.bottom() - e.position.y) / bounds.size.height;
                     view.update(cx, |this, cx| {
+                        let slice = ((x * count as f32) as usize).min(count - 1);
+                        let hover = lane.map(|l| (l, slice, (up * 1000.0) as u32));
+                        if hover.is_some() && this.hover != hover {
+                            this.hover = hover;
+                            cx.notify();
+                        }
                         let Some(from) = this.history_drag else {
                             return;
                         };
@@ -336,7 +423,7 @@ impl Conn {
                     .h(px(16.))
                     .children(dots)
                     .children(high)
-                    .child(self.input(count, cx)),
+                    .child(self.input(count, None, cx)),
             )
     }
 
@@ -381,7 +468,7 @@ impl Conn {
             .child(
                 layers
                     .children(self.marker(count))
-                    .child(self.input(count, cx)),
+                    .child(self.input(count, None, cx)),
             )
             .into_any_element()
     }
@@ -439,23 +526,54 @@ impl Conn {
             Some(name) => r
                 .top
                 .iter()
-                .find(|(n, _)| n == name)
+                .find(|(n, _)| **n == *name)
                 .map_or(0.0, |(_, cpu)| f64::from(*cpu)),
             None => value(r, metric),
         };
         let peak = slices.iter().flatten().map(|r| read(r)).fold(0.0, f64::max);
-        let top = match metric {
-            Metric::Cpu | Metric::Gpu => 100.0,
-            Metric::Ram => self.reading.ram_total as f64,
-            Metric::Vram => self.reading.vram_total.unwrap_or(0) as f64,
-            Metric::Disk | Metric::Net => peak,
-        }
-        .max(1.0);
+        let top = self.top_of(metric, peak);
         let line = slices
             .iter()
             .map(|r| r.map_or(0.0, |r| (read(r) / top) as f32))
             .collect();
         (line, peak)
+    }
+
+    /// The value at the top of a graph.
+    fn top_of(&self, metric: Metric, peak: f64) -> f64 {
+        match metric {
+            Metric::Cpu | Metric::Gpu => 100.0,
+            Metric::Ram => self.reading.ram_total as f64,
+            Metric::Vram => self.reading.vram_total.unwrap_or(0) as f64,
+            Metric::Disk | Metric::Net => peak,
+        }
+        .max(1.0)
+    }
+
+    /// Which colour is which app.
+    fn legend(&self, apps: &[String]) -> gpui::Div {
+        let t = self.theme;
+        let colors = t.apps();
+        div()
+            .flex_rtl()
+            .flex_wrap()
+            .flex_none()
+            .gap(px(14.))
+            .children(
+                apps.iter()
+                    .map(String::as_str)
+                    .chain(["Other apps"])
+                    .enumerate()
+                    .map(|(i, name)| {
+                        let color = if i < apps.len() { colors[i] } else { t.c3 };
+                        div()
+                            .flex_rtl()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().size(px(10.)).rounded(px(3.)).bg(color))
+                            .child(text(name.to_owned(), 12., t.t2))
+                    }),
+            )
     }
 
     /// The last second the graphs show: now, or earlier after stepping back.
@@ -489,10 +607,41 @@ impl Conn {
         &self,
         metric: Metric,
         slices: &[Option<&Record>],
+        apps: &[String],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
-        let (line, peak) = self.line_of(metric, slices);
+        let (_, peak) = self.line_of(metric, slices);
+        let top = self.top_of(metric, peak);
+        let colors = t.apps();
+        let color = |app: Option<usize>| app.map_or(t.c3, |i| colors[i]);
+        // Following a program, the processor graph shows only its share.
+        let follow = self.follow.as_deref().filter(|_| metric == Metric::Cpu);
+        let parts = |r: &Record| match follow {
+            Some(name) => {
+                let v = r
+                    .top
+                    .iter()
+                    .find(|p| *p.0 == *name)
+                    .map_or(0.0, |p| f64::from(p.1));
+                vec![(apps.iter().position(|a| a == name), v, v)]
+            }
+            None => split(r, metric, apps),
+        };
+        let bars = slices
+            .iter()
+            .map(|r| {
+                r.map_or_else(
+                    || vec![(t.c3, 0.0)],
+                    |r| {
+                        parts(r)
+                            .into_iter()
+                            .map(|(app, _, h)| (color(app), (h / top) as f32))
+                            .collect()
+                    },
+                )
+            })
+            .collect();
         let count = slices.len();
         let number = Metric::ALL.iter().position(|&m| m == metric).unwrap_or(0);
         let tall = self.settings.lanes_tall & (1 << number) != 0;
@@ -547,15 +696,71 @@ impl Conn {
                     .flex_1()
                     .h_full()
                     .cursor_pointer()
-                    .child(spark(line, t.c3, t.acc, 0))
+                    .child(stack(bars))
                     .children(self.marker(count))
-                    .child(self.input(count, cx)),
+                    .child(self.input(count, Some(number), cx))
+                    .children(
+                        self.hover
+                            .filter(|h| h.0 == number)
+                            .and_then(|(_, at, up)| {
+                                let r = slices.get(at).copied().flatten()?;
+                                // The part under the pointer; above the bar, the total.
+                                let mut height = 0.0;
+                                let under = parts(r).into_iter().find(|p| {
+                                    height += p.2 / top;
+                                    f64::from(up) / 1000.0 <= height
+                                });
+                                let (name, v, dot) = match under {
+                                    Some((app, v, _)) => (
+                                        app.map_or_else(
+                                            || follow.unwrap_or("Other apps").to_owned(),
+                                            |i| apps[i].clone(),
+                                        ),
+                                        v,
+                                        color(app),
+                                    ),
+                                    None => ("Total".to_owned(), value(r, metric), t.t3),
+                                };
+                                let shown = match metric {
+                                    Metric::Cpu | Metric::Gpu => {
+                                        super::widgets::regional(format!("{v:.1}%"))
+                                    }
+                                    _ => shown(metric, v),
+                                };
+                                let x = (at as f32 + 0.5) / count as f32;
+                                Some(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .map(|el| {
+                                            if x < 0.5 {
+                                                el.left(relative(x))
+                                            } else {
+                                                el.right(relative(1.0 - x))
+                                            }
+                                        })
+                                        .flex_rtl()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .rounded(px(8.))
+                                        .bg(t.solid)
+                                        .border_1()
+                                        .border_color(t.line)
+                                        .child(div().size(px(9.)).rounded(px(2.)).bg(dot))
+                                        .child(text(name, 12., t.t2))
+                                        .child(strong(shown, 12., t.t1)),
+                                )
+                            }),
+                    ),
             )
             .into_any_element()
     }
 
     fn moment_panel(&self, slices: &[Option<&Record>], cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
+        let picked_apps = chosen_apps(slices);
         let end = self.records.last().map_or(0, |r| r.time);
         // A picked slice with nothing in it says why.
         let empty = self
@@ -665,14 +870,26 @@ impl Conn {
                         .map(|(n, c, l)| (n, c, Some(l)))
                         .collect()
                 } else {
-                    r.top.iter().map(|(n, c)| (n.clone(), *c, None)).collect()
+                    r.top
+                        .iter()
+                        .map(|(n, c)| (n.to_string(), *c, None))
+                        .collect()
                 };
                 apps.into_iter()
                     .enumerate()
                     .map(|(i, (name, cpu, trace))| {
                         let on = self.follow.as_ref() == Some(&name);
                         let chosen = name.clone();
+                        let dot = picked_apps.iter().position(|a| a == &name).map(|i| {
+                            div()
+                                .size(px(9.))
+                                .flex_none()
+                                .rounded(px(2.))
+                                .bg(t.apps()[i])
+                        });
                         line(name, super::widgets::regional(format!("{cpu:.1}%")))
+                            .items_center()
+                            .children(dot)
                             .children(trace.map(|l| {
                                 div()
                                     .w(px(56.))
@@ -1060,43 +1277,6 @@ impl Conn {
                 )),
             )
             .child(
-                small("zoom-in", "search", "Zoom in", false).on_press(cx.listener(
-                    |this, _, _, cx| {
-                        this.zoom(true);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                small("zoom-out", "layers", "Zoom out", false).on_press(cx.listener(
-                    |this, _, _, cx| {
-                        this.zoom(false);
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                small("earlier", "undo", "Earlier", false).on_press(cx.listener(
-                    move |this, _, _, cx| {
-                        let first = this.records.first().map_or(0, |r| r.time);
-                        if this.range_end().saturating_sub(span) > first {
-                            this.back += span / 2;
-                            this.moment = None;
-                        }
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                small("later", "chevron", "Later", false)
-                    .when(self.back == 0, |el| el.opacity(0.4))
-                    .on_press(cx.listener(move |this, _, _, cx| {
-                        this.back = this.back.saturating_sub(span / 2);
-                        this.moment = None;
-                        cx.notify();
-                    })),
-            )
-            .child(
                 small("live", "bolt", "Live", self.back == 0).on_press(cx.listener(
                     |this, _, _, cx| {
                         this.back = 0;
@@ -1186,12 +1366,15 @@ impl Conn {
             self.heat_map(cx)
         } else {
             let slices = self.slices();
+            let apps = chosen_apps(&slices);
+            // One graph has a colour for each reading, so it names no apps.
+            let legend = (!self.overlay).then(|| self.legend(&apps));
             let mut lanes: Vec<AnyElement> = if self.overlay {
                 vec![self.overlaid(&slices, cx)]
             } else {
                 self.lanes_shown()
                     .into_iter()
-                    .map(|m| self.lane(m, &slices, cx))
+                    .map(|m| self.lane(m, &slices, &apps, cx))
                     .collect()
             };
             lanes.push(self.event_lane(slices.len(), cx).into_any_element());
@@ -1206,14 +1389,15 @@ impl Conn {
                 .gap(px(8.))
                 .child(text(
                     format!(
-                        "{} to {}. Click a graph for that moment, drag to move, scroll to \
-                         zoom. Conn records only while it is open.",
+                        "{} to {}. Click a graph for that moment, drag or arrows to move, \
+                         scroll or + and - to zoom. Conn records only while it is open.",
                         super::widgets::stamp(start, when::offset_at(start)),
                         super::widgets::stamp(end, when::offset_at(end)),
                     ),
                     12.5,
                     t.t3,
                 ))
+                .children(legend)
                 .child(
                     div()
                         .flex_rtl()
@@ -1246,5 +1430,27 @@ impl Conn {
             .children(overview)
             .child(body)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bar_is_its_apps_and_the_rest_and_never_more() {
+        let mut r = Record {
+            ram: 100,
+            ..Record::default()
+        };
+        r.by_app[1] = vec![("a".into(), 30.0), ("b".into(), 20.0)];
+        let apps = ["a".to_owned()];
+        assert_eq!(
+            split(&r, Metric::Ram, &apps),
+            [(Some(0), 30.0, 30.0), (None, 70.0, 70.0)]
+        );
+        r.ram = 15;
+        assert_eq!(split(&r, Metric::Ram, &apps), [(Some(0), 30.0, 15.0)]);
+        assert_eq!(chosen_apps(&[Some(&r)]), ["a", "b"]);
     }
 }

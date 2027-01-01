@@ -103,6 +103,34 @@ pub fn next_pause(pause: f32, used: f32, cap: f32, run: f32) -> f32 {
     (period - run).clamp(0.0, MOST_PAUSE)
 }
 
+/// How fast a graphics limit corrects itself, per second.
+const GAIN: f32 = 2.0;
+
+/// The fast graphics limit: `duty` is the share of time the app may run. Time
+/// used above the cap lowers it and time left under the cap raises it, each in
+/// proportion, so the average settles on the cap.
+pub struct Pace {
+    duty: f32,
+}
+
+impl Pace {
+    /// A first guess, as if the app filled the card while running.
+    pub fn new(cap: f32) -> Self {
+        Self {
+            duty: (cap / 100.0).clamp(0.01, 1.0),
+        }
+    }
+
+    /// The pause between `run` milliseconds of running, given what the app
+    /// `used` of the card, percent, in the last `seconds`.
+    pub fn next(&mut self, used: f32, seconds: f32, cap: f32, run: f32) -> f32 {
+        let least = run / (run + MOST_PAUSE);
+        let error = (cap - used) / cap.max(1.0);
+        self.duty = (self.duty * (GAIN * seconds.min(0.5) * error).exp()).clamp(least, 1.0);
+        (run / self.duty - run).clamp(0.0, MOST_PAUSE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +158,37 @@ mod tests {
         }
         assert_eq!(pause, 0.0);
         assert_eq!(next_pause(MOST_PAUSE, 100.0, 10.0, 15.0), MOST_PAUSE);
+    }
+
+    #[test]
+    fn the_fast_limit_holds_every_second_to_the_cap() {
+        const RUN: usize = 15;
+        // `lag` is how late the card does the work the app sent, in ms.
+        for (cap, lag) in [10, 33, 95].into_iter().flat_map(|c| [(c, 0), (c, 150)]) {
+            let cap = cap as f32;
+            let mut pace = Pace::new(cap);
+            // Starts unpaused, as after a long idle.
+            let (mut pause, mut left, mut paused) = (0, RUN, false);
+            let mut sent = vec![0u32; lag];
+            let mut done = Vec::new();
+            for ms in 0..12_000 {
+                if left == 0 {
+                    paused = !paused && pause > 0;
+                    left = if paused { pause } else { RUN };
+                }
+                left -= 1;
+                sent.push(u32::from(!paused));
+                done.push(sent[ms]);
+                if ms % 100 == 99 {
+                    let used = done[ms - 99..].iter().sum::<u32>() as f32;
+                    pause = pace.next(used, 0.1, cap, RUN as f32).round() as usize;
+                }
+            }
+            for second in done[4000..].chunks(1000) {
+                let used = second.iter().sum::<u32>() as f32 / 10.0;
+                assert!((used - cap).abs() <= 2.0, "cap {cap} lag {lag}: {used}");
+            }
+        }
     }
 
     #[test]

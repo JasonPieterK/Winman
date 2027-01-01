@@ -141,6 +141,7 @@ pub fn restore() -> Result<(), String> {
     write(None)?;
     // The copy stays while the background service runs from it.
     if helper::state().is_none()
+        && !crate::install::registered()
         && let Some(copy) = copy_path()
     {
         for extra in crate::install::EXTRAS {

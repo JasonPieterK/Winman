@@ -57,8 +57,9 @@ use crate::worker::{self, Command, Event, Tool, Tray, Watch};
 /// The key under which all other apps share limits. Matches the engine.
 pub const OTHERS: &str = "*others";
 const HISTORY: usize = 60;
-/// How often the graphs are redrawn while the window is in front.
-const FRAME: Duration = Duration::from_millis(33);
+/// How often the graphs are redrawn while the window is in front. A graph
+/// moves less than a pixel in this time, so drawing more often only costs.
+const FRAME: Duration = Duration::from_millis(66);
 const KEEP_FOR: Duration = Duration::from_secs(15);
 /// The official releases of the sensor driver.
 const DRIVER_PAGE: &str = "https://github.com/namazso/PawnIO.Setup/releases";
@@ -197,6 +198,16 @@ pub enum Lever {
     Upload,
     /// Most of the graphics card the app may use.
     Gpu,
+    RamKeep,
+    CardPower,
+    CardClock,
+}
+
+/// A small list that floats by the thing that opened it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Menu {
+    Pick(&'static str),
+    Device(String),
 }
 
 /// One second of history. Shares are of the whole PC, 0..1.
@@ -392,7 +403,11 @@ pub struct Conn {
     overlay: bool,
     /// Where the pointer was last, while the graphs are dragged.
     history_drag: Option<f32>,
+    /// The graph, slice and height (of 1000) under the pointer on History.
+    hover: Option<(usize, usize, u32)>,
     history_options: bool,
+    menu: Option<Menu>,
+    cores_open: bool,
     /// Where the device list's edge was taken hold of, and its width then.
     width_drag: Option<(f32, f32)>,
     /// Where the Services list is scrolled to.
@@ -603,7 +618,10 @@ impl Conn {
             lanes_off: 0,
             overlay: false,
             history_drag: None,
+            hover: None,
             history_options: false,
+            menu: None,
+            cores_open: false,
             width_drag: None,
             service_scroll: gpui::UniformListScrollHandle::new(),
             range_view: false,
@@ -1663,6 +1681,7 @@ impl Conn {
             self.composing = None;
             self.moment = None;
             self.picked = None;
+            self.menu = None;
             self.frozen = None;
             self.panel = processes::Panel::None;
             self.marked.clear();
@@ -1760,7 +1779,7 @@ impl Conn {
                 } else {
                     window.focus_next(cx);
                 }
-                let held = self.dialog.is_some() || self.columns_open();
+                let held = self.dialog.is_some() || self.columns_open() || self.menu.is_some();
                 if !held || self.dialog_focus.contains_focused(window, cx) {
                     break;
                 }
@@ -1822,6 +1841,10 @@ impl Conn {
             return;
         }
         if key == "escape" {
+            if self.menu.take().is_some() {
+                window.focus(&self.focus, cx);
+                return;
+            }
             if self.dialog.take().is_none()
                 && std::mem::take(&mut self.panel) == processes::Panel::None
             {
@@ -1848,6 +1871,17 @@ impl Conn {
             )
         ) {
             self.type_input(event, cx);
+            return;
+        }
+        // The graphs of History: arrows move through time, + and - zoom.
+        if self.page == Page::History && self.dialog.is_none() {
+            match key {
+                "left" => self.pan(0.25),
+                "right" => self.pan(-0.25),
+                "up" | "+" | "=" => self.zoom(true),
+                "down" | "-" => self.zoom(false),
+                _ => {}
+            }
             return;
         }
         if !self.searches() || self.dialog.is_some() {
@@ -2192,34 +2226,6 @@ impl Conn {
                         .child(strong("Hang guard off", 12., t.t1)),
                 )
             })
-            .when(!self.demo && self.elevated, |el| {
-                el.child(
-                    div()
-                        .flex_rtl()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(30.))
-                        .px(px(12.))
-                        .rounded(px(15.))
-                        .border_1()
-                        .border_color(t.line)
-                        .child(icon("shield", 13., t.ok))
-                        .child(text("Administrator", 12., t.t2)),
-                )
-            })
-            .when(!self.demo && !self.elevated, |el| {
-                el.child(
-                    button(&t, "admin", "shield", "Run as administrator", Look::Quiet).on_press(
-                        cx.listener(|_, _, _, _cx| {
-                            #[cfg(windows)]
-                            if crate::sys::restart_as_admin() {
-                                _cx.quit();
-                            }
-                        }),
-                    ),
-                )
-            })
             .child(
                 button(
                     &t,
@@ -2252,9 +2258,8 @@ impl Conn {
     }
 
     /// The strip under the header: the countdown, the red bar or a notice.
-    /// One line of readings along the bottom of every page, with how often
-    /// they are read and whether Conn runs as administrator.
-    fn status_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// One line of readings along the bottom of every page,
+    fn status_bar(&self) -> gpui::Div {
         let t = self.theme;
         let r = &self.reading;
         let (disk, disk_unit) = widgets::rate(r.disk);
@@ -2272,11 +2277,6 @@ impl Conn {
         }
         words.push(format!("Disk {disk} {disk_unit}"));
         words.push(format!("Network {net} {net_unit}"));
-        let pace = match self.settings.every {
-            2 => 1,
-            5 => 2,
-            _ => 0,
-        };
         div()
             .flex_rtl()
             .flex_none()
@@ -2284,31 +2284,6 @@ impl Conn {
             .gap(px(16.))
             .px(px(6.))
             .children(words.into_iter().map(|w| widgets::text(w, 12., t.t3)))
-            .child(div().flex_1())
-            .child(widgets::text("Read every", 12., t.t3))
-            .child(self.segments(
-                "status-every",
-                &["1 s", "2 s", "5 s"],
-                pace,
-                40.,
-                true,
-                |this, i| {
-                    this.settings.every = [1, 2, 5][i.min(2)];
-                    this.pace = this.settings.every;
-                    this.send(Command::Rate(this.settings.every));
-                    this.store_settings();
-                },
-                cx,
-            ))
-            .child(widgets::text(
-                if self.elevated {
-                    "Administrator"
-                } else {
-                    "Standard rights"
-                },
-                12.,
-                t.t3,
-            ))
     }
 
     fn bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2368,14 +2343,6 @@ impl Conn {
                             t.t1,
                         )
                         .flex_1(),
-                    )
-                    .child(
-                        button(&t, "bar-off", "power", "ALL OFF", Look::Danger)
-                            .h(px(34.))
-                            .on_press(cx.listener(|this, _, _, cx| {
-                                this.all_off();
-                                cx.notify();
-                            })),
                     )
                     .into_any_element(),
             )
@@ -3195,7 +3162,7 @@ impl Render for Conn {
                                     // Overview shows the readings itself, in large.
                                     .when(
                                         !self.settings.no_status && self.page != Page::Overview,
-                                        |el| el.child(self.status_bar(cx)),
+                                        |el| el.child(self.status_bar()),
                                     ),
                             ),
                     )
@@ -3400,8 +3367,18 @@ pub fn run(options: Options) {
             }
             while let Some(event) = inbox.next().await {
                 let taken = window.update(cx, |this, _, cx| {
+                    // A pulse only moves the live graphs. In front, the frame
+                    // timer draws them; on a page without one, nothing moves.
+                    let pulse = matches!(event, Event::Pulse { .. });
                     this.take(event, cx);
-                    this.redraw(cx);
+                    let live = matches!(
+                        this.page,
+                        Page::Overview | Page::Controls | Page::Performance
+                    ) || this.mini.is_some()
+                        || !this.strips.is_empty();
+                    if !pulse || (live && (!this.gliding || this.unseen)) {
+                        this.redraw(cx);
+                    }
                 });
                 if taken.is_err() {
                     break;

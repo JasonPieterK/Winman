@@ -1,5 +1,5 @@
 ; Conn's installer. One flat, borderless window drawn to match the app.
-; Installs for the current user, with no administrator rights, to the same
+; Installs for all users into Program Files, as administrator, to the same
 ; place and the same registry entries the app's own Install button uses.
 ;
 ;   makensis -DVERSION=0.2.0 -DAPP=<folder with conn.exe> packaging/conn.nsi
@@ -41,8 +41,8 @@ SetCompressor /SOLID lzma
 
 Name "Conn"
 OutFile "${OUT}"
-InstallDir "$LOCALAPPDATA\Programs\Conn"
-RequestExecutionLevel user
+InstallDir "$PROGRAMFILES64\Conn"
+RequestExecutionLevel admin
 Icon "..\crates\conn-app\assets\conn.ico"
 UninstallIcon "..\crates\conn-app\assets\conn.ico"
 BrandingText " "
@@ -242,6 +242,43 @@ FunctionEnd
 
 ; ---- install
 
+; The install of older versions, for one user only. Saved values stay.
+Function RemoveOld
+  SetShellVarContext current
+  ReadRegStr $0 HKCU "${RUN}" "Conn"
+  ${If} $0 != ""
+    StrCpy $AtSignIn 1
+    DeleteRegValue HKCU "${RUN}" "Conn"
+  ${EndIf}
+  StrCpy $1 "$LOCALAPPDATA\Programs\Conn"
+  ; A link could point anywhere, and these rights reach everywhere.
+  System::Call 'kernel32::GetFileAttributesW(w r1) i .r2'
+  IntOp $2 $2 & 0x400
+  ${If} ${FileExists} "$1\conn.exe"
+  ${AndIf} $2 == 0
+    ClearErrors
+    Delete "$1\conn.exe"
+    ${If} ${Errors}
+      MessageBox MB_ICONEXCLAMATION "Quit Conn first, from the icon beside the clock. Then run this setup again." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+    Delete "$1\conn.old"
+    Delete "$1\uninstall.exe"
+    Delete "$1\*.bin"
+    Delete "$1\PawnIO-modules-COPYING.txt"
+    Delete "$1\LICENSE"
+    RMDir "$1"
+  ${EndIf}
+  Delete "$SMPROGRAMS\Conn.lnk"
+  ${If} ${FileExists} "$DESKTOP\Conn.lnk"
+    StrCpy $WantDesktop 1
+    Delete "$DESKTOP\Conn.lnk"
+  ${EndIf}
+  DeleteRegKey HKCU "${UNINSTALL}"
+  SetShellVarContext all
+FunctionEnd
+
 Function ToggleSignIn
   !insertmacro Toggle $SwitchSignIn $AtSignIn
 FunctionEnd
@@ -259,7 +296,7 @@ Function Welcome
   ${NSD_OnClick} $SwitchDesktop ToggleDesktop
   !insertmacro Picture $0 "install" 160 318 240 44
   ${NSD_OnClick} $0 Next
-  !insertmacro Words "For you only. No administrator needed." $SmallFont ${MUTED} 20 378 520 20 ${CENTRE}
+  !insertmacro Words "For all users. Conn runs with administrator rights." $SmallFont ${MUTED} 20 378 520 20 ${CENTRE}
   !insertmacro Picture $0 "close" 516 12 32 32
   ${NSD_OnClick} $0 Close
   nsDialogs::Show
@@ -287,6 +324,8 @@ UninstPage custom un.Confirm
 UninstPage instfiles "" un.Progress
 
 Function .onInit
+  SetRegView 64
+  SetShellVarContext all
   StrCpy $AtSignIn 0
   StrCpy $WantDesktop 0
   ${IfNot} ${Silent}
@@ -299,6 +338,13 @@ Function .onGUIInit
 FunctionEnd
 
 Section "Conn"
+  Call RemoveOld
+  ; The background service holds the program file.
+  nsExec::Exec '"$SYSDIR\sc.exe" stop ConnService'
+  Pop $0
+  ${If} $0 == 0
+    Sleep 2000
+  ${EndIf}
   SetOutPath $INSTDIR
   ; A running Conn keeps its file locked.
   ${If} ${FileExists} "$INSTDIR\conn.exe"
@@ -335,19 +381,22 @@ Section "Conn"
     CreateShortcut "$DESKTOP\Conn.lnk" "$INSTDIR\conn.exe"
   ${EndIf}
   ${If} $AtSignIn == 1
-    WriteRegStr HKCU "${RUN}" "Conn" '"$INSTDIR\conn.exe" --tray'
+    ; A task with the highest rights, so that signing in shows no prompt.
+    ExecWait '"$INSTDIR\conn.exe" --sign-in'
   ${EndIf}
-  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Conn"
-  WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNINSTALL}" "Publisher" "Conn"
-  WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\conn.exe"
-  WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKCU "${UNINSTALL}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
-  WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+  WriteRegStr HKLM "${UNINSTALL}" "DisplayName" "Conn"
+  WriteRegStr HKLM "${UNINSTALL}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "${UNINSTALL}" "Publisher" "Conn"
+  WriteRegStr HKLM "${UNINSTALL}" "DisplayIcon" "$INSTDIR\conn.exe"
+  WriteRegStr HKLM "${UNINSTALL}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKLM "${UNINSTALL}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKLM "${UNINSTALL}" "NoModify" 1
+  WriteRegDWORD HKLM "${UNINSTALL}" "NoRepair" 1
   SectionGetSize 0 $0
-  WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" $0
+  WriteRegDWORD HKLM "${UNINSTALL}" "EstimatedSize" $0
+  nsExec::Exec '"$SYSDIR\sc.exe" start ConnService'
+  Pop $0
 SectionEnd
 
 ; ---- remove
@@ -369,6 +418,8 @@ Function un.Confirm
 FunctionEnd
 
 Function un.onInit
+  SetRegView 64
+  SetShellVarContext all
   StrCpy $DeleteData 0
   ${IfNot} ${Silent}
     Call un.Setup
@@ -380,6 +431,11 @@ Function un.onGUIInit
 FunctionEnd
 
 Section "un.Conn"
+  nsExec::Exec '"$SYSDIR\sc.exe" stop ConnService'
+  Pop $0
+  ${If} $0 == 0
+    Sleep 2000
+  ${EndIf}
   ${If} ${FileExists} "$INSTDIR\conn.exe"
     ClearErrors
     Delete "$INSTDIR\conn.exe"
@@ -403,13 +459,24 @@ Section "un.Conn"
   Delete "$SMPROGRAMS\Conn.lnk"
   Delete "$DESKTOP\Conn.lnk"
   DeleteRegValue HKCU "${RUN}" "Conn"
-  DeleteRegKey HKCU "${UNINSTALL}"
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /Query /TN Conn'
+  Pop $0
+  ${If} $0 == 0
+    nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /TN Conn /F'
+    Pop $0
+  ${EndIf}
+  DeleteRegKey HKLM "${UNINSTALL}"
   ${If} $DeleteData == 1
+    SetShellVarContext current
     RMDir /r "$LOCALAPPDATA\Conn"
+    SetShellVarContext all
   ${EndIf}
-  ; The service and the Task Manager setting need an administrator.
-  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\ConnService" "ImagePath"
-  ${If} $0 != ""
-    MessageBox MB_ICONINFORMATION "Conn's background service is still installed. To remove it, run this as administrator: sc delete ConnService" /SD IDOK
+  ; Task Manager and the service may not point at a program that is gone.
+  StrCpy $1 "SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe"
+  ReadRegStr $0 HKLM "$1" "Debugger"
+  ${If} $0 == '"$INSTDIR\conn.exe" --taskmgr'
+    DeleteRegValue HKLM "$1" "Debugger"
   ${EndIf}
+  nsExec::Exec '"$SYSDIR\sc.exe" delete ConnService'
+  Pop $0
 SectionEnd

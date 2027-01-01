@@ -7,21 +7,70 @@ use conn_core::limits::{
 };
 use conn_core::{Kind, Limits};
 use gpui::{
-    AnimationExt as _, AnyElement, App, Bounds, Context, DispatchPhase, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Rgba, SharedString,
-    Styled, Window, canvas, div, prelude::*, px,
+    AnimationExt as _, AnyElement, App, Bounds, Context, DispatchPhase, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Rgba,
+    SharedString, Styled, Window, anchored, canvas, deferred, div, prelude::*, px,
 };
 
 use super::theme::{self, Theme};
 use super::widgets::{
-    Look, Press as _, area, button, card, gigabytes, icon, net_rate, spaced, strong, text,
+    Look, Press as _, area, button, card, gigabytes, icon, net_rate, spaced, strong, switch, text,
 };
-use super::{Conn, Dialog, Lever, OTHERS};
+use super::{Conn, Dialog, Lever, Menu, OTHERS};
 use crate::worker::Command;
 
 const TRACK: f32 = 120.0;
 const KNOB: f32 = 30.0;
 const UPLOAD_TOP: f64 = 100_000_000.0;
+/// What "Keep in RAM" offers, in MB.
+const KEPT: [u64; 5] = [0, 256, 1024, 2048, 4096];
+const MB: u64 = 1024 * 1024;
+/// Where the smallest memory cap sits on the shared RAM scale; under it is
+/// only "keep nothing".
+const RAM_LOW: f32 = 0.1;
+
+/// One choice of a floating list: its words, whether it is the chosen one,
+/// and what it does.
+pub(super) type Choice = (&'static str, bool, Box<dyn Fn(&mut Conn)>);
+
+/// Memory on the shared scale, which doubles in equal steps.
+fn ram_place(bytes: u64, top: u64) -> f32 {
+    let share = (bytes.max(RAM_FLOOR) as f64 / RAM_FLOOR as f64).ln()
+        / (top as f64 / RAM_FLOOR as f64).ln();
+    (RAM_LOW + share as f32 * (1.0 - RAM_LOW)).min(1.0)
+}
+
+/// The memory at a place on that scale, in 64 MB steps.
+fn ram_at(at: f32, top: u64) -> u64 {
+    let share = f64::from(((at - RAM_LOW) / (1.0 - RAM_LOW)).clamp(0.0, 1.0));
+    let bytes = RAM_FLOOR as f64 * (top as f64 / RAM_FLOOR as f64).powf(share);
+    ((bytes / (64 * MB) as f64).round() as u64).max(1) * 64 * MB
+}
+
+/// The GPU limit at a place on its lever, in 1% steps.
+fn gpu_percent(at: f32) -> Option<u32> {
+    let percent = GPU_CAP_FLOOR as f32 + at * (100 - GPU_CAP_FLOOR) as f32;
+    (at < 0.995).then(|| (percent.round() as u32).min(GPU_CAP_TOP))
+}
+
+/// One key press on the GPU limit: 1%, with no cap above the top.
+fn gpu_step(cap: Option<u32>, up: bool) -> Option<u32> {
+    match (cap, up) {
+        (None, true) => None,
+        (None, false) => Some(GPU_CAP_TOP),
+        (Some(c), true) => (c < GPU_CAP_TOP).then(|| c + 1),
+        (Some(c), false) => Some(c.saturating_sub(1).max(GPU_CAP_FLOOR)),
+    }
+}
+
+/// The card's steps run from full, at the far end, to the slowest.
+fn card_index(at: f32, count: usize) -> usize {
+    ((1.0 - at.clamp(0.0, 1.0)) * count.saturating_sub(1) as f32).round() as usize
+}
+
+fn card_place(index: usize, count: usize) -> f32 {
+    1.0 - index as f32 / count.saturating_sub(1).max(1) as f32
+}
 
 impl Conn {
     fn ram_top(&self) -> u64 {
@@ -30,13 +79,11 @@ impl Conn {
 
     /// Where the knob sits for these limits, 0 at the bottom.
     fn position(&self, lever: Lever, l: &Limits) -> f32 {
-        let ram = |v: Option<u64>| {
-            v.map_or(1.0, |b| {
-                b.saturating_sub(RAM_FLOOR) as f32 / (self.ram_top() - RAM_FLOOR) as f32
-            })
-        };
+        let top = self.ram_top();
+        let ram = |v: Option<u64>| v.map_or(1.0, |b| ram_place(b, top));
         match lever {
             Lever::Cpu => (l.cpu as f32 - 1.0) / 99.0,
+            Lever::RamKeep => l.ram_keep.map_or(0.0, |b| ram_place(b, top)),
             Lever::RamLoaded => ram(l.ram_loaded),
             Lever::RamTotal => ram(l.ram_total),
             Lever::Frames => l.fps.map_or(1.0, |f| {
@@ -49,6 +96,8 @@ impl Conn {
                 let floor = UPLOAD_FLOOR as f64;
                 ((u as f64 / floor).ln() / (UPLOAD_TOP / floor).ln()) as f32
             }),
+            // The card is not part of an app's limits.
+            Lever::CardPower | Lever::CardClock => 1.0,
         }
         .clamp(0.0, 1.0)
     }
@@ -57,31 +106,209 @@ impl Conn {
     fn moved(&self, lever: Lever, at: f32, mut l: Limits, floor: u32) -> Limits {
         let at = at.clamp(0.0, 1.0);
         let off = at >= 0.995;
-        let ram = || {
-            let step = 64 * 1024 * 1024;
-            let bytes = RAM_FLOOR + (f64::from(at) * (self.ram_top() - RAM_FLOOR) as f64) as u64;
-            (!off).then(|| (bytes / step).max(1) * step)
-        };
+        let top = self.ram_top();
         match lever {
             Lever::Cpu => l.cpu = ((1.0 + at * 99.0).round() as u32).max(floor),
-            Lever::RamLoaded => l.ram_loaded = ram(),
-            Lever::RamTotal => l.ram_total = ram(),
+            Lever::RamKeep => {
+                let far = |mb: u64| {
+                    let place = if mb == 0 {
+                        0.0
+                    } else {
+                        ram_place(mb * MB, top)
+                    };
+                    (place - at).abs()
+                };
+                let mb = KEPT.into_iter().min_by(|a, b| far(*a).total_cmp(&far(*b)));
+                l.ram_keep = mb.filter(|mb| *mb > 0).map(|mb| mb * MB);
+            }
+            Lever::RamLoaded => l.ram_loaded = (!off).then(|| ram_at(at, top)),
+            Lever::RamTotal => l.ram_total = (!off).then(|| ram_at(at, top)),
             Lever::Frames => {
                 let fps = FPS_FLOOR as f32 + at * (FPS_TOP - FPS_FLOOR) as f32;
                 l.fps = (!off).then(|| (fps / 5.0).round() as u32 * 5);
             }
-            Lever::Gpu => {
-                let percent = GPU_CAP_FLOOR as f32 + at * (100 - GPU_CAP_FLOOR) as f32;
-                let percent = ((percent / 5.0).round() as u32 * 5).min(GPU_CAP_TOP);
-                l.gpu_cap = (!off).then_some(percent);
-            }
+            Lever::Gpu => l.gpu_cap = gpu_percent(at),
             Lever::Upload => {
                 let floor = UPLOAD_FLOOR as f64;
                 let bytes = floor * (UPLOAD_TOP / floor).powf(f64::from(at));
                 l.upload = (!off).then_some(bytes as u64);
             }
+            Lever::CardPower | Lever::CardClock => {}
         }
         l
+    }
+
+    /// The limits after one key press on a lever.
+    fn stepped(&self, lever: Lever, up: bool, mut l: Limits, floor: u32) -> Limits {
+        let top = self.ram_top();
+        // shortcut: each press on a RAM cap asks for a yes, as a drag does.
+        let ram = |v: Option<u64>| match (v, up) {
+            (None, true) => None,
+            (None, false) => Some(top / (256 * MB) * 256 * MB),
+            (Some(b), true) => Some(b + 256 * MB).filter(|b| *b < top),
+            (Some(b), false) => Some(b.saturating_sub(256 * MB).max(RAM_FLOOR)),
+        };
+        match lever {
+            Lever::Cpu => {
+                l.cpu = if up {
+                    (l.cpu + 1).min(100)
+                } else {
+                    l.cpu.saturating_sub(1).max(floor)
+                };
+            }
+            Lever::Gpu => l.gpu_cap = gpu_step(l.gpu_cap, up),
+            Lever::RamKeep => {
+                let mb = l.ram_keep.map_or(0, |b| b / MB);
+                let next = if up {
+                    KEPT.into_iter().find(|k| *k > mb).unwrap_or(mb)
+                } else {
+                    KEPT.into_iter().rev().find(|k| *k < mb).unwrap_or(0)
+                };
+                l.ram_keep = (next > 0).then(|| next * MB);
+            }
+            Lever::RamLoaded => l.ram_loaded = ram(l.ram_loaded),
+            Lever::RamTotal => l.ram_total = ram(l.ram_total),
+            Lever::Frames => {
+                l.fps = match (l.fps, up) {
+                    (None, true) => None,
+                    (None, false) => Some(FPS_TOP - 5),
+                    (Some(f), true) => Some(f + 5).filter(|f| *f < FPS_TOP),
+                    (Some(f), false) => Some(f.saturating_sub(5).max(FPS_FLOOR)),
+                };
+            }
+            Lever::Upload => {
+                let next = match (l.upload, up) {
+                    (None, true) => None,
+                    (None, false) => Some(UPLOAD_TOP / 1.25),
+                    (Some(u), true) => Some(u as f64 * 1.25),
+                    (Some(u), false) => Some(u as f64 / 1.25),
+                };
+                l.upload = next
+                    .filter(|u| *u < UPLOAD_TOP)
+                    .map(|u| (u as u64).max(UPLOAD_FLOOR));
+            }
+            Lever::CardPower | Lever::CardClock => {}
+        }
+        l
+    }
+
+    /// Where a lever of the whole card stands, and how many steps it has.
+    fn card_count(&self, lever: Lever) -> (usize, usize) {
+        if lever == Lever::CardPower {
+            self.card_power.map_or((0, 0), |c| {
+                let steps = c.steps();
+                let at = steps.iter().position(|(_, mw)| *mw == c.now);
+                (at.unwrap_or(0), steps.len())
+            })
+        } else {
+            self.card_clock.map_or((0, 0), |c| {
+                let steps = c.steps();
+                let at = steps.iter().position(|mhz| *mhz == c.lower);
+                (at.unwrap_or(0), steps.len())
+            })
+        }
+    }
+
+    fn set_card(&mut self, lever: Lever, index: usize) {
+        if index == self.card_count(lever).0 {
+            return;
+        }
+        if lever == Lever::CardPower {
+            let step = self.card_power.and_then(|c| c.steps().get(index).copied());
+            if let Some((percent, mw)) = step {
+                self.send(Command::GpuPower((percent < 100).then_some(mw)));
+                self.note("Changed the graphics power limit");
+            }
+        } else if let Some(mhz) = self.card_clock.and_then(|c| c.steps().get(index).copied()) {
+            self.send(Command::GpuClock((mhz > 0).then_some(mhz)));
+            self.note("Changed the graphics clock limit");
+        }
+    }
+
+    /// A lever let go at a place.
+    fn release(&mut self, lever: Lever, key: &str, at: f32, floor: u32) {
+        if matches!(lever, Lever::CardPower | Lever::CardClock) {
+            self.set_card(lever, card_index(at, self.card_count(lever).1));
+        } else {
+            let next = self.moved(lever, at, self.limits(key), floor);
+            self.propose(key, next);
+        }
+    }
+
+    /// Takes the pointer over a lever. `flat` levers run sideways.
+    fn pointer(
+        &self,
+        lever: Lever,
+        key: &str,
+        enabled: bool,
+        flat: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let floor = if key == OTHERS {
+            OTHERS_CPU_FLOOR
+        } else {
+            CPU_FLOOR
+        };
+        let entity = cx.entity();
+        let key_owned = key.to_owned();
+        canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                if !enabled {
+                    return;
+                }
+                let fraction = move |p: Point<Pixels>| {
+                    let (gone, length) = if !flat {
+                        let up = bounds.origin.y + bounds.size.height - px(KNOB / 2.) - p.y;
+                        (up, bounds.size.height)
+                    } else if super::lang::right_to_left() {
+                        let along = bounds.origin.x + bounds.size.width - px(KNOB / 2.) - p.x;
+                        (along, bounds.size.width)
+                    } else {
+                        (p.x - bounds.origin.x - px(KNOB / 2.), bounds.size.width)
+                    };
+                    (gone / (length - px(KNOB))).clamp(0.0, 1.0)
+                };
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && e.button == MouseButton::Left
+                        && bounds.contains(&e.position)
+                    {
+                        view.update(cx, |this, cx| {
+                            this.drag = Some((lever, fraction(e.position)));
+                            cx.notify();
+                        });
+                    }
+                });
+                let view = entity.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
+                    view.update(cx, |this, cx| {
+                        if matches!(this.drag, Some((l, _)) if l == lever) {
+                            this.drag = Some((lever, fraction(e.position)));
+                            cx.notify();
+                        }
+                    });
+                });
+                let view = entity.clone();
+                let key = key_owned.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                    view.update(cx, |this, cx| {
+                        if let Some((l, at)) = this.drag
+                            && l == lever
+                        {
+                            this.drag = None;
+                            this.release(lever, &key, at, floor);
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     fn lever_value(&self, lever: Lever, l: &Limits) -> String {
@@ -89,6 +316,8 @@ impl Conn {
         match lever {
             Lever::Cpu if l.cpu >= 100 => none(),
             Lever::Cpu => format!("{}%", l.cpu),
+            Lever::RamKeep => l.ram_keep.map_or_else(|| "Off".to_owned(), gigabytes),
+            Lever::CardPower | Lever::CardClock => String::new(),
             Lever::RamLoaded => l.ram_loaded.map_or_else(none, gigabytes),
             Lever::RamTotal => l.ram_total.map_or_else(none, gigabytes),
             Lever::Frames => l.fps.map_or_else(none, |f| format!("{f} fps")),
@@ -121,113 +350,39 @@ impl Conn {
             .into_any_element()
     }
 
-    fn lever(&self, lever: Lever, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
+    /// The limits as they would be where the pointer holds the lever.
+    fn shown(&self, lever: Lever, key: &str) -> Limits {
         let floor = if key == OTHERS {
             OTHERS_CPU_FLOOR
         } else {
             CPU_FLOOR
         };
-        let (name, glyph, level, note) = match lever {
-            Lever::Cpu => (
-                "CPU limit",
-                "cpu",
-                "Caution",
-                "Share of the whole PC. Low values stutter.",
-            ),
-            Lever::RamLoaded => ("RAM in use", "ram", "Danger", "Whole app. It gets slower."),
-            Lever::RamTotal => (
-                "RAM total",
-                "layers",
-                "Danger",
-                "Whole app stops growing. It can crash.",
-            ),
-            Lever::Frames => (
-                "Frame cap",
-                "film",
-                "Caution",
-                "NVIDIA only. Restart the app after.",
-            ),
-            Lever::Gpu => (
-                "GPU limit",
-                "gpu",
-                "Caution",
-                "Pauses the app in short bursts. It stutters.",
-            ),
-            Lever::Upload => (
-                "Upload cap",
-                "upload",
-                "Safe",
-                "Only connections opened after you set it.",
-            ),
-        };
-        let saved = self.limits(key);
-        let shown = match self.drag {
-            Some((l, at)) if l == lever => self.moved(lever, at, saved.clone(), floor),
-            _ => saved.clone(),
-        };
-        let at = self.position(lever, &shown);
-        let changed = at < 0.995;
+        match self.drag {
+            Some((l, at)) if l == lever => self.moved(lever, at, self.limits(key), floor),
+            _ => self.limits(key),
+        }
+    }
+
+    /// The part of a lever that moves: drag it, or Tab to it and use arrows.
+    fn track(
+        &self,
+        lever: Lever,
+        key: &str,
+        glyph: &'static str,
+        enabled: bool,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let t = self.theme;
+        let at = self.position(lever, &self.shown(lever, key));
         // With no cap the lever looks off: no fill, a hollow knob.
-        let off = !changed;
+        let off = if lever == Lever::RamKeep {
+            at < 0.01
+        } else {
+            at >= 0.995
+        };
         let clear = Theme::alpha(t.t1, 0.0);
         let dragging = matches!(self.drag, Some((l, _)) if l == lever);
-
-        let entity = cx.entity();
-        let key_owned = key.to_owned();
-        let input = canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
-                if !enabled {
-                    return;
-                }
-                let fraction = move |p: Point<Pixels>| {
-                    let travel = bounds.size.height - px(KNOB);
-                    let up = bounds.origin.y + bounds.size.height - px(KNOB / 2.) - p.y;
-                    (up / travel).clamp(0.0, 1.0)
-                };
-                let view = entity.clone();
-                window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && e.button == MouseButton::Left
-                        && bounds.contains(&e.position)
-                    {
-                        view.update(cx, |this, cx| {
-                            this.drag = Some((lever, fraction(e.position)));
-                            cx.notify();
-                        });
-                    }
-                });
-                let view = entity.clone();
-                window.on_mouse_event(move |e: &MouseMoveEvent, _, _, cx| {
-                    view.update(cx, |this, cx| {
-                        if matches!(this.drag, Some((l, _)) if l == lever) {
-                            this.drag = Some((lever, fraction(e.position)));
-                            cx.notify();
-                        }
-                    });
-                });
-                let view = entity.clone();
-                let key = key_owned.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
-                    view.update(cx, |this, cx| {
-                        if let Some((l, at)) = this.drag
-                            && l == lever
-                        {
-                            this.drag = None;
-                            let next = this.moved(lever, at, this.limits(&key), floor);
-                            this.propose(&key, next);
-                            cx.notify();
-                        }
-                    });
-                });
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full();
-
         let filled = div()
             .absolute()
             .bottom_0()
@@ -262,6 +417,68 @@ impl Conn {
                 .with_spring(id, theme::glide().to(at), move |el, v| el.h(height(v)))
                 .into_any_element()
         };
+        let owned = key.to_owned();
+        div()
+            .id(("track", lever as usize))
+            .relative()
+            .w(px(width))
+            .h(px(TRACK))
+            .p(px(3.))
+            .rounded(px(28.))
+            .when(enabled, |el| {
+                el.cursor_pointer().ringed().on_key_down(cx.listener(
+                    move |this, event: &KeyDownEvent, _, cx| {
+                        let up = match event.keystroke.key.as_str() {
+                            "up" | "right" => true,
+                            "down" | "left" => false,
+                            _ => return,
+                        };
+                        let floor = if owned == OTHERS {
+                            OTHERS_CPU_FLOOR
+                        } else {
+                            CPU_FLOOR
+                        };
+                        let next = this.stepped(lever, up, this.limits(&owned), floor);
+                        this.propose(&owned, next);
+                        cx.stop_propagation();
+                        cx.notify();
+                    },
+                ))
+            })
+            .child(div().relative().size_full().child(filled))
+            .child(self.pointer(lever, key, enabled, false, cx))
+    }
+
+    fn lever(&self, lever: Lever, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let (name, glyph, level, note) = match lever {
+            Lever::Cpu => (
+                "CPU limit",
+                "cpu",
+                "Caution",
+                "Share of the whole PC. Low values stutter.",
+            ),
+            Lever::Frames => (
+                "Frame cap",
+                "film",
+                "Caution",
+                "NVIDIA only. Restart the app after.",
+            ),
+            Lever::Gpu => (
+                "GPU limit",
+                "gpu",
+                "Caution",
+                "Pauses the app in short bursts. It stutters.",
+            ),
+            _ => (
+                "Upload cap",
+                "upload",
+                "Safe",
+                "Only connections opened after you set it.",
+            ),
+        };
+        let shown = self.shown(lever, key);
+        let off = self.position(lever, &shown) >= 0.995;
 
         div()
             .flex_rtl()
@@ -286,18 +503,10 @@ impl Conn {
             ))
             .child(self.badge(level))
             .child(
-                div()
-                    .relative()
-                    .w(px(56.))
-                    .h(px(TRACK))
-                    .p(px(3.))
-                    .rounded(px(28.))
+                self.track(lever, key, glyph, enabled, 56., cx)
                     .bg(t.well)
                     .border_1()
-                    .border_color(t.line)
-                    .when(enabled, |el| el.cursor_pointer())
-                    .child(div().relative().size_full().child(filled))
-                    .child(input),
+                    .border_color(t.line),
             )
             .child(
                 text(note, 11.5, t.t3)
@@ -305,6 +514,80 @@ impl Conn {
                     // Centred lines of right to left words land outside.
                     .when(!super::lang::right_to_left(), |el| el.text_center()),
             )
+            .into_any_element()
+    }
+
+    /// One lever for memory, with a handle for what is kept, what may stay
+    /// loaded and what may be reserved, all on one scale.
+    fn ram_lever(&self, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        const LANE: f32 = 64.0;
+        let t = self.theme;
+        let mut handles = vec![
+            (Lever::RamKeep, "Keep in RAM", "Taken from other apps."),
+            (Lever::RamLoaded, "In use", "Whole app. It gets slower."),
+            (
+                Lever::RamTotal,
+                "Total",
+                "Whole app stops growing. It can crash.",
+            ),
+        ];
+        // Keeping is for one app only.
+        if key == OTHERS {
+            handles.remove(0);
+        }
+        let cell = || {
+            div()
+                .w(px(LANE))
+                .flex_none()
+                .flex_rtl()
+                .flex_col()
+                .items_center()
+        };
+        let mut values = div().flex_rtl();
+        let mut lanes = div()
+            .flex_rtl()
+            .rounded(px(28.))
+            .bg(t.well)
+            .border_1()
+            .border_color(t.line);
+        let mut notes = div().flex_rtl().flex_col().w(px(210.)).gap(px(2.));
+        for (lever, name, note) in handles {
+            let shown = self.shown(lever, key);
+            let value = self.lever_value(lever, &shown);
+            let off = value == "No cap" || value == "Off";
+            values = values.child(
+                cell()
+                    .child(strong(value, 13.5, if off { t.t3 } else { t.t1 }))
+                    .child(text(name, 11., t.t2)),
+            );
+            lanes = lanes.child(self.track(lever, key, "ram", enabled, LANE, cx));
+            let words = format!(
+                "{}: {}",
+                super::lang::tr(name.into()),
+                super::lang::tr(note.into())
+            );
+            notes = notes.child(text(words, 11., t.t3));
+        }
+        div()
+            .flex_rtl()
+            .flex_col()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .px(px(4.))
+            .when(!enabled, |el| el.opacity(0.4))
+            .child(
+                div()
+                    .flex_rtl()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(icon("ram", 15., t.acct))
+                    .child(strong("RAM", 13.5, t.t1))
+                    .child(self.badge("Danger")),
+            )
+            .child(values)
+            .child(lanes)
+            .child(notes)
             .into_any_element()
     }
 
@@ -375,115 +658,232 @@ impl Conn {
             .into_any_element()
     }
 
-    /// Limits of the whole graphics card, which every app shares.
-    fn card_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// A lever lying down, for the limits of the whole graphics card.
+    fn card_lever(&self, lever: Lever, cx: &mut Context<Self>) -> AnyElement {
+        const WIDE: f32 = 220.0;
         let t = self.theme;
-        let row = |glyph: &'static str, words: &'static str, choices: AnyElement| {
-            div()
-                .flex_rtl()
-                .items_center()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .flex_rtl()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(8.))
-                        .w(px(128.))
-                        .child(icon(glyph, 15., t.acct))
-                        .child(strong(words, 13.5, t.t1)),
-                )
-                .child(choices)
-                .child(
-                    text("Whole card, every app.", 12.5, t.t3)
-                        .flex_1()
-                        .min_w_0(),
-                )
-                .into_any_element()
+        let (now, count) = self.card_count(lever);
+        let index = match self.drag {
+            Some((l, at)) if l == lever => card_index(at, count),
+            _ => now,
         };
-        let mut rows = Vec::new();
-        if let Some(card) = self.card_power {
-            let steps = card.steps();
-            let labels: Vec<&'static str> = steps
-                .iter()
-                .map(|(percent, _)| match percent {
-                    100 => "Full",
-                    90 => "90%",
-                    80 => "80%",
-                    70 => "70%",
-                    60 => "60%",
-                    _ => "50%",
-                })
-                .collect();
-            let current = steps.iter().position(|(_, mw)| *mw == card.now);
-            let choices = self.segments(
-                "card-power",
-                &labels,
-                current.unwrap_or(0),
-                58.,
-                true,
-                move |this, i| {
-                    if let Some(&(percent, mw)) = steps.get(i) {
-                        this.send(Command::GpuPower((percent < 100).then_some(mw)));
-                        this.note("Changed the graphics power limit");
-                    }
-                },
-                cx,
-            );
-            rows.push(row("plug", "Card power", choices));
-        }
-        if let Some(clock) = self.card_clock {
-            let steps = clock.steps();
-            let labels: Vec<&'static str> = steps
-                .iter()
-                .map(|mhz| match mhz {
-                    0 => "Full",
-                    100 => "-100",
-                    200 => "-200",
-                    300 => "-300",
-                    _ => "-500",
-                })
-                .collect();
-            let current = steps.iter().position(|mhz| *mhz == clock.lower);
-            let choices = self.segments(
-                "card-clock",
-                &labels,
-                current.unwrap_or(0),
-                58.,
-                true,
-                move |this, i| {
-                    if let Some(&mhz) = steps.get(i) {
-                        this.send(Command::GpuClock((mhz > 0).then_some(mhz)));
-                        this.note("Changed the graphics clock limit");
-                    }
-                },
-                cx,
-            );
-            rows.push(row("gauge", "Card clock MHz", choices));
-        }
-        rows
+        let (glyph, name, value) = if lever == Lever::CardPower {
+            let percent = self
+                .card_power
+                .and_then(|c| c.steps().get(index).map(|s| s.0))
+                .unwrap_or(100);
+            let value = if percent >= 100 {
+                "Full".to_owned()
+            } else {
+                format!("{percent}%")
+            };
+            ("plug", "Card power", value)
+        } else {
+            let mhz = self
+                .card_clock
+                .and_then(|c| c.steps().get(index).copied())
+                .unwrap_or(0);
+            let value = if mhz == 0 {
+                "Full".to_owned()
+            } else {
+                format!("-{mhz}")
+            };
+            ("gauge", "Card clock MHz", value)
+        };
+        let x = px(card_place(index, count) * (WIDE - KNOB) + 3.);
+        let knob = div()
+            .absolute()
+            .top(px(3.))
+            .size(px(KNOB - 6.))
+            .rounded_full()
+            .bg(t.acc);
+        let knob = if super::lang::right_to_left() {
+            knob.right(x)
+        } else {
+            knob.left(x)
+        };
+        let well = div()
+            .id(("track", lever as usize))
+            .relative()
+            .flex_none()
+            .w(px(WIDE))
+            .h(px(KNOB))
+            .rounded(px(KNOB / 2.))
+            .bg(t.well)
+            .cursor_pointer()
+            .ringed()
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let rtl = super::lang::right_to_left();
+                let up = match event.keystroke.key.as_str() {
+                    "up" => true,
+                    "down" => false,
+                    "right" => !rtl,
+                    "left" => rtl,
+                    _ => return,
+                };
+                let (now, count) = this.card_count(lever);
+                let next = if up {
+                    now.saturating_sub(1)
+                } else {
+                    (now + 1).min(count.saturating_sub(1))
+                };
+                this.set_card(lever, next);
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(knob)
+            .child(self.pointer(lever, "", true, true, cx));
+        div()
+            .flex_rtl()
+            .items_center()
+            .gap(px(10.))
+            .child(icon(glyph, 15., t.acct))
+            .child(strong(name, 13.5, t.t1).w(px(108.)).flex_none())
+            .child(well)
+            .child(strong(value, 13.5, t.t1).w(px(44.)).flex_none())
+            .into_any_element()
     }
 
-    fn switches(
+    /// Limits of the whole graphics card, which every app shares.
+    fn card_group(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = self.theme;
+        let mut levers = Vec::new();
+        if self.card_power.is_some() {
+            levers.push(self.card_lever(Lever::CardPower, cx));
+        }
+        if self.card_clock.is_some() {
+            levers.push(self.card_lever(Lever::CardClock, cx));
+        }
+        (!levers.is_empty()).then(|| {
+            card(&t)
+                .flex_none()
+                .p(px(14.))
+                .gap(px(8.))
+                .child(strong("Whole card, every app", 13.5, t.t2))
+                .child(div().flex_rtl().flex_wrap().gap(px(14.)).children(levers))
+                .into_any_element()
+        })
+    }
+
+    /// A short list that floats where it is put. A press outside or Esc closes
+    /// it, and Tab stays inside it.
+    pub(super) fn popup(&self, choices: Vec<Choice>, cx: &mut Context<Self>) -> AnyElement {
+        let t = self.theme;
+        let rows = choices
+            .into_iter()
+            .enumerate()
+            .map(|(i, (words, on, choose))| {
+                let ink = if words == "Realtime" { t.bad } else { t.t1 };
+                div()
+                    .id(("choice", i))
+                    .flex_rtl()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(32.))
+                    .px(px(10.))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::alpha(t.t1, 0.1)))
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .children(on.then(|| icon("check", 14., t.acct))),
+                    )
+                    .child(text(words, 13., ink))
+                    .on_press(cx.listener(move |this, _, window, cx| {
+                        this.menu = None;
+                        window.focus(&this.focus, cx);
+                        choose(this);
+                        cx.notify();
+                    }))
+            });
+        let list = div()
+            .id("menu")
+            .track_focus(&self.dialog_focus)
+            .occlude()
+            .flex_rtl()
+            .flex_col()
+            .min_w(px(180.))
+            .p(px(5.))
+            .rounded(px(14.))
+            .bg(t.solid)
+            .border_1()
+            .border_color(t.line)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .children(rows);
+        deferred(anchored().snap_to_window().child(list)).into_any_element()
+    }
+
+    /// A named dropdown.
+    #[allow(clippy::too_many_arguments)]
+    fn pick(
         &self,
-        key: &str,
+        id: &'static str,
+        name: &'static str,
+        labels: &[&'static str],
+        current: usize,
         enabled: bool,
-        room: Pixels,
+        choose: impl Fn(&mut Conn, usize) + Clone + 'static,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Div {
+        let t = self.theme;
+        let value = labels.get(current).copied().unwrap_or("");
+        let list = (enabled && self.menu == Some(Menu::Pick(id))).then(|| {
+            let choices = labels
+                .iter()
+                .enumerate()
+                .map(|(i, words)| {
+                    let choose = choose.clone();
+                    let act: Box<dyn Fn(&mut Conn)> = Box::new(move |this| choose(this, i));
+                    (*words, i == current, act)
+                })
+                .collect();
+            self.popup(choices, cx)
+        });
+        let shown = div()
+            .id(id)
+            .flex_rtl()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .h(px(32.))
+            .px(px(12.))
+            .rounded(px(16.))
+            .bg(t.well)
+            .border_1()
+            .border_color(t.line)
+            .child(strong(
+                value,
+                12.5,
+                if value == "Realtime" { t.bad } else { t.t1 },
+            ))
+            .child(icon("down", 12., t.t3))
+            .when(enabled, |el| {
+                el.cursor_pointer()
+                    .on_press(cx.listener(move |this, _, _, cx| {
+                        this.menu = Some(Menu::Pick(id));
+                        cx.notify();
+                    }))
+            });
+        div()
+            .flex_rtl()
+            .flex_col()
+            .flex_none()
+            .min_w(px(116.))
+            .gap(px(4.))
+            .when(!enabled, |el| el.opacity(0.4))
+            .child(text(name, 12., t.t3))
+            .child(shown)
+            .children(list)
+    }
+
+    fn switches(&self, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let l = self.limits(key);
-        let label = |glyph: &'static str, words: &'static str| {
-            div()
-                .flex_rtl()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .w(px(128.))
-                .child(icon(glyph, 15., t.acct))
-                .child(strong(words, 13.5, t.t1))
-        };
-        let row = || div().flex_rtl().items_center().gap(px(10.));
         let owned = key.to_owned();
         let set = move |change: fn(&mut Limits, usize)| {
             let key = owned.clone();
@@ -603,162 +1003,166 @@ impl Conn {
             Some(exe) => Some(exe.to_string_lossy().into_owned()),
             None => self.demo.then(|| format!("demo\\{key}")),
         });
-        let card_row = file.filter(|_| self.cards > 1).map(|path| {
+        let card_pick = file.filter(|_| self.cards > 1).map(|path| {
             let now = self
                 .card_choices
                 .get(&path.to_lowercase())
                 .copied()
                 .unwrap_or(0);
-            row()
-                .child(label("gpu", "Graphics card"))
-                .child(self.segments(
-                    "gpu-card",
-                    &["Windows decides", "Power saving", "High performance"],
-                    now,
-                    130.,
-                    enabled,
-                    move |this, i| {
-                        this.send(Command::GpuChoice {
-                            path: path.clone(),
-                            choice: i,
-                        });
-                        this.note("Changed which graphics card a program uses");
-                    },
-                    cx,
-                ))
-                .child(text("Restart the app after.", 12., t.t3))
+            self.pick(
+                "gpu-card",
+                "Graphics card",
+                &["Windows decides", "Power saving", "High performance"],
+                now,
+                enabled,
+                move |this, i| {
+                    this.send(Command::GpuChoice {
+                        path: path.clone(),
+                        choice: i,
+                    });
+                    this.note("Changed which graphics card a program uses");
+                },
+                cx,
+            )
+            .child(text("Restart the app after.", 11., t.t3))
         });
 
-        card(&t)
-            .p(px(14.))
-            .gap(px(8.))
-            .children(card_row)
+        let picks = div()
+            .flex_rtl()
+            .flex_wrap()
+            .items_start()
+            .gap(px(12.))
+            .child(self.pick(
+                "priority",
+                "CPU priority",
+                priorities,
+                l.priority,
+                enabled,
+                set(|l, i| l.priority = i),
+                cx,
+            ))
             .child(
-                row().child(label("prio", "CPU priority")).child(self.segments(
-                    "priority",
-                    priorities,
-                    l.priority,
-                    // Six choices have to fit beside the graphs.
-                    if room < px(1440.) { 90. } else { 104. },
+                self.pick(
+                    "gpu-priority",
+                    "GPU priority",
+                    &GPU_PRIORITIES,
+                    l.gpu,
                     enabled,
-                    set(|l, i| l.priority = i),
+                    set(|l, i| l.gpu = i),
                     cx,
-                )),
-            )
-            .child(
-                row()
-                    .child(label("gpu", "GPU priority"))
-                    .child(self.segments(
-                        "gpu-priority",
-                        &GPU_PRIORITIES,
-                        l.gpu,
-                        72.,
-                        enabled,
-                        set(|l, i| l.gpu = i),
-                        cx,
-                    ))
-                    .when(checkable, |el| {
-                        let key = owned_key.clone();
-                        el.child(
-                            button(&t, "game-check", "gauge", "Check in your game", Look::Quiet)
-                                .h(px(32.))
-                                .px(px(12.))
-                                .on_press(cx.listener(move |this, _, _, cx| {
-                                    this.dialog = Some(Dialog::GameCheck { key: key.clone() });
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        text("Order on a busy card.", 12.5, t.t3)
-                            .flex_1()
-                            .min_w_0(),
-                    ),
-            )
-            .children(self.card_rows(cx))
-            .child(
-                row()
-                    .child(label("ram", "RAM priority"))
-                    .child(self.segments(
-                        "ram-priority",
-                        &["Low", "Normal"],
-                        usize::from(!l.ram_low),
-                        72.,
-                        enabled,
-                        set(|l, i| l.ram_low = i == 0),
-                        cx,
-                    ))
-                    .child(div().w(px(18.)))
-                    .child(label("disk", "Disk priority"))
-                    .child(self.segments(
-                        "disk-priority",
-                        &["Low", "Normal"],
-                        usize::from(!l.disk_low),
-                        72.,
-                        enabled,
-                        set(|l, i| l.disk_low = i == 0),
-                        cx,
-                    )),
-            )
-            .when(key != OTHERS, |el| {
-                const KEPT: [u64; 5] = [0, 256, 1024, 2048, 4096];
-                let now = l.ram_keep.map_or(0, |b| b / (1024 * 1024));
-                el.child(
-                    row()
-                        .child(label("ram", "Keep in RAM"))
-                        .child(self.segments(
-                            "ram-keep",
-                            &["Off", "256 MB", "1 GB", "2 GB", "4 GB"],
-                            KEPT.iter().position(|k| *k == now).unwrap_or(0),
-                            72.,
-                            enabled,
-                            set(|l, i| {
-                                l.ram_keep = (i > 0).then(|| KEPT[i.min(4)] * 1024 * 1024);
-                            }),
-                            cx,
-                        ))
-                        .child(text("Taken from other apps.", 12.5, t.t3)),
                 )
-            })
-            .child(
-                row()
-                    .child(label("leaf", "Efficiency"))
-                    .child(self.segments(
-                        "efficiency",
-                        &["Off", "On"],
-                        usize::from(l.efficiency),
-                        72.,
-                        enabled,
-                        set(|l, i| l.efficiency = i == 1),
-                        cx,
-                    ))
-                    .child(text("Slower cores, less power", 12.5, t.t3)),
+                .child(text("Order on a busy card.", 11., t.t3)),
             )
+            .child(self.pick(
+                "ram-priority",
+                "RAM priority",
+                &["Low", "Normal"],
+                usize::from(!l.ram_low),
+                enabled,
+                set(|l, i| l.ram_low = i == 0),
+                cx,
+            ))
+            .child(self.pick(
+                "disk-priority",
+                "Disk priority",
+                &["Low", "Normal"],
+                usize::from(!l.disk_low),
+                enabled,
+                set(|l, i| l.disk_low = i == 0),
+                cx,
+            ))
+            .children(card_pick)
+            .when(checkable, |el| {
+                el.child(
+                    button(&t, "game-check", "gauge", "Check in your game", Look::Quiet)
+                        .mt(px(20.))
+                        .h(px(32.))
+                        .px(px(12.))
+                        .on_press(cx.listener(move |this, _, _, cx| {
+                            this.dialog = Some(Dialog::GameCheck {
+                                key: owned_key.clone(),
+                            });
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let flip_key = key.to_owned();
+        let toggle = switch(&t, "efficiency", l.efficiency).when(enabled, |el| {
+            el.on_press(cx.listener(move |this, _, _, cx| {
+                let mut next = this.limits(&flip_key);
+                next.efficiency = !next.efficiency;
+                this.propose(&flip_key, next);
+                cx.notify();
+            }))
+        });
+
+        let open = self.cores_open;
+        let chosen = if mask == all {
+            super::lang::tr("All".into()).to_string()
+        } else {
+            format!("{}/{cores}", mask.count_ones())
+        };
+        let cores_chip = div()
+            .id("cores-chip")
+            .flex_rtl()
+            .items_center()
+            .gap(px(8.))
+            .h(px(30.))
+            .px(px(12.))
+            .rounded(px(15.))
+            .border_1()
+            .border_color(if mask == all { t.line } else { t.acc })
+            .cursor_pointer()
+            .child(icon("cores", 14., t.acct))
+            .child(strong(
+                format!("{}: {chosen}", super::lang::tr("Cores".into())),
+                12.5,
+                t.t1,
+            ))
+            .child(icon("down", 12., t.t3))
+            .on_press(cx.listener(|this, _, _, cx| {
+                this.cores_open = !this.cores_open;
+                cx.notify();
+            }));
+
+        card(&t)
+            .flex_none()
+            .p(px(14.))
+            .gap(px(10.))
+            .child(picks)
             .child(
                 div()
                     .flex_rtl()
-                    .items_start()
+                    .flex_wrap()
+                    .items_center()
                     .gap(px(10.))
-                    .child(label("cores", "Cores"))
-                    .child(
-                        div()
-                            .flex_rtl()
-                            .flex_wrap()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(5.))
-                            .when(!enabled, |el| el.opacity(0.4))
-                            .children(chips)
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex_rtl()
-                                    .flex_wrap()
-                                    .gap(px(6.))
-                                    .children(groups),
-                            ),
-                    ),
+                    .when(!enabled, |el| el.opacity(0.4))
+                    .child(icon("leaf", 15., t.acct))
+                    .child(strong("Efficiency", 13.5, t.t1))
+                    .child(toggle)
+                    .child(text("Slower cores, less power", 12.5, t.t3))
+                    .child(div().flex_1())
+                    .child(cores_chip),
             )
+            .when(open, |el| {
+                el.child(
+                    div()
+                        .flex_rtl()
+                        .flex_wrap()
+                        .gap(px(5.))
+                        .when(!enabled, |el| el.opacity(0.4))
+                        .children(chips)
+                        .child(
+                            div()
+                                .w_full()
+                                .flex_rtl()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .children(groups),
+                        ),
+                )
+            })
             .child(text(
                 "CPU priority, efficiency, cores and disk priority use standard Windows calls. Your tests did not cover them.",
                 11.5,
@@ -1232,22 +1636,18 @@ impl Conn {
                     .child(text(words.clone(), 13., t.t1).flex_1().min_w_0()),
             );
         }
-        let levers = [
-            Lever::Cpu,
-            Lever::Gpu,
-            Lever::RamLoaded,
-            Lever::RamTotal,
-            Lever::Frames,
-            Lever::Upload,
-        ]
-        .map(|l| {
-            // A frame cap is set per program file, so it has no shared form.
-            let on = enabled
+        let mut levers = [Lever::Cpu, Lever::Gpu, Lever::Frames, Lever::Upload]
+            .map(|l| {
+                // A frame cap is set per program file, so it has no shared form.
+                let on = enabled
                 && !(is_others && l == Lever::Frames)
                 // A protected game is never paused, which this limit does.
                 && !(kind == Kind::Game && l == Lever::Gpu);
-            self.lever(l, &key, on, cx)
-        });
+                self.lever(l, &key, on, cx)
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        levers.insert(2, self.ram_lever(&key, enabled, cx));
         center = center
             .child(
                 card(&t)
@@ -1258,7 +1658,8 @@ impl Conn {
                     .px(px(8.))
                     .children(levers),
             )
-            .child(self.switches(&key, enabled, width, cx));
+            .children(self.card_group(cx))
+            .child(self.switches(&key, enabled, cx));
 
         div()
             .flex_rtl()
@@ -1269,5 +1670,33 @@ impl Conn {
             // A narrow window keeps the levers and drops the small graphs.
             .when(width >= px(1360.), |el| el.child(self.side(&key)))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gpu_limit_moves_in_single_percents() {
+        for percent in GPU_CAP_FLOOR..=GPU_CAP_TOP {
+            let at = (percent - GPU_CAP_FLOOR) as f32 / (100 - GPU_CAP_FLOOR) as f32;
+            assert_eq!(gpu_percent(at), Some(percent));
+        }
+        assert_eq!(gpu_percent(1.0), None);
+        assert_eq!(gpu_step(Some(50), true), Some(51));
+        assert_eq!(gpu_step(Some(50), false), Some(49));
+        assert_eq!(gpu_step(Some(95), true), None);
+        assert_eq!(gpu_step(None, false), Some(95));
+        assert_eq!(gpu_step(Some(10), false), Some(10));
+    }
+
+    #[test]
+    fn levers_land_on_their_steps() {
+        let top = 32 << 30;
+        assert_eq!(ram_at(ram_place(1 << 30, top), top), 1 << 30);
+        assert_eq!(ram_at(0.0, top), RAM_FLOOR);
+        assert_eq!(card_index(card_place(2, 6), 6), 2);
+        assert_eq!(card_index(1.0, 5), 0);
     }
 }

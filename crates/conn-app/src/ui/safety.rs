@@ -4,7 +4,7 @@ use super::widgets::Mirror as _;
 use conn_core::limits::{CPU_FLOOR, OTHERS_CPU_FLOOR, RAM_FLOOR};
 use gpui::{AnyElement, Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
-use super::widgets::{Look, Press as _, button, card, gigabytes, icon, strong, text, tile};
+use super::widgets::{Look, Press as _, button, card, gigabytes, icon, strong, switch, text, tile};
 use super::{Conn, Dialog};
 use crate::worker::Command;
 
@@ -33,6 +33,7 @@ impl Conn {
         let panel = || card(&t).p(px(20.)).gap(px(10.)).min_w_0();
 
         let off = self.settings.guard_off;
+        let ends = self.settings.guard_end;
         let guard = panel()
             .child(
                 div()
@@ -40,53 +41,40 @@ impl Conn {
                     .items_center()
                     .justify_between()
                     .child(title("shield", "Hang guard"))
-                    .child(
-                        button(
-                            &t,
-                            "guard-switch",
-                            if off { "shield" } else { "x" },
-                            if off { "Turn on" } else { "Turn off" },
-                            if off { Look::Main } else { Look::Quiet },
-                        )
-                        .h(px(36.))
-                        .on_press(cx.listener(move |this, _, _, cx| {
+                    .child(switch(&t, "guard-switch", !off).on_press(cx.listener(
+                        move |this, _, _, cx| {
                             this.ask_guard(off);
                             cx.notify();
-                        })),
-                    ),
+                        },
+                    ))),
             )
-            .child({
-                let ends = self.settings.guard_end;
+            .child(
                 div()
                     .flex_rtl()
                     .items_center()
                     .gap(px(10.))
+                    .py(px(9.))
+                    .border_t_1()
+                    .border_color(t.line)
+                    .child(icon("x_box", 16., t.acct))
                     .child(
                         text(
-                            "Also end the limited apps when the PC hangs or runs out of memory. Unsaved work in them is lost.",
-                            12.5,
-                            t.t2,
+                            "Also end limited apps on hang or low memory (unsaved work is lost)",
+                            13.5,
+                            t.t1,
                         )
                         .flex_1()
                         .min_w_0(),
                     )
-                    .child(
-                        button(
-                            &t,
-                            "guard-ends",
-                            if ends { "check" } else { "x" },
-                            if ends { "On" } else { "Off" },
-                            if ends { Look::Danger } else { Look::Quiet },
-                        )
-                        .h(px(36.))
-                        .on_press(cx.listener(move |this, _, _, cx| {
+                    .child(switch(&t, "guard-ends", ends).on_press(cx.listener(
+                        move |this, _, _, cx| {
                             this.settings.guard_end = !ends;
                             this.send(Command::GuardEnds(!ends));
                             this.store_settings();
                             cx.notify();
-                        })),
-                    )
-            })
+                        },
+                    ))),
+            )
             .when(off, |el| {
                 el.child(text(
                     "Off. Nothing lets go by itself. Ctrl+Alt+0 and ALL OFF still work.",
@@ -163,20 +151,12 @@ impl Conn {
                         "No overclocking",
                         "No control raises clocks, voltage or power above default.".into(),
                     )),
-            )
-            .child(div().flex_rtl().child(
-                button(&t, "safety-off", "power", "ALL OFF now", Look::Danger).on_press(
-                    cx.listener(|this, _, _, cx| {
-                        this.all_off();
-                        cx.notify();
-                    }),
-                ),
-            ));
+            );
 
         let events: Vec<Div> = self
             .log
             .iter()
-            .take(12)
+            .take(6)
             .map(|(at, what)| {
                 let ago = at.elapsed().as_secs();
                 let ago = if ago < 60 {
@@ -194,24 +174,21 @@ impl Conn {
                     .child(text(what.clone(), 13., t.t2).flex_1().min_w_0())
             })
             .collect();
-        let history = panel()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(title("history", "What happened"))
-            .child(if events.is_empty() {
-                div().child(text(
-                    "Nothing yet. Each control change and guard action shows here.",
-                    13.5,
-                    t.t3,
-                ))
-            } else {
-                div().flex_rtl().flex_col().children(events)
-            });
+        let history =
+            panel()
+                .child(title("history", "What happened"))
+                .child(if events.is_empty() {
+                    div().child(text(
+                        "Nothing yet. Each control change and guard action shows here.",
+                        13.5,
+                        t.t3,
+                    ))
+                } else {
+                    div().flex_rtl().flex_col().children(events)
+                });
 
         let running = self.testing.is_some();
         let test = panel()
-            .flex_none()
             .child(title("gauge", "Test my controls"))
             .child(text(
                 "Starts its own loads, turns each control on them, measures what changed and puts \
@@ -241,6 +218,15 @@ impl Conn {
                 ),
             );
 
+        // Two equal columns, with the same gap everywhere.
+        let pair = |left: Div, right: Div| {
+            div()
+                .flex_rtl()
+                .flex_none()
+                .gap(px(14.))
+                .child(left.flex_1().flex_basis(px(0.)))
+                .child(right.flex_1().flex_basis(px(0.)))
+        };
         div()
             .id("safety")
             .flex_rtl()
@@ -248,17 +234,8 @@ impl Conn {
             .size_full()
             .gap(px(14.))
             .overflow_y_scroll()
-            .child(
-                div()
-                    .flex_rtl()
-                    .flex_none()
-                    .items_start()
-                    .gap(px(14.))
-                    .child(guard.flex_1())
-                    .child(floor.flex_1()),
-            )
-            .child(test)
-            .child(history)
+            .child(pair(guard, floor))
+            .child(pair(test, history))
             .into_any_element()
     }
 }

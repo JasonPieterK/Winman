@@ -84,19 +84,6 @@ impl Conn {
         let t = self.theme;
         let heading = |words: &'static str| strong(words, 16., t.t1).pb(px(4.));
 
-        let theme = self.segments(
-            "set-theme",
-            &["Dark", "Light"],
-            usize::from(t.light),
-            76.,
-            true,
-            |this, i| {
-                if this.theme.light != (i == 1) {
-                    this.switch_theme();
-                }
-            },
-            cx,
-        );
         let tray = self.on_off(
             "set-tray",
             self.settings.close_to_tray,
@@ -119,12 +106,17 @@ impl Conn {
             },
             cx,
         );
-        let sign_in = self.on_off(
+        #[cfg(windows)]
+        let may_start = self.demo || crate::install::can_start_at_sign_in();
+        #[cfg(not(windows))]
+        let may_start = true;
+        let sign_in = self.segments(
             "set-sign-in",
-            self.at_sign_in,
-            |this, on| {
-                this.set_at_sign_in(on);
-            },
+            &["Off", "On"],
+            usize::from(self.at_sign_in),
+            64.,
+            may_start,
+            |this, i| this.set_at_sign_in(i == 1),
             cx,
         );
         let first = if self.settings.reopen_page {
@@ -1005,7 +997,6 @@ impl Conn {
                 "Readings along the bottom of the other pages.",
                 status,
             ))
-            .child(self.setting("sun", "Colours", "Dark or light.", theme))
             .child(self.setting(
                 "down",
                 "Close keeps Conn running",
@@ -1016,7 +1007,11 @@ impl Conn {
             .child(self.setting(
                 "startup",
                 "Start when you sign in",
-                "Starts hidden beside the clock, without administrator rights.",
+                if may_start {
+                    "Starts hidden beside the clock."
+                } else {
+                    "Install Conn first. Only a copy in Program Files can start with Windows."
+                },
                 sign_in,
             ))
             .child(self.setting("overview", "Open on", "The first page shown.", first))
@@ -1270,59 +1265,61 @@ impl Conn {
         let small = |id: &'static str, glyph: &str, label: &'static str| {
             button(&t, id, glyph, label, Look::Quiet).h(px(36.))
         };
-        let install = card(&t)
-            .p(px(18.))
-            .gap(px(10.))
-            .child(heading("This PC"))
-            .child(text(
-                if self.installed {
-                    "Conn is installed for you. Remove it from Windows' list of apps."
-                } else {
-                    "Copies Conn to your programs, with a Start menu entry. No administrator needed."
-                },
-                12.5,
-                t.t2,
-            ))
-            .child(
-                div()
-                    .flex_rtl()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .child(
-                        small(
-                            "install",
-                            "download",
-                            if self.installed { "Install again" } else { "Install" },
-                        )
-                        .on_press(cx.listener(|this, _, _, cx| {
-                            this.install();
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        small("remove-parts", "x_box", "Remove system parts").on_press(
-                            cx.listener(|this, _, _, cx| {
-                                this.dialog = Some(Dialog::RemoveParts);
+        let install =
+            card(&t)
+                .p(px(18.))
+                .gap(px(10.))
+                .child(heading("This PC"))
+                .child(text(
+                    if self.installed {
+                        "Conn is installed. Remove it from Windows' list of apps."
+                    } else {
+                        "Copies Conn to Program Files for all users, with a Start menu entry."
+                    },
+                    12.5,
+                    t.t2,
+                ))
+                .child(
+                    div()
+                        .flex_rtl()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(
+                            small(
+                                "install",
+                                "download",
+                                if self.installed {
+                                    "Install again"
+                                } else {
+                                    "Install"
+                                },
+                            )
+                            .on_press(cx.listener(|this, _, _, cx| {
+                                this.install();
                                 cx.notify();
+                            })),
+                        )
+                        .child(
+                            small("remove-parts", "x_box", "Remove system parts").on_press(
+                                cx.listener(|this, _, _, cx| {
+                                    this.dialog = Some(Dialog::RemoveParts);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(small("data", "folder", "Open Conn's folder").on_press(
+                            cx.listener(|this, _, _, _cx| {
+                                let folder = data_dir();
+                                let _ = std::fs::create_dir_all(&folder);
+                                this.show_path(&folder);
                             }),
-                        ),
-                    )
-                    .child(small("data", "folder", "Open Conn's folder").on_press(
-                        cx.listener(|this, _, _, _cx| {
-                            let folder = data_dir();
-                            let _ = std::fs::create_dir_all(&folder);
-                            this.show_path(&folder);
-                        }),
-                    )),
-            )
-            .child(text(
-                format!(
-                    "{} apps with saved values.",
-                    self.saved.len()
-                ),
-                12.,
-                t.t3,
-            ));
+                        )),
+                )
+                .child(text(
+                    format!("{} apps with saved values.", self.saved.len()),
+                    12.,
+                    t.t3,
+                ));
 
         let sensor_on = self.settings.cpu_sensor;
         let use_it = self.on_off(
