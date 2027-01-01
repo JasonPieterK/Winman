@@ -3,6 +3,8 @@
 
 use conn_core::update::Release;
 
+use crate::ui::tr;
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum State {
     #[default]
@@ -10,24 +12,43 @@ pub enum State {
     Checking,
     UpToDate,
     Available(Release),
-    Installing,
-    /// The new program is in place and started.
+    /// Percent done.
+    Downloading(Release, u8),
+    Verifying(Release),
+    /// The setup program is running and waits for this Conn to end.
     Restart,
-    Failed(String),
+    /// With the release when the install can be tried again.
+    Failed(String, Option<Release>),
 }
 
 impl State {
     pub fn words(&self) -> String {
+        let said = |words: &'static str| tr(words.into()).to_string();
         match self {
-            State::Idle => "Not checked yet.".to_owned(),
-            State::Checking => "Looking for a newer version...".to_owned(),
-            State::UpToDate => "You have the newest version.".to_owned(),
-            State::Available(r) if r.notes.is_empty() => format!("Version {} is ready.", r.version),
-            State::Available(r) => format!("Version {} is ready.\n{}", r.version, r.told()),
-            State::Installing => "Downloading and checking...".to_owned(),
-            State::Restart => "Starting the new version...".to_owned(),
-            State::Failed(why) => why.clone(),
+            State::Idle => said("Not checked yet."),
+            State::Checking => said("Looking for a newer version..."),
+            State::UpToDate => said("You have the newest version."),
+            State::Available(r) => {
+                let ready = format!("{} {}", said("New version"), r.version);
+                if r.notes.is_empty() {
+                    ready
+                } else {
+                    format!("{ready}\n{}", r.told())
+                }
+            }
+            State::Downloading(_, percent) => format!("{} {percent}%", said("Downloading")),
+            State::Verifying(_) => said("Checking the download"),
+            State::Restart => said("Starting the new version..."),
+            State::Failed(why, _) => why.clone(),
         }
+    }
+
+    /// Whether an install is under way, which a new check must not replace.
+    pub fn busy(&self) -> bool {
+        matches!(
+            self,
+            State::Downloading(..) | State::Verifying(_) | State::Restart
+        )
     }
 }
 
@@ -54,59 +75,91 @@ pub fn check(beta: bool) -> State {
             State::Available(release)
         }
         Ok(_) => State::UpToDate,
-        Err(why) => State::Failed(format!("Could not look for updates. {why}")),
+        Err(why) => State::Failed(
+            format!("{} {why}", tr("Could not look for updates.".into())),
+            None,
+        ),
     }
 }
 
-/// Download, check against the signed hash, swap the program file and start it.
+/// Download the setup program, check it against the signed hash and run it.
+/// `report` hears how far it is.
 #[cfg(windows)]
-pub fn install(release: &Release) -> State {
-    fn run(release: &Release) -> Result<(), String> {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        // Named after the file it is part of, so two releases never mix.
-        let name: String = release.sha256.chars().take(16).collect();
-        let part = exe.with_extension(format!("{name}.part"));
-        let mut program = Err("The release names no address.".to_owned());
-        for url in &release.urls {
-            program = conn_core::win::http::download(url, 200 << 20, &part).and_then(|got| {
-                if release.matches(&got) {
-                    Ok(got)
-                } else {
-                    let _ = std::fs::remove_file(&part);
-                    Err("The download does not match the signed release.".to_owned())
-                }
-            });
-            if program.is_ok() {
-                break;
-            }
-        }
-        let program = program?;
-        let _ = std::fs::remove_file(&part);
-        let old = exe.with_extension("old");
-        let new = exe.with_extension("new");
-        std::fs::write(&new, &program).map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_file(&old);
-        // A running program may be renamed, though not written over.
-        std::fs::rename(&exe, &old).map_err(|e| e.to_string())?;
-        if let Err(e) = std::fs::rename(&new, &exe) {
-            let _ = std::fs::rename(&old, &exe);
-            return Err(e.to_string());
-        }
-        std::process::Command::new(&exe)
-            .arg("--again")
+pub fn install(release: &Release, report: impl Fn(State)) -> State {
+    use conn_core::update::fetch_checked;
+    use conn_core::win::http;
+    use std::os::windows::process::CommandExt as _;
+
+    let run = || -> Result<(), String> {
+        // In Program Files, so that no program without administrator rights
+        // can swap the file between the check and the run. %TEMP% is not safe.
+        let folder = crate::install::folder()?.join("update");
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        // Named after its hash, so two releases never mix.
+        let name: String = release
+            .sha256
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .take(16)
+            .collect();
+        let part = folder.join(format!("{name}.part"));
+        let mut shown = 0;
+        report(State::Downloading(release.clone(), 0));
+        fetch_checked(
+            release,
+            |url| {
+                http::download(url, 200 << 20, &part, |done, whole| {
+                    let percent = (done * 100).checked_div(whole).unwrap_or(0).min(100) as u8;
+                    if percent != shown {
+                        shown = percent;
+                        report(State::Downloading(release.clone(), percent));
+                        if percent == 100 {
+                            report(State::Verifying(release.clone()));
+                        }
+                    }
+                })
+            },
+            || {
+                let _ = std::fs::remove_file(&part);
+            },
+            std::time::Duration::from_secs(1),
+        )?;
+        let setup = folder.join(format!("conn-setup-{name}.exe"));
+        std::fs::rename(&part, &setup).map_err(|e| e.to_string())?;
+        // Detached: it outlives this Conn. /UPDATE starts the new one.
+        std::process::Command::new(&setup)
+            .args(["/S", "/UPDATE"])
+            .creation_flags(0x0000_0008 | 0x0000_0200)
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
-    }
-    match run(release) {
+    };
+    match run() {
         Ok(()) => State::Restart,
-        Err(why) => State::Failed(format!("The update was not installed. {why}")),
+        Err(why) => State::Failed(
+            format!("{} {why}", tr("The update was not installed.".into())),
+            Some(release.clone()),
+        ),
     }
 }
 
-/// The program an update replaced, removed once the new one runs.
+/// What earlier updates left: old setup programs, and the program file the
+/// setup had to move aside.
 pub fn tidy() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(exe.with_extension("old"));
+    }
+    #[cfg(windows)]
+    if let Ok(folder) = crate::install::folder() {
+        for entry in std::fs::read_dir(folder.join("update"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            // A part file is kept, to carry on from.
+            if entry.path().extension().is_some_and(|e| e == "exe") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 }

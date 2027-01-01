@@ -1379,7 +1379,9 @@ impl Conn {
             cx,
         );
         let available = match &self.update {
-            updater::State::Available(release) => Some(release.clone()),
+            updater::State::Available(release) | updater::State::Failed(_, Some(release)) => {
+                Some(release.clone())
+            }
             _ => None,
         };
         let mut actions = div().flex_rtl().flex_wrap().gap(px(8.)).child(
@@ -1387,12 +1389,7 @@ impl Conn {
                 .h(px(36.))
                 .when(!configured, |el| el.opacity(0.4))
                 .on_press(cx.listener(move |this, _, _, cx| {
-                    if configured {
-                        this.update = updater::State::Checking;
-                        this.send(Command::CheckUpdate {
-                            beta: this.settings.beta,
-                        });
-                    }
+                    this.check_updates();
                     cx.notify();
                 })),
         );
@@ -1403,8 +1400,7 @@ impl Conn {
                     button(&t, "update-install", "download", "Update now", Look::Main)
                         .h(px(36.))
                         .on_press(cx.listener(move |this, _, _, cx| {
-                            this.update = updater::State::Installing;
-                            this.send(Command::InstallUpdate(release.clone()));
+                            this.install_update(release.clone());
                             cx.notify();
                         })),
                 )

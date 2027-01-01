@@ -66,7 +66,7 @@ fn protected(exe: &Path) -> bool {
         .any(|id| known(id).is_ok_and(|root| under(exe, &root)))
 }
 
-fn folder() -> Result<PathBuf, String> {
+pub(crate) fn folder() -> Result<PathBuf, String> {
     Ok(known(&FOLDERID_ProgramFiles)?.join("Conn"))
 }
 
@@ -355,6 +355,8 @@ pub fn uninstall(with_data: bool) -> Result<(), String> {
         .chain(&EXTRAS)
         .map(|name| format!(" \"{}\"", folder.join(name).display()))
         .collect();
+    // What an update left behind.
+    let _ = std::fs::remove_dir_all(folder.join("update"));
     let system32 = system("")?;
     std::process::Command::new(system("cmd.exe")?)
         .raw_arg(format!(

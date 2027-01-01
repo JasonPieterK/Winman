@@ -144,6 +144,8 @@ pub struct Settings {
     pub beta: bool,
     /// A version the user chose not to be told about.
     pub skipped: String,
+    /// The version that ran last, for "What's new" once after an update.
+    pub seen_version: String,
     /// The Processes page: its view, shown columns and sort order.
     pub view: String,
     pub columns: String,
@@ -325,6 +327,7 @@ impl Settings {
             ("no_update_check", &self.no_update_check),
             ("beta", &self.beta),
             ("skipped", &self.skipped),
+            ("seen_version", &self.seen_version),
             ("view", &self.view),
             ("columns", &self.columns),
             ("sort", &self.sort),
@@ -431,6 +434,7 @@ impl Settings {
                 "no_update_check" => settings.no_update_check = value == "true",
                 "beta" => settings.beta = value == "true",
                 "skipped" => value.clone_into(&mut settings.skipped),
+                "seen_version" => value.clone_into(&mut settings.seen_version),
                 "view" => value.clone_into(&mut settings.view),
                 "columns" => value.clone_into(&mut settings.columns),
                 "sort" => value.clone_into(&mut settings.sort),
@@ -632,6 +636,7 @@ mod tests {
             no_update_check: true,
             beta: true,
             skipped: "1.2.3".to_owned(),
+            seen_version: "1.2.0".to_owned(),
             view: "Tree".to_owned(),
             columns: "CPU,PID".to_owned(),
             sort: "Memory reversed".to_owned(),

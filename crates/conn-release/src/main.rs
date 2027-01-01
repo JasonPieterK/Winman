@@ -1,11 +1,11 @@
 //! `conn-release keys <folder>` makes the two private keys and prints the public
-//! ones. `conn-release sign <folder> <conn.exe> <version> <url> <notes>` prints
+//! ones. `conn-release sign <folder> <conn-setup.exe> <version> <url> <notes>` prints
 //! the release file. Publishing it is a separate step that you do yourself.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use conn_core::update::{hex, unhex};
+use conn_core::update::{SOURCE, hex, open, unhex};
 use conn_release::Keys;
 
 fn read_key(path: &Path) -> Result<[u8; 32], String> {
@@ -42,11 +42,17 @@ fn run(arguments: &[String]) -> Result<(), String> {
                 mldsa: read_key(&Path::new(folder).join("mldsa.key"))?,
             };
             let program = std::fs::read(program).map_err(|e| e.to_string())?;
-            print!("{}", keys.sign(&program, version, url, notes));
+            let release = keys.sign(&program, version, url, notes);
+            // Keys that do not fit the program would make an update it refuses.
+            if SOURCE.configured() {
+                open(&SOURCE, &release)
+                    .map_err(|e| format!("{e} Check the keys in conn-core/src/update.rs."))?;
+            }
+            print!("{release}");
             Ok(())
         }
         _ => Err(
-            "usage: conn-release keys <folder>\n       conn-release sign <folder> <conn.exe> <version> <url> <notes>"
+            "usage: conn-release keys <folder>\n       conn-release sign <folder> <conn-setup.exe> <version> <url> <notes>"
                 .to_owned(),
         ),
     }

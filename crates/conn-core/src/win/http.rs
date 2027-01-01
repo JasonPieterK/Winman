@@ -6,9 +6,10 @@ use std::path::Path;
 
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders,
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetTimeouts,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -46,7 +47,7 @@ pub fn split(url: &str) -> Option<(&str, u16, &str)> {
 /// Read what is at `url`, refusing anything longer than `limit` bytes.
 pub fn get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
-    fetch(url, 0, |_, chunk| {
+    fetch(url, 0, |_, _, chunk| {
         body.extend_from_slice(chunk);
         if body.len() > limit {
             return Err("The download is larger than a release can be.".to_owned());
@@ -58,7 +59,13 @@ pub fn get(url: &str, limit: usize) -> Result<Vec<u8>, String> {
 
 /// Read `url` into the file `to`, carrying on from what an earlier try left
 /// there, and give the whole file. A try that breaks off keeps its part.
-pub fn download(url: &str, limit: usize, to: &Path) -> Result<Vec<u8>, String> {
+/// `progress` is told the bytes so far and in all (0 when not known).
+pub fn download(
+    url: &str,
+    limit: usize,
+    to: &Path,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<Vec<u8>, String> {
     let had = std::fs::metadata(to).map_or(0, |m| m.len());
     let mut file = std::fs::OpenOptions::new()
         .create(true)
@@ -66,7 +73,8 @@ pub fn download(url: &str, limit: usize, to: &Path) -> Result<Vec<u8>, String> {
         .open(to)
         .map_err(|e| e.to_string())?;
     let mut size = had;
-    fetch(url, had, |partial, chunk| {
+    let mut whole = 0;
+    fetch(url, had, |partial, length, chunk| {
         // The server sent the whole file again: start over.
         if !partial && size == had && had > 0 {
             file.set_len(0).map_err(|e| e.to_string())?;
@@ -76,7 +84,14 @@ pub fn download(url: &str, limit: usize, to: &Path) -> Result<Vec<u8>, String> {
         if size > limit as u64 {
             return Err("The download is larger than a release can be.".to_owned());
         }
-        file.write_all(chunk).map_err(|e| e.to_string())
+        file.write_all(chunk).map_err(|e| e.to_string())?;
+        whole = match length {
+            0 => 0,
+            n if partial => had + n,
+            n => n,
+        };
+        progress(size, whole);
+        Ok(())
     })
     // 416: the part already holds everything.
     .or_else(|e| {
@@ -84,15 +99,18 @@ pub fn download(url: &str, limit: usize, to: &Path) -> Result<Vec<u8>, String> {
             .then_some(())
             .ok_or(e)
     })?;
+    if size < whole {
+        return Err("The download ended early.".to_owned());
+    }
     std::fs::read(to).map_err(|e| e.to_string())
 }
 
 /// One GET from byte `from` on. `take` is told whether the answer is only the
-/// rest of the file, and each piece of it.
+/// rest of the file, how long it is, and each piece of it.
 fn fetch(
     url: &str,
     from: u64,
-    mut take: impl FnMut(bool, &[u8]) -> Result<(), String>,
+    mut take: impl FnMut(bool, u64, &[u8]) -> Result<(), String>,
 ) -> Result<(), String> {
     let (host, port, path) = split(url).ok_or("Not a secure web address.")?;
     let fail = |e: windows::core::Error| e.message();
@@ -139,6 +157,21 @@ fn fetch(
         if status != 200 && !(partial && from > 0) {
             return Err(format!("The server answered {status}."));
         }
+        let mut length = 0u32;
+        let mut size = 4u32;
+        // Not every answer says how long it is.
+        if WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&raw mut length).cast()),
+            &mut size,
+            &mut index,
+        )
+        .is_err()
+        {
+            length = 0;
+        }
         let mut chunk = vec![0u8; 65536];
         loop {
             let mut read = 0;
@@ -152,7 +185,7 @@ fn fetch(
             if read == 0 {
                 return Ok(());
             }
-            take(partial, &chunk[..read as usize])?;
+            take(partial, u64::from(length), &chunk[..read as usize])?;
         }
     }
 }
