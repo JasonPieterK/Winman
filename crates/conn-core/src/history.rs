@@ -3,9 +3,11 @@
 //!
 //! It only records while Conn is open.
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Seconds between records.
 pub const EVERY: u64 = 5;
@@ -32,7 +34,7 @@ pub struct Record {
     pub disk: u64,
     pub net: u64,
     /// The busiest apps: name and CPU percent.
-    pub top: Vec<(String, f32)>,
+    pub top: Vec<(Arc<str>, f32)>,
     /// The processor's power, where the PC has a meter.
     pub watts: Option<f32>,
     /// The highest processor and graphics percent seen between two records.
@@ -40,7 +42,20 @@ pub struct Record {
     /// The biggest apps in each reading except the processor, which `top`
     /// holds: graphics percent, memory bytes, graphics memory bytes, disk and
     /// network bytes per second.
-    pub by_app: [Vec<(String, f32)>; 5],
+    pub by_app: [Vec<(Arc<str>, f32)>; 5],
+}
+
+/// One copy of each app's name, shared by all the records that note it. Weeks
+/// of records name the same few apps hundreds of thousands of times.
+pub fn intern(text: &str) -> Arc<str> {
+    static NAMES: Mutex<BTreeSet<Arc<str>>> = Mutex::new(BTreeSet::new());
+    let mut names = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = names.get(text) {
+        return known.clone();
+    }
+    let new: Arc<str> = text.into();
+    names.insert(new.clone());
+    new
 }
 
 /// The biggest apps noted for each reading in `by_app`.
@@ -104,12 +119,15 @@ impl Record {
                 let mut marked = marked.chars();
                 let kind = marked.next().and_then(|c| c.to_digit(10));
                 if let Some(apps) = kind.and_then(|k| record.by_app.get_mut(k as usize)) {
-                    apps.push((marked.as_str().to_owned(), cpu.parse().ok()?));
+                    apps.push((intern(marked.as_str()), cpu.parse().ok()?));
                 }
             } else {
-                record.top.push((name.to_owned(), cpu.parse().ok()?));
+                record.top.push((intern(name), cpu.parse().ok()?));
             }
         }
+        // Weeks of records stay in memory, so none keeps room to grow.
+        record.top.shrink_to_fit();
+        record.by_app.iter_mut().for_each(Vec::shrink_to_fit);
         Some(record)
     }
 }
@@ -332,15 +350,15 @@ mod tests {
             vram: 6,
             disk: 7,
             net: 8,
-            top: vec![("Chrome".to_owned(), 4.5)],
+            top: vec![(intern("Chrome"), 4.5)],
             watts: Some(42.5),
             peaks: Some((99.0, 12.0)),
             by_app: [
-                vec![("Chrome".to_owned(), 2.5)],
-                vec![("Game".to_owned(), 4096.0)],
+                vec![(intern("Chrome"), 2.5)],
+                vec![(intern("Game"), 4096.0)],
                 Vec::new(),
                 Vec::new(),
-                vec![("Chrome".to_owned(), 900.0)],
+                vec![(intern("Chrome"), 900.0)],
             ],
         };
         // A line from an older version still loads.

@@ -567,7 +567,7 @@ fn note(file: &std::path::Path, words: String, time: u64, send: &impl Fn(Event) 
 }
 
 /// The biggest apps by one reading, leaving out those below `least`.
-fn biggest(apps: &[App], least: f64, of: impl Fn(&App) -> f64) -> Vec<(String, f32)> {
+fn biggest(apps: &[App], least: f64, of: impl Fn(&App) -> f64) -> Vec<(Arc<str>, f32)> {
     let mut found: Vec<(&App, f64)> = apps
         .iter()
         .map(|a| (a, of(a)))
@@ -577,7 +577,7 @@ fn biggest(apps: &[App], least: f64, of: impl Fn(&App) -> f64) -> Vec<(String, f
     found
         .into_iter()
         .take(history::PARTS)
-        .map(|(a, v)| (a.name.clone(), v as f32))
+        .map(|(a, v)| (history::intern(&a.name), v as f32))
         .collect()
 }
 
@@ -605,7 +605,7 @@ fn record(
         top: busiest
             .iter()
             .take(top)
-            .map(|a| (a.name.clone(), a.cpu))
+            .map(|a| (history::intern(&a.name), a.cpu))
             .collect(),
         by_app: [
             biggest(apps, 0.5, |a| f64::from(a.gpu.unwrap_or(0.0))),

@@ -309,16 +309,16 @@ pub fn history(now: u64) -> Vec<Record> {
             let (reading, apps) = sample(time / 15);
             // A swell over the day, so longer ranges have a shape.
             let swell = 0.6 + 0.4 * (time as f32 * std::f32::consts::TAU / 86_400.0).sin();
-            let mut top: Vec<(String, f32)> = apps
+            let mut top: Vec<_> = apps
                 .iter()
-                .map(|a| (a.name.clone(), a.cpu * swell))
+                .map(|a| (history::intern(&a.name), a.cpu * swell))
                 .collect();
             top.sort_by(|a, b| b.1.total_cmp(&a.1));
             top.truncate(history::TOP);
             let part = |of: &dyn Fn(&App) -> f32| {
-                let mut found: Vec<(String, f32)> = apps
+                let mut found: Vec<_> = apps
                     .iter()
-                    .map(|a| (a.name.clone(), of(a) * swell))
+                    .map(|a| (history::intern(&a.name), of(a) * swell))
                     .filter(|p| p.1 > 0.0)
                     .collect();
                 found.sort_by(|a, b| b.1.total_cmp(&a.1));

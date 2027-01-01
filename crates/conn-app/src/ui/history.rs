@@ -63,7 +63,7 @@ fn value(r: &Record, metric: Metric) -> f64 {
 
 /// Each app's part of one reading in a record. Records of older versions name
 /// apps for the processor only.
-fn parts_of(r: &Record, metric: Metric) -> &[(String, f32)] {
+fn parts_of(r: &Record, metric: Metric) -> &[(std::sync::Arc<str>, f32)] {
     match metric {
         Metric::Cpu => &r.top,
         Metric::Gpu => &r.by_app[0],
@@ -110,7 +110,7 @@ fn split(r: &Record, metric: Metric, apps: &[String]) -> Vec<(Option<usize>, f64
         .filter_map(|(i, app)| {
             let sum: f64 = parts_of(r, metric)
                 .iter()
-                .filter(|p| &p.0 == app)
+                .filter(|p| *p.0 == **app)
                 .map(|p| f64::from(p.1))
                 .sum();
             (sum > 0.0).then_some((i, sum))
@@ -526,7 +526,7 @@ impl Conn {
             Some(name) => r
                 .top
                 .iter()
-                .find(|(n, _)| n == name)
+                .find(|(n, _)| **n == *name)
                 .map_or(0.0, |(_, cpu)| f64::from(*cpu)),
             None => value(r, metric),
         };
@@ -622,7 +622,7 @@ impl Conn {
                 let v = r
                     .top
                     .iter()
-                    .find(|p| p.0 == name)
+                    .find(|p| *p.0 == *name)
                     .map_or(0.0, |p| f64::from(p.1));
                 vec![(apps.iter().position(|a| a == name), v, v)]
             }
@@ -870,7 +870,10 @@ impl Conn {
                         .map(|(n, c, l)| (n, c, Some(l)))
                         .collect()
                 } else {
-                    r.top.iter().map(|(n, c)| (n.clone(), *c, None)).collect()
+                    r.top
+                        .iter()
+                        .map(|(n, c)| (n.to_string(), *c, None))
+                        .collect()
                 };
                 apps.into_iter()
                     .enumerate()
@@ -1440,7 +1443,7 @@ mod tests {
             ram: 100,
             ..Record::default()
         };
-        r.by_app[1] = vec![("a".to_owned(), 30.0), ("b".to_owned(), 20.0)];
+        r.by_app[1] = vec![("a".into(), 30.0), ("b".into(), 20.0)];
         let apps = ["a".to_owned()];
         assert_eq!(
             split(&r, Metric::Ram, &apps),

@@ -57,8 +57,9 @@ use crate::worker::{self, Command, Event, Tool, Tray, Watch};
 /// The key under which all other apps share limits. Matches the engine.
 pub const OTHERS: &str = "*others";
 const HISTORY: usize = 60;
-/// How often the graphs are redrawn while the window is in front.
-const FRAME: Duration = Duration::from_millis(33);
+/// How often the graphs are redrawn while the window is in front. A graph
+/// moves less than a pixel in this time, so drawing more often only costs.
+const FRAME: Duration = Duration::from_millis(66);
 const KEEP_FOR: Duration = Duration::from_secs(15);
 /// The official releases of the sensor driver.
 const DRIVER_PAGE: &str = "https://github.com/namazso/PawnIO.Setup/releases";
@@ -3366,8 +3367,18 @@ pub fn run(options: Options) {
             }
             while let Some(event) = inbox.next().await {
                 let taken = window.update(cx, |this, _, cx| {
+                    // A pulse only moves the live graphs. In front, the frame
+                    // timer draws them; on a page without one, nothing moves.
+                    let pulse = matches!(event, Event::Pulse { .. });
                     this.take(event, cx);
-                    this.redraw(cx);
+                    let live = matches!(
+                        this.page,
+                        Page::Overview | Page::Controls | Page::Performance
+                    ) || this.mini.is_some()
+                        || !this.strips.is_empty();
+                    if !pulse || (live && (!this.gliding || this.unseen)) {
+                        this.redraw(cx);
+                    }
                 });
                 if taken.is_err() {
                     break;
