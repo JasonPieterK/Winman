@@ -7,7 +7,7 @@ Once, before the first release
 ------------------------------
 1. LICENSE: REPLACE_ME_PUBLISHER (your name).
 2. crates/conn-app/src/ui/settings.rs: REPLACE_ME_WEBSITE.
-3. Make the update keys once, and keep the folder private and backed up:
+3. (Done. packaging/setup-update-keys.ps1 did steps 3 and 4.) Make the update keys once, and keep the folder private and backed up:
    cargo run -p conn-release -- keys <folder>
    Put the two public keys into crates/conn-core/src/update.rs
    (ED25519_KEY, MLDSA_KEY). Never commit the folder.
