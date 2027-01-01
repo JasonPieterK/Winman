@@ -14,8 +14,13 @@ use std::time::{Duration, Instant};
 
 use conn_power::process;
 
+use crate::plan::Pace;
+use crate::win::gpu::Nodes;
+
 /// How long a limited app runs between two pauses.
 pub const RUN: Duration = Duration::from_millis(15);
+/// How often the card is read for each limited app.
+const LOOK: Duration = Duration::from_millis(100);
 /// With no word for this long, every app is let run.
 const DEAD_MAN: Duration = Duration::from_secs(30);
 
@@ -25,9 +30,49 @@ struct Group {
     off: Duration,
     paused: bool,
     until: Instant,
+    cap: u32,
+    pace: Pace,
+    /// When the card was last read, and each member's running times then.
+    seen: Option<(Instant, HashMap<u32, Vec<i64>>)>,
+    /// Whether the last read worked, so that `off` comes from `pace`.
+    fast: bool,
 }
 
 impl Group {
+    /// Read what the app used since the last look and set the pause from it.
+    fn look(&mut self, nodes: &Nodes, now: Instant) {
+        if self.seen.as_ref().is_some_and(|(at, _)| now - *at < LOOK) {
+            return;
+        }
+        let times: HashMap<u32, Vec<i64>> = self
+            .members
+            .iter()
+            .filter_map(|(pid, handle)| Some((*pid, nodes.times(handle.as_handle())?)))
+            .collect();
+        self.fast = !times.is_empty();
+        if let Some((at, before)) = &self.seen
+            && self.fast
+        {
+            let seconds = (now - *at).as_secs_f32();
+            // As the shown value: each process's busiest engine, added up.
+            let used: f32 = times
+                .iter()
+                .filter_map(|(pid, after)| {
+                    let most = after
+                        .iter()
+                        .zip(before.get(pid)?)
+                        .map(|(a, b)| a - b)
+                        .max()?;
+                    Some((most as f32 / 1e5 / seconds).clamp(0.0, 100.0))
+                })
+                .sum();
+            let run = RUN.as_secs_f32() * 1000.0;
+            let pause = self.pace.next(used, seconds, self.cap as f32, run);
+            self.off = Duration::from_secs_f32(pause / 1000.0);
+        }
+        self.seen = Some((now, times));
+    }
+
     fn set(&mut self, paused: bool) {
         if self.paused != paused {
             for (_, handle) in &self.members {
@@ -58,10 +103,12 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What one app is to get: its processes and how long each pause lasts.
+/// What one app is to get: its processes, its limit, and the pause to use when
+/// the card cannot be read quickly.
 pub struct Want {
     pub members: Vec<(u32, OwnedHandle)>,
     pub off: Duration,
+    pub cap: u32,
 }
 
 #[derive(Default)]
@@ -91,8 +138,19 @@ impl Throttle {
                 off: want.off,
                 paused: false,
                 until: Instant::now(),
+                cap: want.cap,
+                pace: Pace::new(want.cap as f32),
+                seen: None,
+                fast: false,
             });
-            group.off = want.off;
+            if group.cap != want.cap {
+                group.cap = want.cap;
+                group.pace = Pace::new(want.cap as f32);
+                group.fast = false;
+            }
+            if !group.fast {
+                group.off = want.off;
+            }
             let same = group.members.len() == want.members.len()
                 && group
                     .members
@@ -105,6 +163,16 @@ impl Throttle {
                 group.members = want.members;
             }
         }
+    }
+
+    /// The pause an app has now, when the fast read sets it.
+    pub fn pause(&self, key: &str) -> Option<Duration> {
+        let (state, _) = self.running.as_ref()?;
+        lock(state)
+            .groups
+            .get(key)
+            .filter(|g| g.fast)
+            .map(|g| g.off)
     }
 
     /// Let these processes run, before their other values are put back.
@@ -147,6 +215,7 @@ fn start() -> (Arc<Mutex<State>>, JoinHandle<()>) {
     let thread = thread::spawn(move || {
         // Ahead of the programs it pauses, or a busy PC stretches a pause.
         let _ = process::raise_this_thread();
+        let nodes = Nodes::find();
         loop {
             let idle = {
                 let mut state = lock(&shared);
@@ -157,6 +226,9 @@ fn start() -> (Arc<Mutex<State>>, JoinHandle<()>) {
                 let stale = state.fed.elapsed() > DEAD_MAN;
                 let now = Instant::now();
                 for group in state.groups.values_mut() {
+                    if !stale {
+                        group.look(&nodes, now);
+                    }
                     if stale || group.off.is_zero() {
                         group.set(false);
                     } else if now >= group.until {

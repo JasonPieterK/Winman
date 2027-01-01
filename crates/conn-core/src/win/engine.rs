@@ -252,6 +252,8 @@ impl Engine {
                 .or_insert((cap, first, Instant::now()));
             if hold.0 != cap {
                 *hold = (cap, first, Instant::now());
+            } else if let Some(pause) = self.throttle.pause(key) {
+                hold.1 = pause.as_secs_f32() * 1000.0;
             } else if let Some(used) = app.gpu
                 && hold.2.elapsed() >= Duration::from_millis(900)
             {
@@ -267,7 +269,7 @@ impl Engine {
                 })
                 .collect();
             let off = Duration::from_secs_f32(hold.1 / 1000.0);
-            wanted.insert((*key).to_owned(), Want { members, off });
+            wanted.insert((*key).to_owned(), Want { members, off, cap });
         }
         self.holds.retain(|key, _| wanted.contains_key(key));
         self.throttle.set(wanted);

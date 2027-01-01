@@ -1,6 +1,13 @@
 //! GPU use and memory from the same Windows counters Task Manager reads.
 
 use std::collections::{BTreeMap, HashMap};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+
+use windows::Wdk::Graphics::Direct3D::{
+    D3DKMT_QUERYSTATISTICS, D3DKMT_QUERYSTATISTICS_ADAPTER, D3DKMT_QUERYSTATISTICS_PROCESS_NODE,
+    D3DKMTQueryStatistics,
+};
+use windows::Win32::Foundation::HANDLE;
 
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -246,6 +253,69 @@ pub(super) fn values(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
             })
             .collect(),
     )
+}
+
+/// Each engine of each adapter, to read how long a program has run on it. The
+/// same time the counters above turn into a percentage, but readable at once.
+pub(super) struct Nodes(Vec<(LUID, u32)>);
+
+impl Nodes {
+    pub fn find() -> Self {
+        let mut nodes = Vec::new();
+        // SAFETY: plain factory creation.
+        let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+            return Self(nodes);
+        };
+        let mut index = 0;
+        // SAFETY: the factory is alive; a bad index returns an error.
+        while let Ok(card) = unsafe { factory.EnumAdapters1(index) } {
+            index += 1;
+            // SAFETY: the adapter is alive.
+            let Ok(desc) = (unsafe { card.GetDesc1() }) else {
+                continue;
+            };
+            let query = D3DKMT_QUERYSTATISTICS {
+                Type: D3DKMT_QUERYSTATISTICS_ADAPTER,
+                AdapterLuid: desc.AdapterLuid,
+                ..Default::default()
+            };
+            // SAFETY: the query holds its own result.
+            if unsafe { D3DKMTQueryStatistics(&query) }.is_ok() {
+                // SAFETY: an adapter query fills this member.
+                let count = unsafe { query.QueryResult.AdapterInformation.NodeCount };
+                nodes.extend((0..count).map(|node| (desc.AdapterLuid, node)));
+            }
+        }
+        Self(nodes)
+    }
+
+    /// The program's total running time on each engine, in 100 ns units.
+    /// Windows refuses an adapter the program has not opened, which counts as
+    /// no time. None when it refuses them all.
+    pub fn times(&self, process: BorrowedHandle<'_>) -> Option<Vec<i64>> {
+        let mut read = false;
+        let times = self
+            .0
+            .iter()
+            .map(|&(adapter, node)| {
+                let mut query = D3DKMT_QUERYSTATISTICS {
+                    Type: D3DKMT_QUERYSTATISTICS_PROCESS_NODE,
+                    AdapterLuid: adapter,
+                    hProcess: HANDLE(process.as_raw_handle()),
+                    ..Default::default()
+                };
+                query.Anonymous.QueryProcessNode.NodeId = node;
+                // SAFETY: the handle is alive and the query holds its result.
+                if unsafe { D3DKMTQueryStatistics(&query) }.is_err() {
+                    return 0;
+                }
+                read = true;
+                // SAFETY: a process node query fills this member.
+                unsafe { query.QueryResult.ProcessNodeInformation.RunningTime }
+            })
+            .collect();
+        read.then_some(times)
+    }
 }
 
 /// The card with the most memory of its own.
