@@ -85,6 +85,15 @@ pub fn light() -> Theme {
 }
 
 impl Theme {
+    /// The colours of the five biggest apps on the History graphs.
+    pub fn apps(&self) -> [Rgba; 5] {
+        if self.light {
+            [0x2a78d6, 0xeb6834, 0x1a9e6e, 0xc93f7a, 0x4a3aa7].map(rgb)
+        } else {
+            [0x4d9bf0, 0xf0803c, 0x2fc08a, 0xe97ba6, 0xa99cf5].map(rgb)
+        }
+    }
+
     pub fn alpha(color: Rgba, a: f32) -> Hsla {
         Rgba { a, ..color }.into()
     }

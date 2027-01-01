@@ -54,15 +54,20 @@ pub fn transparency_on() -> bool {
     read.is_err() || value != 0
 }
 
-/// Ask Windows to start Conn again as administrator. False if you said no.
-pub fn restart_as_admin() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
+/// Ask Windows to run a program as administrator. False if you said no.
+pub fn run_as_admin(program: &Path, args: &str) -> bool {
+    let program = HSTRING::from(program.as_os_str());
+    // SAFETY: every string lives for the whole call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            &program,
+            &HSTRING::from(args),
+            None,
+            SW_SHOWNORMAL,
+        )
     };
-    let exe = HSTRING::from(exe.as_os_str());
-    // SAFETY: both strings live for the whole call.
-    let result =
-        unsafe { ShellExecuteW(None, w!("runas"), &exe, w!("--again"), None, SW_SHOWNORMAL) };
     result.0 as usize > 32
 }
 
@@ -494,7 +499,7 @@ pub fn place_strip(index: usize, left: bool, width: f32, height: f32) {
 }
 
 /// True if this is the first Conn. If another is open, show it instead.
-/// `wait` is for the restart as administrator, where the old one is closing.
+/// `wait` is for the restart after an update, where the old one is closing.
 pub fn only_one(demo: bool, wait: bool) -> bool {
     let name = if demo {
         w!(r"Local\ConnSampleWindow")

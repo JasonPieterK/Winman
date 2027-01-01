@@ -525,7 +525,20 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                 let (mut reading, apps) = crate::demo::sample(tick);
                 reading.cpu_temperature = sensor.then_some(58.0);
                 if tick % history::EVERY == 0 {
-                    send(Event::Record(record(now(), &reading, &apps, history::TOP)));
+                    let moved = crate::demo::net_use();
+                    let line = record(
+                        now(),
+                        &reading,
+                        &apps,
+                        history::TOP,
+                        |a| a.ram / 8,
+                        |a| {
+                            moved
+                                .get(&a.key)
+                                .map_or(0.0, |t| (t.sent + t.received) as f64)
+                        },
+                    );
+                    send(Event::Record(line));
                 }
                 if watch == Watch::Machine {
                     send(Event::Machine(Box::new(crate::demo::machine(tick))));
@@ -553,7 +566,30 @@ fn note(file: &std::path::Path, words: String, time: u64, send: &impl Fn(Event) 
     send(Event::Note(note));
 }
 
-fn record(time: u64, reading: &Reading, apps: &[App], top: usize) -> Record {
+/// The biggest apps by one reading, leaving out those below `least`.
+fn biggest(apps: &[App], least: f64, of: impl Fn(&App) -> f64) -> Vec<(String, f32)> {
+    let mut found: Vec<(&App, f64)> = apps
+        .iter()
+        .map(|a| (a, of(a)))
+        .filter(|(_, v)| *v >= least)
+        .collect();
+    found.sort_by(|a, b| b.1.total_cmp(&a.1));
+    found
+        .into_iter()
+        .take(history::PARTS)
+        .map(|(a, v)| (a.name.clone(), v as f32))
+        .collect()
+}
+
+/// `vram` and `net` give one app's graphics memory and network bytes a second.
+fn record(
+    time: u64,
+    reading: &Reading,
+    apps: &[App],
+    top: usize,
+    vram: impl Fn(&App) -> u64,
+    net: impl Fn(&App) -> f64,
+) -> Record {
     let mut busiest: Vec<&App> = apps.iter().filter(|a| a.cpu >= 0.1).collect();
     busiest.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
     Record {
@@ -571,6 +607,13 @@ fn record(time: u64, reading: &Reading, apps: &[App], top: usize) -> Record {
             .take(top)
             .map(|a| (a.name.clone(), a.cpu))
             .collect(),
+        by_app: [
+            biggest(apps, 0.5, |a| f64::from(a.gpu.unwrap_or(0.0))),
+            biggest(apps, 1.0, |a| a.ram as f64),
+            biggest(apps, 1_048_576.0, |a| vram(a) as f64),
+            biggest(apps, 10_000.0, |a| a.disk as f64),
+            biggest(apps, 1_000.0, net),
+        ],
     }
 }
 
@@ -812,6 +855,9 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let mut due = Instant::now();
     let elevated = conn_power::process::is_elevated();
     let mut network = NetSource::Off;
+    let mut trace_failed = false;
+    let mut moved_by: HashMap<String, u64> = HashMap::new();
+    let mut counted = Instant::now();
     let mut every = 1;
     // Drive health through the service, asked seldom.
     let mut health: HashMap<String, Option<conn_core::health::Health>> = HashMap::new();
@@ -940,8 +986,8 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 if ticks == 1 && watch != Watch::Machine {
                     send(Event::Machine(Box::new(sampler.machine())));
                 }
-                // The trace runs only while a page shows it.
-                if !matches!(watch, Watch::Network | Watch::Processes) {
+                // The service is asked only while a page shows the numbers.
+                if !elevated && !matches!(watch, Watch::Network | Watch::Processes) {
                     network = NetSource::Off;
                 }
             }
@@ -1075,7 +1121,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                         Some(true) => helper::my_sid()
                             .ok_or_else(|| "Windows did not say who you are.".to_owned())
                             .and_then(|sid| helper::install(&sid)),
-                        Some(false) => helper::remove(keep_copy),
+                        Some(false) => helper::remove(keep_copy || crate::install::registered()),
                         None => Ok(()),
                     };
                     let _ = events.unbounded_send(Event::Helper(helper::state(), done.err()));
@@ -1129,9 +1175,34 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 if recorded != 0 && time > recorded + history::EVERY + 90 {
                     note(&history_file, "PC woke from sleep".to_owned(), time, &send);
                 }
+                // Each app's network bytes, for the history. Without the rights
+                // for a trace of our own, only while a page asks.
+                let shown = matches!(watch, Watch::Network | Watch::Processes);
+                if shown || (elevated && !trace_failed) {
+                    let used = network.read(elevated, &apps);
+                    trace_failed = used.is_err();
+                    if let Ok(used) = &used {
+                        for (key, t) in used {
+                            *moved_by.entry(key.clone()).or_default() += t.sent + t.received;
+                        }
+                    }
+                    if shown {
+                        send(Event::NetUse(used));
+                    }
+                }
                 if time >= recorded + history::EVERY {
                     recorded = time;
-                    let mut line = record(time, &reading, &apps, top);
+                    let seconds = counted.elapsed().as_secs_f64().max(1.0);
+                    counted = Instant::now();
+                    let moved = std::mem::take(&mut moved_by);
+                    let mut line = record(
+                        time,
+                        &reading,
+                        &apps,
+                        top,
+                        |a| sampler.vram_of(a),
+                        |a| moved.get(&a.key).map_or(0.0, |b| *b as f64 / seconds),
+                    );
                     line.peaks = Some(std::mem::take(&mut peaks));
                     // A full disk only means a gap in the history.
                     let _ = history::append(&history_file, &line);
@@ -1146,7 +1217,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 match watch {
                     Watch::Processes => {
                         send(Event::Details(sampler.details(&apps)));
-                        send(Event::NetUse(network.read(elevated, &apps)));
                     }
                     Watch::Machine => {
                         let mut machine = sampler.machine();
@@ -1169,7 +1239,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                         send(Event::Machine(Box::new(machine)));
                     }
                     Watch::Network => {
-                        send(Event::NetUse(network.read(elevated, &apps)));
                         send(Event::Connections(win::net::list()));
                     }
                     Watch::Services if ticks.is_multiple_of(5) => {

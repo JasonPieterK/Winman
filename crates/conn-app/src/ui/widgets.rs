@@ -130,6 +130,30 @@ pub fn button(
         .child(strong(label, 14., ink))
 }
 
+/// An on or off switch; press it with `on_press`.
+pub fn switch(t: &Theme, id: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_rtl()
+        .flex_none()
+        .items_center()
+        .w(px(44.))
+        .h(px(24.))
+        .px(px(2.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(t.line)
+        .bg(if on { t.acc } else { t.well })
+        .cursor_pointer()
+        .when(on, |el| el.justify_end())
+        .child(
+            div()
+                .size(px(18.))
+                .rounded_full()
+                .bg(if on { t.accink } else { t.t3 }),
+        )
+}
+
 /// A filled line that fills its box. Each point is its age in seconds and a
 /// value from 0 to 1; `span` seconds fill the width, the newest on the right.
 pub fn area(
@@ -240,6 +264,39 @@ pub fn spark(values: Vec<f32>, quiet: Rgba, accent: Rgba, bright: usize) -> impl
                 window.paint_quad(
                     fill(Bounds::new(origin, size(step - px(2.), h)), color).corner_radii(px(2.)),
                 );
+            }
+        },
+    )
+    .size_full()
+}
+
+/// Bars made of parts, each a colour and a share of the height, from the bottom.
+pub fn stack(bars: Vec<Vec<(Rgba, f32)>>) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds: Bounds<Pixels>, (), window, _: &mut App| {
+            let step = bounds.size.width / bars.len().max(1) as f32;
+            for (i, parts) in bars.iter().enumerate() {
+                let x = bounds.origin.x + step * i as f32;
+                let mut y = bounds.origin.y + bounds.size.height;
+                for (n, (color, share)) in parts.iter().enumerate() {
+                    let last = n + 1 == parts.len();
+                    let mut h = bounds.size.height * share.clamp(0.0, 1.0);
+                    // A bar is never so low that it cannot be seen.
+                    if parts.len() == 1 {
+                        h = h.max(px(3.));
+                    }
+                    y -= h;
+                    let round = if last { px(2.) } else { px(0.) };
+                    window.paint_quad(
+                        fill(Bounds::new(point(x, y), size(step - px(2.), h)), *color)
+                            .corner_radii(gpui::Corners {
+                                top_left: round,
+                                top_right: round,
+                                ..Default::default()
+                            }),
+                    );
+                }
             }
         },
     )
@@ -362,19 +419,22 @@ pub trait Press: gpui::StatefulInteractiveElement + Sized {
         self,
         pressed: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> Self {
-        self.tab_index(0)
-            .focus_visible(|style| {
-                style.shadow(vec![gpui::BoxShadow {
-                    color: gpui::rgb(0x00ff_a54a).into(),
-                    offset: gpui::point(gpui::px(0.), gpui::px(0.)),
-                    blur_radius: gpui::px(0.),
-                    spread_radius: gpui::px(2.),
-                    // Inside the edge, so a see through button shows a ring,
-                    // not a filled shape.
-                    inset: true,
-                }])
-            })
-            .on_click(pressed)
+        self.ringed().on_click(pressed)
+    }
+
+    /// Tab reaches it and a ring shows where the keys are.
+    fn ringed(self) -> Self {
+        self.tab_index(0).focus_visible(|style| {
+            style.shadow(vec![gpui::BoxShadow {
+                color: gpui::rgb(0x00ff_a54a).into(),
+                offset: gpui::point(gpui::px(0.), gpui::px(0.)),
+                blur_radius: gpui::px(0.),
+                spread_radius: gpui::px(2.),
+                // Inside the edge, so a see through button shows a ring,
+                // not a filled shape.
+                inset: true,
+            }])
+        })
     }
 }
 

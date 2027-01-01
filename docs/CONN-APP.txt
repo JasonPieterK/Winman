@@ -7,11 +7,12 @@ Save your work first. Conn does not overclock.
 Run it
 ------
 1. From the build page, take the download named Conn-Setup, open it and run
-   conn-setup.exe. It installs Conn and adds it to the Start menu.
+   conn-setup.exe. It asks for administrator rights, installs Conn for all
+   users in Program Files and adds it to the Start menu.
 2. Windows may show "Windows protected your PC", because the program is not
    code signed. Choose "More info", then "Run anyway".
-3. Press "Run as administrator" in the top bar. Some programs can only be
-   changed that way.
+3. Conn asks for administrator rights each time you open it. Only an
+   installed copy can start when you sign in.
 4. Tick "I understand", then Continue.
 
 Stop it
@@ -24,7 +25,7 @@ Stop it
 
 Test my controls (one click)
 ----------------------------
-Close games and browsers. Press "Run as administrator", open Safety, then
+Close games and browsers. Open Safety, then
 "Test my controls", Start. It takes a few minutes: small windows open and the
 PC gets busy. Each control is tried on test programs of Conn's own and undone.
 The report is in Documents, "Conn self test.txt".

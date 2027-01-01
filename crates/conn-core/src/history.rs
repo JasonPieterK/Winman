@@ -37,7 +37,14 @@ pub struct Record {
     pub watts: Option<f32>,
     /// The highest processor and graphics percent seen between two records.
     pub peaks: Option<(f32, f32)>,
+    /// The biggest apps in each reading except the processor, which `top`
+    /// holds: graphics percent, memory bytes, graphics memory bytes, disk and
+    /// network bytes per second.
+    pub by_app: [Vec<(String, f32)>; 5],
 }
+
+/// The biggest apps noted for each reading in `by_app`.
+pub const PARTS: usize = 5;
 
 /// Marks the pair that holds the power, among the app pairs.
 const WATTS: &str = "\u{1}W";
@@ -57,9 +64,16 @@ impl Record {
         if let Some((cpu, gpu)) = self.peaks {
             line += &format!("\t{PEAK_CPU}\t{cpu:.1}\t{PEAK_GPU}\t{gpu:.1}");
         }
+        let clean = |name: &str| name.replace(['\t', '\n', '\u{1}'], " ");
         for (name, cpu) in &self.top {
-            let name = name.replace(['\t', '\n', '\u{1}'], " ");
-            line += &format!("\t{name}\t{cpu:.1}");
+            line += &format!("\t{}\t{cpu:.1}", clean(name));
+        }
+        // Marked with the reading's number, so that they are not apps of `top`.
+        for (kind, apps) in self.by_app.iter().enumerate() {
+            for (name, v) in apps {
+                let digits = usize::from(kind == 0);
+                line += &format!("\t\u{1}{kind}{}\t{v:.digits$}", clean(name));
+            }
         }
         line
     }
@@ -77,6 +91,7 @@ impl Record {
             top: Vec::new(),
             watts: None,
             peaks: None,
+            by_app: Default::default(),
         };
         while let (Some(name), Some(cpu)) = (f.next(), f.next()) {
             if name == WATTS {
@@ -85,6 +100,12 @@ impl Record {
                 record.peaks.get_or_insert_default().0 = cpu.parse().ok()?;
             } else if name == PEAK_GPU {
                 record.peaks.get_or_insert_default().1 = cpu.parse().ok()?;
+            } else if let Some(marked) = name.strip_prefix('\u{1}') {
+                let mut marked = marked.chars();
+                let kind = marked.next().and_then(|c| c.to_digit(10));
+                if let Some(apps) = kind.and_then(|k| record.by_app.get_mut(k as usize)) {
+                    apps.push((marked.as_str().to_owned(), cpu.parse().ok()?));
+                }
             } else {
                 record.top.push((name.to_owned(), cpu.parse().ok()?));
             }
@@ -314,7 +335,18 @@ mod tests {
             top: vec![("Chrome".to_owned(), 4.5)],
             watts: Some(42.5),
             peaks: Some((99.0, 12.0)),
+            by_app: [
+                vec![("Chrome".to_owned(), 2.5)],
+                vec![("Game".to_owned(), 4096.0)],
+                Vec::new(),
+                Vec::new(),
+                vec![("Chrome".to_owned(), 900.0)],
+            ],
         };
+        // A line from an older version still loads.
+        let old = Record::parse("5\t1.0\t2.0\t3\t4\t5\t6\tChrome\t1.0").unwrap();
+        assert_eq!(old.top.len(), 1);
+        assert!(old.by_app.iter().all(Vec::is_empty));
         append(&path, &record).unwrap();
         assert_eq!(load(&path, 1_000_010, KEEP), vec![record]);
         assert!(load(&path, 1_000_000 + KEEP + 1, KEEP).is_empty());

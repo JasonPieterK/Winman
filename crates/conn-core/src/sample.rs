@@ -61,6 +61,23 @@ pub struct Reading {
     pub cpu_temperature: Option<f32>,
 }
 
+impl Sampler {
+    /// The graphics memory an app's processes held at the last reading.
+    pub fn vram_of(&self, app: &App) -> u64 {
+        #[cfg(windows)]
+        let by_pid = app
+            .procs
+            .iter()
+            .filter_map(|p| self.vram_by_pid.get(&p.pid));
+        #[cfg(not(windows))]
+        let by_pid = {
+            let _ = app;
+            std::iter::empty::<&u64>()
+        };
+        by_pid.sum()
+    }
+}
+
 /// Seconds since the PC started.
 pub fn uptime() -> u64 {
     System::uptime().unwrap_or(0)

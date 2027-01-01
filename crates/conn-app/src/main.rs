@@ -55,7 +55,9 @@ fn main() {
 
     if args.first().is_some_and(|a| a == "--uninstall") {
         #[cfg(windows)]
-        uninstall();
+        if !as_admin(&args) {
+            uninstall();
+        }
         return;
     }
 
@@ -88,14 +90,19 @@ fn main() {
         return;
     }
 
-    if args.first().is_some_and(|a| a == "--remove") {
+    // The installer's switch for "start when I sign in".
+    if args.first().is_some_and(|a| a == "--sign-in") {
         #[cfg(windows)]
-        install::remove_program();
+        if !as_admin(&args) {
+            let _ = install::set_start_at_sign_in(true);
+        }
         return;
     }
 
     #[cfg(windows)]
     let again = args.iter().any(|a| a == "--again");
+    #[cfg(windows)]
+    let given = args.clone();
 
     let mut options = Options {
         // Only Windows has the controls, so other systems show made-up apps.
@@ -113,6 +120,15 @@ fn main() {
             "--tray" => options.hidden = true,
             _ => {}
         }
+    }
+    // The real window runs with administrator rights only. Sample data and
+    // pictures change nothing, so they need none.
+    #[cfg(windows)]
+    if !options.demo && options.shot.is_none() {
+        if as_admin(&given) {
+            return;
+        }
+        install::move_sign_in_to_task();
     }
     // A second start only brings the first window up.
     #[cfg(windows)]
@@ -134,6 +150,21 @@ fn main() {
         unsafe { std::env::set_var("CONN_DRAW_SOFTWARE", "1") };
     }
     ui::run(options);
+}
+
+/// Without administrator rights, start again with them. True if this copy is
+/// done, whether or not you said yes.
+#[cfg(windows)]
+fn as_admin(args: &[String]) -> bool {
+    if conn_power::process::is_elevated() {
+        return false;
+    }
+    // Conn's own arguments have no spaces or quotes.
+    let started = std::env::current_exe().is_ok_and(|exe| sys::run_as_admin(&exe, &args.join(" ")));
+    if !started {
+        sys::tell("Conn needs administrator rights. It did not start.");
+    }
+    true
 }
 
 /// Starting a program as SYSTEM or TrustedInstaller, both sides of it.
@@ -176,7 +207,9 @@ fn service(args: &[String]) -> Option<i32> {
                 .ok_or_else(|| "no account id".to_owned())
                 .and_then(|sid| helper::install(&sid)),
         )),
-        "--service-remove" => Some(done(helper::remove(taskmgr::is_on()))),
+        "--service-remove" => Some(done(helper::remove(
+            taskmgr::is_on() || install::registered(),
+        ))),
         // Used by the build's test: does the service answer this program?
         "--service-check" => Some(i32::from(
             helper::Client::connect()
