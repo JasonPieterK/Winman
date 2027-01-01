@@ -1,33 +1,26 @@
-//! Which programs Conn may change, and what to call them.
+//! What each program is, and what to call it.
 
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// An ordinary program. Conn may change it.
+    /// An ordinary program.
     App,
     /// Part of Windows, or a program Windows will not show us.
     Windows,
-    /// Antivirus or anti-cheat.
-    Shield,
-    /// A game guarded by anti-cheat. Conn turns down other apps, not the game.
-    Game,
     /// Conn itself.
     Conn,
 }
 
 impl Kind {
     pub fn locked(self) -> bool {
-        self != Kind::App
+        self == Kind::Conn
     }
 
     pub fn why_locked(self) -> &'static str {
         match self {
-            Kind::App => "",
-            Kind::Windows => "Part of Windows. Conn never changes it.",
-            Kind::Shield => "Security software. Conn never changes it.",
-            Kind::Game => "Anti-cheat protects this game. Turn down other apps instead.",
             Kind::Conn => "This is Conn.",
+            _ => "",
         }
     }
 }
@@ -52,28 +45,6 @@ const WINDOWS: &[&str] = &[
     "system idle process",
     "wininit.exe",
     "winlogon.exe",
-];
-
-const SHIELD: &[&str] = &[
-    "beservice.exe",
-    "beservice_x64.exe",
-    "easyanticheat.exe",
-    "easyanticheat_eos.exe",
-    "msmpeng.exe",
-    "mssense.exe",
-    "nissrv.exe",
-    "securityhealthservice.exe",
-    "vgc.exe",
-    "vgtray.exe",
-];
-
-const GAMES: &[&str] = &[
-    "fortniteclient-win64-shipping",
-    "valorant",
-    "r5apex",
-    "tslgame",
-    "destiny2",
-    "rainbowsix",
 ];
 
 const NAMES: &[(&str, &str)] = &[
@@ -101,17 +72,10 @@ pub fn kind(file: &str, exe: Option<&Path>) -> Kind {
     if stem == "conn" {
         return Kind::Conn;
     }
-    if SHIELD.contains(&file.as_str()) {
-        return Kind::Shield;
-    }
-    if GAMES.iter().any(|g| stem.starts_with(g)) {
-        return Kind::Game;
-    }
     if WINDOWS.contains(&file.as_str()) {
         return Kind::Windows;
     }
     match exe {
-        // No path means Windows will not let us look, so we will not touch it.
         None => Kind::Windows,
         Some(path) => {
             let path = path.to_string_lossy().to_ascii_lowercase();
@@ -145,18 +109,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn games_and_shields_are_locked() {
+    fn only_conn_is_locked() {
         let path = Path::new(r"C:\Games\x.exe");
-        assert_eq!(
-            kind("FortniteClient-Win64-Shipping.exe", Some(path)),
-            Kind::Game
-        );
-        assert_eq!(kind("MsMpEng.exe", Some(path)), Kind::Shield);
-        assert_eq!(kind("chrome.exe", Some(path)), Kind::App);
+        assert!(!kind("MsMpEng.exe", Some(path)).locked());
+        assert!(!kind("svchost.exe", None).locked());
+        assert!(kind("conn.exe", Some(path)).locked());
     }
 
     #[test]
-    fn windows_is_locked_by_name_folder_or_no_path() {
+    fn windows_is_known_by_name_folder_or_no_path() {
         assert_eq!(kind("svchost.exe", None), Kind::Windows);
         assert_eq!(
             kind("x.exe", Some(Path::new(r"C:\Windows\System32\x.exe"))),

@@ -3,7 +3,7 @@
 //! Every old value is saved to the journal before the first change.
 
 use std::collections::hash_map::Entry as Entry_;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -12,7 +12,6 @@ use conn_power::job::Job;
 use conn_power::restore::{Entry, RestoreList};
 use conn_power::{apps, nvapi, nvml, process};
 
-use crate::classify::Kind;
 use crate::journal::{Journal, Original};
 use crate::limits::{GPU_CLASSES, GPU_NORMAL, GPU_PRIORITIES, Limits, NORMAL};
 use crate::plan;
@@ -86,8 +85,10 @@ pub struct Engine {
     /// Per limited app: the limit, the pause in milliseconds that holds it, and
     /// when that was last worked out.
     holds: HashMap<String, (u32, f32, Instant)>,
-    /// Games with anti-cheat you chose to change anyway.
-    allowed: BTreeSet<String>,
+    /// The power plan that was on before Conn switched.
+    plan_before: Option<u128>,
+    /// What an earlier run of Conn changed and nothing has put back.
+    left: Journal,
 }
 
 impl Held {
@@ -116,6 +117,17 @@ impl Engine {
     pub fn new(journal: PathBuf) -> Self {
         // Needed for High GPU priority; without administrator it does nothing.
         let _ = process::enable_priority_privilege();
+        let mut left = Journal::load(&journal).unwrap_or_default();
+        // A pause loop that Conn never got to end: its pauses are lifted.
+        for program in &mut left.programs {
+            if std::mem::take(&mut program.burst)
+                && !program.paused
+                && let Ok(handle) = apps::open(program.pid)
+                && apps::started_at(handle.as_handle()) == Some(program.started)
+            {
+                let _ = process::set_paused(handle.as_handle(), false);
+            }
+        }
         Self {
             journal,
             restore: RestoreList::default_location(),
@@ -128,13 +140,38 @@ impl Engine {
             notes: BTreeMap::new(),
             frame_caps: HashMap::new(),
             manual: HashMap::new(),
-            power_before: None,
-            clock_before: None,
-            cpu_before: None,
+            power_before: left.gpu_power.take(),
+            clock_before: left.gpu_clock.take(),
+            cpu_before: left.cpu_max.take(),
             throttle: Throttle::default(),
             holds: HashMap::new(),
-            allowed: BTreeSet::new(),
+            plan_before: left.plan.take(),
+            left,
         }
+    }
+
+    /// Whether an earlier run left limits on, for ALL OFF to remove.
+    pub fn has_left(&self) -> bool {
+        !self.left.is_empty()
+            || self.power_before.is_some()
+            || self.clock_before.is_some()
+            || self.cpu_before.is_some()
+            || self.plan_before.is_some()
+            || has_saved_caps()
+    }
+
+    /// Switch the power plan, remembering the first one.
+    pub fn set_power_plan(&mut self, id: u128) -> Result<(), String> {
+        let before = crate::win::power::active();
+        crate::win::power::set(id)?;
+        self.plan_before = self.plan_before.or(before);
+        let mut failed = Vec::new();
+        self.save(&mut failed);
+        failed.into_iter().next().map_or(Ok(()), Err)
+    }
+
+    fn save(&self, failed: &mut Vec<String>) {
+        save_journal(self, failed);
     }
 
     /// Bring every program in line with `wanted`. Returns what Windows refused.
@@ -151,22 +188,15 @@ impl Engine {
         let others = wanted.get(OTHERS);
         let mut apps_wanted: HashMap<&str, (&App, Limits)> = HashMap::new();
         for app in running {
-            // A game you allowed gets only what was set on it by name.
-            let game = app.kind == Kind::Game && self.allowed.contains(&app.key);
-            if app.kind.locked() && !game {
+            if app.kind.locked() {
                 continue;
             }
             let limits = match wanted.get(&app.key) {
                 Some(own) => Some(own),
-                None if game || chosen.contains(&app.key) => None,
+                None if chosen.contains(&app.key) => None,
                 None => others,
             };
-            let mut limits = limits.cloned().unwrap_or_default();
-            if game {
-                // A protected game is never paused.
-                limits.paused = false;
-                limits.gpu_cap = None;
-            }
+            let limits = limits.cloned().unwrap_or_default();
             if !limits.is_neutral() {
                 apps_wanted.insert(app.key.as_str(), (app, limits));
             }
@@ -215,24 +245,10 @@ impl Engine {
 
         self.hold_graphics(&apps_wanted);
         self.sync_frame_caps(running, wanted, &mut failed);
-        save_journal(
-            &self.journal,
-            &self.jobs,
-            &self.held,
-            &self.manual,
-            self.power_before,
-            self.cpu_before,
-            self.clock_before,
-            &mut failed,
-        );
+        self.save(&mut failed);
         failed.sort();
         failed.dedup();
         failed
-    }
-
-    /// Change games with anti-cheat that are named here, from the next sync.
-    pub fn allow(&mut self, games: BTreeSet<String>) {
-        self.allowed = games;
     }
 
     /// Work out how long each app under a graphics limit pauses, from what it
@@ -241,24 +257,30 @@ impl Engine {
         let run = throttle::RUN.as_secs_f32() * 1000.0;
         let mut wanted = HashMap::new();
         for (key, (app, limits)) in apps {
-            let Some(cap) = limits.gpu_cap.filter(|_| !limits.paused) else {
+            let cap = limits.gpu_cap.filter(|_| !limits.paused);
+            let down = limits.download.filter(|_| !limits.paused);
+            if cap.is_none() && down.is_none() {
                 continue;
-            };
-            // A first guess, as if it filled the card while running.
-            let first = run * (100.0 / cap as f32 - 1.0);
-            let hold = self
-                .holds
-                .entry((*key).to_owned())
-                .or_insert((cap, first, Instant::now()));
-            if hold.0 != cap {
-                *hold = (cap, first, Instant::now());
-            } else if let Some(pause) = self.throttle.pause(key) {
-                hold.1 = pause.as_secs_f32() * 1000.0;
-            } else if let Some(used) = app.gpu
-                && hold.2.elapsed() >= Duration::from_millis(900)
-            {
-                hold.1 = plan::next_pause(hold.1, used, cap as f32, run);
-                hold.2 = Instant::now();
+            }
+            let mut off = Duration::ZERO;
+            if let Some(cap) = cap {
+                // A first guess, as if it filled the card while running.
+                let first = run * (100.0 / cap as f32 - 1.0);
+                let hold =
+                    self.holds
+                        .entry((*key).to_owned())
+                        .or_insert((cap, first, Instant::now()));
+                if hold.0 != cap {
+                    *hold = (cap, first, Instant::now());
+                } else if let Some(pause) = self.throttle.pause(key) {
+                    hold.1 = pause.as_secs_f32() * 1000.0;
+                } else if let Some(used) = app.gpu
+                    && hold.2.elapsed() >= Duration::from_millis(900)
+                {
+                    hold.1 = plan::next_pause(hold.1, used, cap as f32, run);
+                    hold.2 = Instant::now();
+                }
+                off = Duration::from_secs_f32(hold.1 / 1000.0);
             }
             let members = app
                 .procs
@@ -268,10 +290,18 @@ impl Engine {
                     Some((p.pid, handle))
                 })
                 .collect();
-            let off = Duration::from_secs_f32(hold.1 / 1000.0);
-            wanted.insert((*key).to_owned(), Want { members, off, cap });
+            let want = Want {
+                members,
+                off,
+                cap,
+                down,
+            };
+            wanted.insert((*key).to_owned(), want);
         }
-        self.holds.retain(|key, _| wanted.contains_key(key));
+        self.holds.retain(|key, _| {
+            apps.get(key.as_str())
+                .is_some_and(|a| a.1.gpu_cap.is_some())
+        });
         self.throttle.set(wanted);
     }
 
@@ -292,23 +322,33 @@ impl Engine {
                 closed += 1;
                 continue;
             };
-            if apps::is_critical(handle.as_handle()) {
-                continue;
-            }
-            let original = Original {
-                pid: proc.pid,
-                started: apps::started_at(handle.as_handle()).unwrap_or(0),
-                ..Original::default()
+            let started = apps::started_at(handle.as_handle()).unwrap_or(0);
+            // What an earlier run saved is how the program was before Conn.
+            let found = self
+                .left
+                .programs
+                .iter()
+                .position(|o| o.pid == proc.pid && o.started == started);
+            let original = match found {
+                Some(at) => self.left.programs.remove(at),
+                None => Original {
+                    pid: proc.pid,
+                    started,
+                    ..Original::default()
+                },
             };
             self.held.insert(
                 proc.pid,
                 Held {
                     handle,
-                    applied: Limits::default(),
+                    applied: Limits {
+                        paused: original.paused,
+                        ..Limits::default()
+                    },
+                    set_priority: original.class.is_some(),
+                    set_cores: original.affinity.is_some(),
+                    set_efficiency: original.efficiency.is_some(),
                     original,
-                    set_priority: false,
-                    set_cores: false,
-                    set_efficiency: false,
                     ram_share: (None, None),
                     outside_job: false,
                 },
@@ -322,6 +362,14 @@ impl Engine {
         }
 
         if limits.needs_job() && !self.jobs.contains_key(&app.key) {
+            // A job from an earlier run would add its limits to the new ones.
+            self.left.jobs.retain(|name| {
+                let same = name.splitn(3, '-').nth(2) == Some(app.key.as_str());
+                if same && let Ok(old) = Job::open(name) {
+                    failed.extend(old.release_all());
+                }
+                !same
+            });
             let name = format!("Local\\Conn-{}-{}", std::process::id(), app.key);
             match Job::create(Some(&name)) {
                 Ok(job) => {
@@ -363,6 +411,7 @@ impl Engine {
                 && !self.walled.contains(&who)
             {
                 if app_job.job.assign(held.handle.as_handle()).is_ok() {
+                    app_job.job.keep_in(pid);
                     self.members.insert(who);
                 } else {
                     self.walled.insert(who);
@@ -421,16 +470,7 @@ impl Engine {
             }
         }
         // Saved before any change, so a crash can still be undone.
-        save_journal(
-            &self.journal,
-            &self.jobs,
-            &self.held,
-            &self.manual,
-            self.power_before,
-            self.cpu_before,
-            self.clock_before,
-            failed,
-        );
+        self.save(failed);
 
         let mut refused: BTreeMap<&str, u32> = BTreeMap::new();
         for (index, proc) in app.procs.iter().enumerate() {
@@ -521,6 +561,11 @@ impl Engine {
                 "The upload cap cannot reach {outside} of {} processes.",
                 app.procs.len()
             ));
+        }
+        if limits.download.is_some()
+            && let Some(e) = self.throttle.trace_error()
+        {
+            notes.push(format!("The download cap is not holding: {e}."));
         }
         notes
     }
@@ -666,6 +711,18 @@ impl Engine {
                     format!("GPU limit {cap}%: {used}. Paused {pause:.0} ms at a time."),
                 ));
             }
+            if let Some(down) = limits.download
+                && let Some(pause) = self.throttle.download_pause(key)
+            {
+                lines.push((
+                    true,
+                    format!(
+                        "Download cap {} KB/s, approximate. Paused {:.0} ms at a time.",
+                        down / 1024,
+                        pause.as_secs_f32() * 1000.0
+                    ),
+                ));
+            }
             if let Some(cap) = self.frame_caps.get(key) {
                 let fps = cap.fps;
                 lines.push(match &cap.error {
@@ -708,7 +765,15 @@ impl Engine {
         for (_, (handle, original)) in self.manual.drain() {
             put_back(handle.as_handle(), &original, &mut failed);
         }
-        failed.extend(self.restore.restore_all());
+        failed.extend(restore_from(
+            &std::mem::take(&mut self.left),
+            &HashMap::new(),
+        ));
+        if let Some(before) = self.plan_before.take()
+            && let Err(e) = crate::win::power::set(before)
+        {
+            failed.push(format!("power plan not put back, {e}"));
+        }
         if let Some(before) = self.power_before.take()
             && let Err(e) = nvml::restore(before)
         {
@@ -724,16 +789,7 @@ impl Engine {
         {
             failed.push(e);
         }
-        save_journal(
-            &self.journal,
-            &self.jobs,
-            &self.held,
-            &self.manual,
-            self.power_before,
-            self.cpu_before,
-            self.clock_before,
-            &mut failed,
-        );
+        self.save(&mut failed);
         failed
     }
 
@@ -761,29 +817,11 @@ impl Engine {
                 power::ceiling(plan).ok_or("This plan has no processor ceiling")?;
             self.cpu_before.get_or_insert((plan, plugged, battery));
             // Written down before the change, so a crash still undoes it.
-            save_journal(
-                &self.journal,
-                &self.jobs,
-                &self.held,
-                &self.manual,
-                self.power_before,
-                self.cpu_before,
-                self.clock_before,
-                &mut failed,
-            );
+            self.save(&mut failed);
             let wanted = wanted.clamp(power::LOWEST_CEILING, 100);
             power::set_ceiling(plan, wanted, wanted.min(battery))?;
         }
-        save_journal(
-            &self.journal,
-            &self.jobs,
-            &self.held,
-            &self.manual,
-            self.power_before,
-            self.cpu_before,
-            self.clock_before,
-            &mut failed,
-        );
+        self.save(&mut failed);
         failed.into_iter().next().map_or(Ok(()), Err)
     }
 
@@ -806,16 +844,7 @@ impl Engine {
                 let first = self.clock_before.is_none();
                 let before = *self.clock_before.get_or_insert(offset.now);
                 // Written down before the change, so a crash still undoes it.
-                save_journal(
-                    &self.journal,
-                    &self.jobs,
-                    &self.held,
-                    &self.manual,
-                    self.power_before,
-                    self.cpu_before,
-                    self.clock_before,
-                    &mut failed,
-                );
+                self.save(&mut failed);
                 let khz = lowered(before, offset.least, mhz);
                 if let Err(e) = nvapi::set_clock_offset(khz) {
                     if first {
@@ -833,16 +862,7 @@ impl Engine {
                 }
             }
         }
-        save_journal(
-            &self.journal,
-            &self.jobs,
-            &self.held,
-            &self.manual,
-            self.power_before,
-            self.cpu_before,
-            self.clock_before,
-            &mut failed,
-        );
+        self.save(&mut failed);
         failed.into_iter().next().map_or(Ok(()), Err)
     }
 
@@ -865,16 +885,7 @@ impl Engine {
                 let first = self.power_before.is_none();
                 self.power_before.get_or_insert(range.now);
                 // Written down before the change, so a crash still undoes it.
-                save_journal(
-                    &self.journal,
-                    &self.jobs,
-                    &self.held,
-                    &self.manual,
-                    self.power_before,
-                    self.cpu_before,
-                    self.clock_before,
-                    &mut failed,
-                );
+                self.save(&mut failed);
                 if let Err(e) = nvml::set(wanted) {
                     if first {
                         self.power_before = None;
@@ -888,16 +899,7 @@ impl Engine {
                 }
             }
         }
-        save_journal(
-            &self.journal,
-            &self.jobs,
-            &self.held,
-            &self.manual,
-            self.power_before,
-            self.cpu_before,
-            self.clock_before,
-            &mut failed,
-        );
+        self.save(&mut failed);
         failed.into_iter().next().map_or(Ok(()), Err)
     }
 
@@ -919,9 +921,6 @@ impl Engine {
     ) -> Result<(), String> {
         if let Entry_::Vacant(slot) = self.manual.entry(pid) {
             let handle = apps::open(pid).map_err(|e| e.message())?;
-            if apps::is_critical(handle.as_handle()) {
-                return Err("Windows needs this program to run".to_owned());
-            }
             let original = Original {
                 pid,
                 started: apps::started_at(handle.as_handle()).unwrap_or(0),
@@ -935,16 +934,7 @@ impl Engine {
         remember(handle, original);
         // The journal is written before the change, so it can always be undone.
         let mut failed = Vec::new();
-        save_journal(
-            &self.journal,
-            &self.jobs,
-            &self.held,
-            &self.manual,
-            self.power_before,
-            self.cpu_before,
-            self.clock_before,
-            &mut failed,
-        );
+        self.save(&mut failed);
         if let Some(error) = failed.pop() {
             return Err(error);
         }
@@ -980,44 +970,35 @@ impl Engine {
             |h| apps::set_class(h.as_handle(), level),
         )
     }
-
-    /// Forget what was applied, after someone else put it back.
-    pub fn forget(&mut self) {
-        let _ = self.release_all();
-    }
 }
 
 fn profile_name(key: &str) -> String {
     format!("Conn frame cap {key}")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn save_journal(
-    path: &std::path::Path,
-    jobs: &HashMap<String, AppJob>,
-    held: &HashMap<u32, Held>,
-    manual: &Manual,
-    gpu_power: Option<u32>,
-    cpu_max: Option<(u128, u32, u32)>,
-    gpu_clock: Option<i32>,
-    failed: &mut Vec<String>,
-) {
+fn save_journal(engine: &Engine, failed: &mut Vec<String>) {
+    let left = &engine.left;
     let journal = Journal {
-        gpu_power,
-        cpu_max,
-        gpu_clock,
-        jobs: jobs
+        gpu_power: engine.power_before,
+        cpu_max: engine.cpu_before,
+        gpu_clock: engine.clock_before,
+        plan: engine.plan_before,
+        jobs: engine
+            .jobs
             .values()
             .filter(|j| j.applied.needs_job())
             .map(|j| j.name.clone())
+            .chain(left.jobs.iter().cloned())
             .collect(),
-        programs: held
+        programs: engine
+            .held
             .values()
             .map(|h| h.original.clone())
-            .chain(manual.values().map(|(_, o)| o.clone()))
+            .chain(engine.manual.values().map(|(_, o)| o.clone()))
+            .chain(left.programs.iter().cloned())
             .collect(),
     };
-    if let Err(e) = journal.save(path) {
+    if let Err(e) = journal.save(&engine.journal) {
         failed.push(format!("cannot save the restore journal: {e}"));
     }
 }
@@ -1042,8 +1023,8 @@ fn record(process: std::os::windows::io::BorrowedHandle<'_>, want: &Limits, o: &
     }
     o.ram_low |= want.ram_low;
     o.ram_loaded |= want.ram_loaded.is_some() || want.ram_keep.is_some();
-    // A graphics limit pauses too, so the guard knows to resume.
-    o.paused |= want.paused || want.gpu_cap.is_some();
+    o.paused |= want.paused;
+    o.burst |= want.gpu_cap.is_some() || want.download.is_some();
 }
 
 fn apply(
@@ -1260,7 +1241,7 @@ pub fn has_saved_caps() -> bool {
         .is_ok_and(|e| !e.is_empty())
 }
 
-/// Undo a journal left on disk. Used by the hang guard and after a crash.
+/// Undo what a journal says was changed.
 pub fn restore_from(journal: &Journal, jobs: &HashMap<String, Job>) -> Vec<String> {
     let mut failed = Vec::new();
     for name in &journal.jobs {
@@ -1316,8 +1297,5 @@ pub fn end_shell(pid: u32) -> Result<(), String> {
 /// End one program by id. Its unsaved work is lost.
 pub fn end(pid: u32) -> Result<(), String> {
     let handle = apps::open(pid).map_err(|e| e.message())?;
-    if apps::is_critical(handle.as_handle()) {
-        return Err("Windows needs this program to run".to_owned());
-    }
     process::end(handle.as_handle()).map_err(|e| e.message())
 }

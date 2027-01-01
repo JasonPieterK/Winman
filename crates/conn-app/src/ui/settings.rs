@@ -630,12 +630,6 @@ impl Conn {
             },
             cx,
         );
-        let guard = self.on_off(
-            "set-guard",
-            !self.settings.guard_off,
-            |this, on| this.ask_guard(on),
-            cx,
-        );
         let ai = self.on_off(
             "set-ai",
             self.settings.ai_access,
@@ -1000,7 +994,7 @@ impl Conn {
             .child(self.setting(
                 "down",
                 "Close keeps Conn running",
-                "It waits beside the clock. Limits stay on until you quit.",
+                "It waits beside the clock. Limits stay on after you quit.",
                 tray,
             ))
             .child(self.setting("window", "Stay on top", "Over other windows.", top))
@@ -1106,12 +1100,6 @@ impl Conn {
                 "Warn when nearly full",
                 "A Windows notice when CPU or memory stays high.",
                 alerts,
-            ))
-            .child(self.setting(
-                "shield",
-                "Hang guard",
-                "Lets go by itself if the PC hangs or runs out of memory.",
-                guard,
             ))
             .child(self.setting(
                 "cpu",
@@ -1234,7 +1222,7 @@ impl Conn {
             .child(heading("Power plan"))
             .child(div().flex_rtl().flex_wrap().gap(px(8.)).children(plans))
             .child(text(
-                "Windows' own plans. ALL OFF or quitting Conn puts your old one back.",
+                "Windows' own plans. ALL OFF puts your old one back.",
                 12.,
                 t.t3,
             ))
@@ -1302,7 +1290,7 @@ impl Conn {
                         .child(
                             small("remove-parts", "x_box", "Remove system parts").on_press(
                                 cx.listener(|this, _, _, cx| {
-                                    this.dialog = Some(Dialog::RemoveParts);
+                                    this.act(Dialog::RemoveParts);
                                     cx.notify();
                                 }),
                             ),
@@ -1337,7 +1325,7 @@ impl Conn {
             .gap(px(10.))
             .child(heading("Processor temperature"))
             .child(text(
-                "Needs the PawnIO driver, a separate signed driver. Anti-cheat may object to it.",
+                "Needs the PawnIO driver, a separate signed driver.",
                 12.5,
                 t.t2,
             ))
@@ -1350,7 +1338,7 @@ impl Conn {
                         button(&t, "get-driver", "download", "Get the driver", Look::Quiet)
                             .h(px(36.))
                             .on_press(cx.listener(|this, _, _, cx| {
-                                this.dialog = Some(Dialog::GetDriver);
+                                this.act(Dialog::GetDriver);
                                 cx.notify();
                             })),
                     )
@@ -1473,78 +1461,87 @@ impl Conn {
                         },
                     ))),
             );
-        let about = card(&t)
-            .p(px(18.))
-            .gap(px(10.))
-            .child(heading("About"))
-            .child(text(
-                format!(
-                    "Conn {}, MIT licence. No usage tracking and no crash reports.",
-                    env!("CARGO_PKG_VERSION")
-                ),
-                12.5,
-                t.t2,
-            ))
-            .child(div().flex_rtl().child(
-                small("diagnostics", "save", "Copy a diagnostic summary").on_press(cx.listener(
-                    |this, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(this.diagnostics()));
-                        this.notice = Some(
+        let about =
+            card(&t)
+                .p(px(18.))
+                .gap(px(10.))
+                .child(heading("About"))
+                .child(text(
+                    format!(
+                        "Conn {}, MIT licence. No usage tracking and no crash reports.",
+                        env!("CARGO_PKG_VERSION")
+                    ),
+                    12.5,
+                    t.t2,
+                ))
+                .child(div().flex_rtl().child(
+                    small("diagnostics", "save", "Copy a diagnostic summary").on_press(
+                        cx.listener(|this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                this.diagnostics(),
+                            ));
+                            this.notice = Some(
                             "Copied. It names no files, apps or people, so it is safe to share."
                                 .to_owned(),
                         );
-                        cx.notify();
-                    },
-                )),
-            ))
-            .child(
-                div()
-                    .flex_rtl()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .child(
-                        small("source", "star", "Project page").on_press(cx.listener(
-                            |this, _, _, cx| {
-                                this.open_link("https://github.com/JasonPieterK/conn");
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(small("guide", "file", "User guide").on_press(cx.listener(
-                        |this, _, _, cx| {
-                            this.save_document("conn-guide.txt", GUIDE);
                             cx.notify();
-                        },
-                    )))
-                    .child(
-                        small("report", "cpu", "Hardware report").on_press(cx.listener(
+                        }),
+                    ),
+                ))
+                .child(
+                    div()
+                        .flex_rtl()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(
+                            small("source", "star", "Project page").on_press(cx.listener(
+                                |this, _, _, cx| {
+                                    this.open_link("https://github.com/JasonPieterK/conn");
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(small("guide", "file", "User guide").on_press(cx.listener(
                             |this, _, _, cx| {
-                                let report = this.hardware_report();
-                                this.save_document("conn-hardware.txt", &report);
+                                this.save_document("conn-guide.txt", GUIDE);
                                 cx.notify();
                             },
-                        )),
-                    )
-                    .child(small("log", "folder", "Log").on_press(cx.listener(
-                        |this, _, _, _cx| {
-                            let folder = data_dir();
-                            let _ = std::fs::create_dir_all(&folder);
-                            this.show_path(&folder);
-                        },
-                    )))
-                    .child(
-                        small("website", "net", "Website and support").on_press(cx.listener(
-                            |this, _, _, cx| {
+                        )))
+                        .child(
+                            small("report", "cpu", "Hardware report").on_press(cx.listener(
+                                |this, _, _, cx| {
+                                    let report = this.hardware_report();
+                                    this.save_document("conn-hardware.txt", &report);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(small("log", "folder", "Log").on_press(cx.listener(
+                            |this, _, _, _cx| {
+                                let folder = data_dir();
+                                let _ = std::fs::create_dir_all(&folder);
+                                this.show_path(&folder);
+                            },
+                        )))
+                        .child(small("self-test", "gauge", "Test my controls").on_press(
+                            cx.listener(|this, _, _, cx| {
+                                if this.testing.is_none() {
+                                    this.act(Dialog::SelfTest);
+                                    cx.notify();
+                                }
+                            }),
+                        ))
+                        .child(small("website", "net", "Website and support").on_press(
+                            cx.listener(|this, _, _, cx| {
                                 if WEBSITE.starts_with("https://") {
                                     this.open_link(WEBSITE);
                                 } else {
                                     this.notice = Some("Conn has no website yet.".to_owned());
                                 }
                                 cx.notify();
-                            },
+                            }),
                         )),
-                    ),
-            );
+                );
 
         let cards = div()
             .id("settings")
@@ -1564,7 +1561,7 @@ impl Conn {
                     .gap(px(12.))
                     .children(self.wanted("window colour color theme dark light close tray sign in start top open page text size graphs motion tint heat icon clock").then_some(window))
                     .children(self.wanted("language bahasa translate words").then_some(language))
-                    .children(self.wanted("monitoring monitor warn alert hang guard keys shortcut hotkey refresh units memory processor warning").then_some(readings))
+                    .children(self.wanted("monitoring monitor warn alert keys shortcut hotkey refresh units memory processor warning").then_some(readings))
                     .children(self.wanted("update updates version beta release").then_some(updates)),
             )
             .child(
@@ -1726,10 +1723,7 @@ impl Conn {
         if settings.light != self.theme.light {
             self.switch_theme();
         }
-        // A backup never switches the hang guard off without the warning.
-        let guard_off = self.settings.guard_off;
         self.settings = settings;
-        self.settings.guard_off = guard_off;
         self.saved = apps;
         // Imported values wait for the next start, or for Use.
         self.applied = self.saved.keys().cloned().collect();

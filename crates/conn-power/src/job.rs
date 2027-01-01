@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_CPU_RATE_CONTROL,
     JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
@@ -15,6 +15,7 @@ use windows::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, JobObjectNetRateControlInformation, OpenJobObjectW,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE};
 use windows::core::{BOOL, HSTRING, Result};
 
 const JOB_OBJECT_ALL_ACCESS: u32 = 0x001F_003F;
@@ -26,7 +27,7 @@ const JOB_OBJECT_ALL_ACCESS: u32 = 0x001F_003F;
 pub struct Job(OwnedHandle);
 
 impl Job {
-    /// Create a job. A name lets the hang guard open the same job.
+    /// Create a job. A name lets a later run of Conn open the same job.
     pub fn create(name: Option<&str>) -> Result<Self> {
         let name = name.map(HSTRING::from);
         // SAFETY: the name is a valid wide string or null for the whole call.
@@ -57,6 +58,29 @@ impl Job {
     pub fn assign(&self, process: BorrowedHandle<'_>) -> Result<()> {
         // SAFETY: both handles are alive for the whole call.
         unsafe { AssignProcessToJobObject(self.handle(), HANDLE(process.as_raw_handle())) }
+    }
+
+    /// Leave a handle to this job inside a program in it, so that its name can
+    /// still be opened after Conn closes. A refusal is not an error.
+    pub fn keep_in(&self, pid: u32) {
+        // SAFETY: plain calls on a handle this function opens and closes; the
+        // new handle belongs to the other program and dies with it.
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_DUP_HANDLE, false, pid) else {
+                return;
+            };
+            let mut there = HANDLE::default();
+            let _ = DuplicateHandle(
+                GetCurrentProcess(),
+                self.handle(),
+                process,
+                &mut there,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            );
+            let _ = CloseHandle(process);
+        }
     }
 
     /// Whether a program is already in any job.

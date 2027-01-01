@@ -1,9 +1,6 @@
 //! Try a control inside a real game, twice over: GPU priority (the game's
 //! share of the card as normal, then with every other app on Low), or all the
 //! controls you set (the game's frames a second with them off, then on).
-//!
-//! The game itself is only touched if Conn may touch it, so a game with
-//! anti-cheat is measured and left alone.
 
 use super::widgets::Mirror as _;
 use std::time::Instant;

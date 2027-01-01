@@ -64,7 +64,7 @@ impl Conn {
                 .hover(|s| s.bg(Theme::alpha(t.bad, 0.25)))
                 .child(icon("trash", 15., t.t3))
                 .on_press(cx.listener(move |this, _, _, cx| {
-                    this.dialog = Some(Dialog::DeleteStartup {
+                    this.act(Dialog::DeleteStartup {
                         place,
                         name: gone.clone(),
                         title: title.clone(),

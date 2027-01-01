@@ -12,7 +12,6 @@ mod network;
 mod overview;
 mod perf;
 mod processes;
-mod safety;
 mod services;
 mod settings;
 mod startup;
@@ -31,7 +30,6 @@ use widgets::Mirror as _;
 use widgets::Press as _;
 
 use conn_core::history::Record;
-use conn_core::limits::REALTIME;
 use conn_core::netuse::Traffic;
 use conn_core::power::{CardClock, CardPower, Plan as PowerPlan};
 use conn_core::procs::Info;
@@ -61,7 +59,6 @@ const HISTORY: usize = 60;
 /// How often the graphs are redrawn while the window is in front. A graph
 /// moves less than a pixel in this time, so drawing more often only costs.
 const FRAME: Duration = Duration::from_millis(66);
-const KEEP_FOR: Duration = Duration::from_secs(15);
 /// The official releases of the sensor driver.
 const DRIVER_PAGE: &str = "https://github.com/namazso/PawnIO.Setup/releases";
 
@@ -70,7 +67,6 @@ pub enum Page {
     Overview,
     Controls,
     Processes,
-    Safety,
     Performance,
     Services,
     Startup,
@@ -81,10 +77,9 @@ pub enum Page {
 
 impl Page {
     /// In the order shown, grouped: control, watch, manage, settings.
-    const ALL: [Page; 10] = [
+    const ALL: [Page; 9] = [
         Page::Overview,
         Page::Controls,
-        Page::Safety,
         Page::Processes,
         Page::Performance,
         Page::History,
@@ -95,7 +90,7 @@ impl Page {
     ];
 
     /// The places in `ALL` where a new group starts.
-    const GROUPS: [usize; 3] = [3, 6, 9];
+    const GROUPS: [usize; 3] = [2, 5, 8];
 
     fn watch(self) -> Watch {
         match self {
@@ -121,7 +116,6 @@ impl Page {
             Page::Overview => "Overview",
             Page::Controls => "Controls",
             Page::Processes => "Processes",
-            Page::Safety => "Safety",
             Page::Performance => "Performance",
             Page::Services => "Services",
             Page::Startup => "Startup",
@@ -136,7 +130,6 @@ impl Page {
             Page::Overview => "overview",
             Page::Controls => "controls",
             Page::Processes => "processes",
-            Page::Safety => "shield",
             Page::Performance => "perf",
             Page::Services => "services",
             Page::Startup => "startup",
@@ -197,6 +190,7 @@ pub enum Lever {
     RamTotal,
     Frames,
     Upload,
+    Download,
     /// Most of the graphics card the app may use.
     Gpu,
     RamKeep,
@@ -233,19 +227,8 @@ pub enum Words {
 }
 
 enum Dialog {
-    Change {
-        key: String,
-        limits: Limits,
-    },
-    GiveAll {
-        key: String,
-    },
     Close {
         key: String,
-    },
-    Service {
-        name: String,
-        action: Action,
     },
     DeleteStartup {
         place: Place,
@@ -258,12 +241,8 @@ enum Dialog {
     FpsCheck {
         key: String,
     },
-    IgnoreAntiCheat {
-        key: String,
-    },
     Cut(Connection),
     GetDriver,
-    GuardOff,
     /// A list or a path the user types.
     Words(Words),
     /// Waiting for the new key combination.
@@ -326,7 +305,7 @@ pub struct Conn {
     gliding: bool,
     /// Per app: CPU %, GPU %, RAM bytes.
     pub app_history: HashMap<String, VecDeque<(f32, f32, u64)>>,
-    /// Control changes and guard actions, by sample number.
+    /// Control changes, by sample number.
     pub marks: Vec<(u64, String)>,
     pub samples: u64,
     pub wanted: BTreeMap<String, Limits>,
@@ -350,13 +329,10 @@ pub struct Conn {
     /// What is typed into an open dialog.
     input: String,
     dialog: Option<Dialog>,
-    keep: Option<(Instant, Plan)>,
     pub drag: Option<(Lever, f32)>,
     /// Newest first: when and what.
     pub log: Vec<(Instant, String)>,
     notice: Option<String>,
-    accepted: bool,
-    ticked: bool,
     pub machine: Machine,
     pub device: perf::Device,
     /// Bytes per second for each disk and adapter.
@@ -433,16 +409,12 @@ pub struct Conn {
     /// Values saved per app, and the ones already put on since Conn started.
     pub saved: BTreeMap<String, Saved>,
     pub applied: BTreeSet<String>,
-    /// The hang guard has let go since Conn started.
-    guard_let_go: bool,
     /// Nothing of the main window can be seen, so it is not drawn again.
     unseen: bool,
     pub plans: Vec<PowerPlan>,
     pub active_plan: Option<u128>,
     pub card_power: Option<CardPower>,
     pub card_clock: Option<CardClock>,
-    /// Games with anti-cheat you chose to change anyway, until Conn closes.
-    pub allowed: BTreeSet<String>,
     pub cpu_ceiling: Option<u32>,
     /// Hardware that seldom changes, read when Performance is opened.
     pub facts: conn_core::detail::Facts,
@@ -490,10 +462,6 @@ pub struct Conn {
     composing: Option<usize>,
     /// Earlier searches, for Ctrl+Z.
     filter_past: Vec<String>,
-}
-
-fn accepted_file() -> std::path::PathBuf {
-    conn_core::journal::data_dir().join("accepted")
 }
 
 impl Conn {
@@ -655,8 +623,6 @@ impl Conn {
         let page =
             Self::first_page(options.page.as_deref().unwrap_or(wanted)).unwrap_or(Page::Overview);
         let show = options.show.as_deref();
-        let accepted = show != Some("firstrun")
-            && (options.demo || options.shot.is_some() || accepted_file().exists());
         #[cfg(windows)]
         let elevated = conn_power::process::is_elevated();
         #[cfg(not(windows))]
@@ -696,12 +662,9 @@ impl Conn {
             suspended: BTreeSet::new(),
             input: String::new(),
             dialog: None,
-            keep: None,
             drag: None,
             log: Vec::new(),
             notice: None,
-            accepted,
-            ticked: false,
             machine: Machine::default(),
             device: perf::Device::Cpu,
             device_lines: HashMap::new(),
@@ -749,13 +712,11 @@ impl Conn {
             settings,
             saved: stored,
             applied: BTreeSet::new(),
-            guard_let_go: false,
             unseen: false,
             plans: Vec::new(),
             active_plan: None,
             card_power: None,
             card_clock: None,
-            allowed: BTreeSet::new(),
             cpu_ceiling: None,
             facts: conn_core::detail::Facts::default(),
             marked: Vec::new(),
@@ -828,9 +789,7 @@ impl Conn {
                 });
             }
             if show == Some("giveall") {
-                this.dialog = Some(Dialog::GiveAll {
-                    key: "fortniteclient-win64-shipping.exe".to_owned(),
-                });
+                this.give_all("fortniteclient-win64-shipping.exe");
             }
         }
 
@@ -851,12 +810,6 @@ impl Conn {
         this.send(Command::Helper(None));
         if this.settings.cpu_sets {
             this.send(Command::CpuSets(true));
-        }
-        if this.settings.guard_off {
-            this.send(Command::Guard(false));
-        }
-        if this.settings.guard_end {
-            this.send(Command::GuardEnds(true));
         }
         if !this.demo && !this.settings.no_update_check {
             this.check_updates();
@@ -888,7 +841,7 @@ impl Conn {
         }
         this.ask_for_a_star();
 
-        // Tell the guard the window still answers, and run the undo countdown.
+        // Look at the window and run a check in progress.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -904,7 +857,6 @@ impl Conn {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
-        self.send(Command::Heartbeat);
         self.look(cx);
         if let Some(bounds) = self.bounds_now.take()
             && bounds != self.settings.bounds
@@ -915,13 +867,6 @@ impl Conn {
         if self.check.is_some() {
             self.run_check();
             self.redraw(cx);
-        }
-        if let Some((until, _)) = &self.keep {
-            if Instant::now() >= *until {
-                self.revert();
-                self.note("Not kept in 15 seconds, so it went back.");
-            }
-            cx.notify();
         }
     }
 
@@ -1077,22 +1022,6 @@ impl Conn {
                 }
                 self.blocked = blocked;
             }
-            Event::Cleared(why) => {
-                self.guard_let_go = true;
-                self.allowed.clear();
-                self.send(Command::Allow(BTreeSet::new()));
-                // A running check would put the limits back.
-                self.drop_check();
-                self.wanted.clear();
-                self.chosen.clear();
-                self.keep = None;
-                self.dialog = None;
-                let text = format!("Hang guard let go. {why}");
-                self.marks
-                    .push((self.samples, "Hang guard let go".to_owned()));
-                self.note(&text);
-                self.notice = Some(text);
-            }
             Event::Notice(text) => {
                 self.note(&text);
                 self.notice = Some(text);
@@ -1201,9 +1130,7 @@ impl Conn {
         self.apps = apps;
         self.watch_load();
         self.measure_check();
-        if self.accepted {
-            self.apply_saved();
-        }
+        self.apply_saved();
         if !self.apps.iter().any(|a| a.key == self.selected)
             && self.selected != OTHERS
             && let Some(app) = self.busiest()
@@ -1335,13 +1262,9 @@ impl Conn {
         self.apps.iter().find(|a| a.key == key)
     }
 
-    /// Apps worth offering controls for: ordinary ones and guarded games.
+    /// Apps worth offering controls for: all but Conn.
     pub fn choosable(&self) -> Vec<&PcApp> {
-        let mut list: Vec<&PcApp> = self
-            .apps
-            .iter()
-            .filter(|a| matches!(a.kind, Kind::App | Kind::Game))
-            .collect();
+        let mut list: Vec<&PcApp> = self.apps.iter().filter(|a| a.kind != Kind::Conn).collect();
         list.sort_by(|a, b| b.ram.cmp(&a.ram).then_with(|| a.key.cmp(&b.key)));
         list
     }
@@ -1363,31 +1286,6 @@ impl Conn {
             self.app(key)
                 .map_or_else(|| key.to_owned(), |a| a.name.clone())
         }
-    }
-
-    /// Turning it off asks first.
-    pub fn ask_guard(&mut self, on: bool) {
-        if on {
-            self.set_guard(true);
-        } else if !self.settings.guard_off {
-            self.dialog = Some(Dialog::GuardOff);
-        }
-    }
-
-    fn set_guard(&mut self, on: bool) {
-        self.settings.guard_off = !on;
-        self.send(Command::Guard(on));
-        self.note(if on {
-            "Hang guard turned on"
-        } else {
-            "Hang guard turned off"
-        });
-        self.store_settings();
-    }
-
-    /// True while something that can crash or freeze is on.
-    pub fn danger_on(&self) -> bool {
-        self.wanted.contains_key(OTHERS) || self.wanted.values().any(Limits::is_dangerous)
     }
 
     /// The chosen language, or the one Windows shows.
@@ -1439,54 +1337,18 @@ impl Conn {
         self.send(Command::Want { wanted, chosen });
     }
 
-    /// Whether Conn leaves this app alone. A game with anti-cheat is opened
-    /// only by your own yes, and security software never is.
+    /// Whether Conn leaves this app alone: only itself.
     pub fn locked(&self, app: &PcApp) -> bool {
-        app.kind.locked() && !self.overridden(app)
+        app.kind.locked()
     }
 
-    /// A game with anti-cheat you chose to change anyway.
-    pub fn overridden(&self, app: &PcApp) -> bool {
-        app.kind == Kind::Game && self.allowed.contains(&app.key)
-    }
-
-    /// Stop changing a game with anti-cheat and put it back.
-    pub fn respect_anti_cheat(&mut self, key: &str) {
-        let (mut wanted, chosen) = self.plan();
-        wanted.remove(key);
-        self.set_plan((wanted, chosen));
-        self.allowed.remove(key);
-        self.send(Command::Allow(self.allowed.clone()));
-        self.note(&format!(
-            "Anti-cheat rules on again for {}",
-            self.name_of(key)
-        ));
-    }
-
-    /// Ask for new limits. Dangerous steps wait for a yes.
+    /// Put new limits on at once.
     pub fn propose(&mut self, key: &str, limits: Limits) {
         if self.app(key).is_some_and(|a| self.locked(a)) {
             return;
         }
         let limits = limits.clamped(key == OTHERS, self.cores);
-        let old = self.limits(key);
-        if limits == old {
-            return;
-        }
-        let tighter =
-            |new: Option<u64>, old: Option<u64>| new.is_some_and(|n| old.is_none_or(|o| n < o));
-        let dangerous = (limits.paused && !old.paused)
-            || tighter(limits.ram_total, old.ram_total)
-            || tighter(limits.ram_loaded, old.ram_loaded)
-            || limits.ram_keep.unwrap_or(0) > old.ram_keep.unwrap_or(0)
-            || (limits.priority == REALTIME && old.priority != REALTIME)
-            || (key == OTHERS && old.is_neutral());
-        if dangerous {
-            self.dialog = Some(Dialog::Change {
-                key: key.to_owned(),
-                limits,
-            });
-        } else {
+        if limits != self.limits(key) {
             self.commit(key, limits);
         }
     }
@@ -1510,10 +1372,21 @@ impl Conn {
         self.set_plan((wanted, chosen));
     }
 
-    pub fn ask_give_all(&mut self, key: &str) {
-        self.dialog = Some(Dialog::GiveAll {
-            key: key.to_owned(),
-        });
+    /// Turn every other app down and this one up.
+    pub fn give_all(&mut self, key: &str) {
+        let before = self.plan();
+        self.undo.push(before.clone());
+        let mut wanted = before.0;
+        wanted.insert(OTHERS.to_owned(), Limits::others_for_give_all());
+        if self.app(key).is_some_and(|a| !self.locked(a)) {
+            wanted.insert(key.to_owned(), Limits::chosen_for_give_all());
+        } else {
+            wanted.remove(key);
+        }
+        let what = format!("Give all to {}", self.name_of(key));
+        self.marks.push((self.samples, what.clone()));
+        self.note(&what);
+        self.set_plan((wanted, vec![key.to_owned()]));
     }
 
     /// Follow each app's handles, processes and windows, from the facts of
@@ -1590,44 +1463,22 @@ impl Conn {
         !self.settings.marks_off.split(',').any(|off| off == mark)
     }
 
-    pub fn ask_close(&mut self, key: &str) {
-        self.dialog = Some(Dialog::Close {
+    pub fn close_app(&mut self, key: &str) {
+        self.act(Dialog::Close {
             key: key.to_owned(),
         });
     }
 
+    /// Do it now.
+    fn act(&mut self, what: Dialog) {
+        self.dialog = Some(what);
+        self.agree();
+    }
+
+    /// Carry out what a button or a typed line asked for.
     fn agree(&mut self) {
-        let before = self.plan();
         match self.dialog.take() {
-            Some(Dialog::Change { key, limits }) => {
-                self.commit(&key, limits);
-                self.keep = Some((Instant::now() + KEEP_FOR, before));
-            }
-            Some(Dialog::GiveAll { key }) => {
-                self.undo.push(before.clone());
-                let mut wanted = before.0.clone();
-                wanted.insert(OTHERS.to_owned(), Limits::others_for_give_all());
-                if self.app(&key).is_some_and(|a| !self.locked(a)) {
-                    wanted.insert(key.clone(), Limits::chosen_for_give_all());
-                } else {
-                    wanted.remove(&key);
-                }
-                let what = format!("Give all to {}", self.name_of(&key));
-                self.marks.push((self.samples, what.clone()));
-                self.note(&what);
-                self.set_plan((wanted, vec![key]));
-                self.keep = Some((Instant::now() + KEEP_FOR, before));
-            }
-            Some(Dialog::Service { name, action }) => self.do_service(&name, action),
             Some(Dialog::Hotkey) => {}
-            Some(Dialog::GuardOff) => self.set_guard(false),
-            Some(Dialog::IgnoreAntiCheat { key }) => {
-                self.allowed.insert(key.clone());
-                self.send(Command::Allow(self.allowed.clone()));
-                let words = format!("Anti-cheat rules ignored for {}", self.name_of(&key));
-                self.marks.push((self.samples, words.clone()));
-                self.note(&words);
-            }
             Some(Dialog::DeleteStartup { place, name, title }) => {
                 self.note(&format!("Deleted the startup entry {title}"));
                 self.send(Command::DeleteStartup { place, name });
@@ -1749,7 +1600,7 @@ impl Conn {
             }
             Some(Dialog::Close { key }) => {
                 if let Some(app) = self.app(&key)
-                    && app.kind == Kind::App
+                    && app.kind != Kind::Conn
                 {
                     let pids = app.procs.iter().map(|p| p.pid).collect();
                     let what = format!("Closed {}", app.name);
@@ -1810,19 +1661,12 @@ impl Conn {
         }
     }
 
-    fn revert(&mut self) {
-        if let Some((_, plan)) = self.keep.take() {
-            self.set_plan(plan);
-        }
-    }
-
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
     fn undo_last(&mut self) {
         if let Some(plan) = self.undo.pop() {
-            self.keep = None;
             self.note("Undid the last change");
             self.set_plan(plan);
         }
@@ -1833,11 +1677,8 @@ impl Conn {
         self.wanted.clear();
         self.chosen.clear();
         self.undo.clear();
-        self.keep = None;
         self.marks.push((self.samples, "ALL OFF".to_owned()));
         self.note("ALL OFF: everything went back to how it was");
-        self.allowed.clear();
-        self.send(Command::Allow(BTreeSet::new()));
         self.send(Command::AllOff);
     }
 
@@ -1849,20 +1690,6 @@ impl Conn {
         };
         self.settings.light = self.theme.light;
         self.store_settings();
-    }
-
-    fn accept(&mut self) {
-        self.accepted = true;
-        if !self.demo {
-            let file = accepted_file();
-            let saved = file
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&file, "1"));
-            if saved.is_err() {
-                self.notice = Some("Your answer could not be saved.".to_owned());
-            }
-        }
     }
 
     /// Typing into a dialog's box. Ctrl+V pastes.
@@ -2263,7 +2090,6 @@ impl Conn {
                 self.apps.len(),
                 self.apps.iter().map(|a| a.procs.len()).sum::<usize>()
             ),
-            Page::Safety => "What protects you while controls are on.".to_owned(),
             Page::Performance => "Each part of the PC, live.".to_owned(),
             Page::Services => format!(
                 "{} services, {} running",
@@ -2316,29 +2142,6 @@ impl Conn {
                         .child(text("Sample data, nothing changes", 12., t.t3)),
                 )
             })
-            .when(self.settings.guard_off, |el| {
-                el.child(
-                    div()
-                        .id("guard-off")
-                        .flex_rtl()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(30.))
-                        .px(px(12.))
-                        .rounded(px(15.))
-                        .border_1()
-                        .border_color(t.bad)
-                        .bg(t.badbg)
-                        .cursor_pointer()
-                        .on_press(cx.listener(|this, _, _, cx| {
-                            this.open(Page::Safety);
-                            cx.notify();
-                        }))
-                        .child(icon("alert", 14., t.bad))
-                        .child(strong("Hang guard off", 12., t.t1)),
-                )
-            })
             .child(
                 button(
                     &t,
@@ -2370,7 +2173,7 @@ impl Conn {
             )
     }
 
-    /// The strip under the header: the countdown, the red bar or a notice.
+    /// The strip under the header: a check, an update or a notice.
     /// One line of readings along the bottom of every page,
     fn status_bar(&self) -> gpui::Div {
         let t = self.theme;
@@ -2417,49 +2220,7 @@ impl Conn {
         if let Some(check) = self.check_bar(cx) {
             return Some(check);
         }
-        let (id, body): (&str, AnyElement) = if let Some((until, _)) = &self.keep {
-            let left = until.saturating_duration_since(Instant::now()).as_secs() + 1;
-            (
-                "keep",
-                strip(t.bad)
-                    .child(icon("hourglass", 18., t.bad))
-                    .child(
-                        strong(format!("Keep this? It goes back in {left} s."), 14., t.t1).flex_1(),
-                    )
-                    .child(
-                        button(&t, "keep", "check", "Keep", Look::Main)
-                            .h(px(34.))
-                            .on_press(cx.listener(|this, _, _, cx| {
-                                this.keep = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        button(&t, "revert", "undo", "Put back", Look::Quiet)
-                            .h(px(34.))
-                            .on_press(cx.listener(|this, _, _, cx| {
-                                this.revert();
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            )
-        } else if self.danger_on() {
-            (
-                "danger",
-                strip(t.bad)
-                    .child(icon("alert", 18., t.bad))
-                    .child(
-                        strong(
-                            "Danger controls are on. Apps can freeze or lose unsaved work.",
-                            14.,
-                            t.t1,
-                        )
-                        .flex_1(),
-                    )
-                    .into_any_element(),
-            )
-        } else if let Some(update) = self.update_bar(cx) {
+        let (id, body): (&str, AnyElement) = if let Some(update) = self.update_bar(cx) {
             ("update", update)
         } else if let Some(notice) = &self.notice {
             (
@@ -2528,9 +2289,6 @@ impl Conn {
 
     fn overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.theme;
-        if !self.accepted {
-            return Some(self.first_run(cx));
-        }
         if self.dialog.is_none() {
             return self.check_sheet(cx).or_else(|| self.columns_popup(cx));
         }
@@ -2556,324 +2314,8 @@ impl Conn {
             Dialog::Found { title, lines } => return Some(self.found_sheet(title, lines, cx)),
             _ => {}
         }
-        let row = |name: &'static str, label: &str, value: &str| {
-            div()
-                .flex_rtl()
-                .items_center()
-                .gap(px(10.))
-                .h(px(38.))
-                .border_t_1()
-                .border_color(t.line)
-                .child(icon(name, 16., t.acct))
-                .child(text(label.to_owned(), 14., t.t2).flex_1().min_w_0())
-                .child(strong(value.to_owned(), 14., t.t1))
-        };
-        let (title, rows, worst, yes): (String, Vec<gpui::Div>, &str, &str) = match dialog {
-            Dialog::GiveAll { key } => {
-                let name = self.name_of(key);
-                let own = if self.app(key).is_some_and(|a| a.kind.locked()) {
-                    "Not touched, anti-cheat"
-                } else {
-                    "High CPU and GPU priority"
-                };
-                (
-                    format!("Give everything to {name}?"),
-                    vec![
-                        row("app_fn", "This app", own),
-                        row("gpu", "Other apps, GPU", "Low priority"),
-                        row("cpu", "Other apps, CPU", "15% each, efficiency on"),
-                        row("ram", "Other apps, RAM and disk", "Low priority"),
-                        row("shield", "Windows and security software", "Not touched"),
-                    ],
-                    "Other apps freeze or stutter. The PC can stop answering. The hang guard will try to let go.",
-                    "Give all",
-                )
-            }
-            Dialog::Change { key, limits } => (
-                format!("Change {}?", self.name_of(key)),
-                vec![row("controls", "After this", &limits.summary())],
-                if limits.paused {
-                    "The app stops completely until you resume it. It can lose its connection."
-                } else if limits.ram_total.is_some() {
-                    "The app can crash when it asks for more memory. Unsaved work is lost."
-                } else if limits.ram_loaded.is_some() {
-                    "The app gets much slower and can stutter."
-                } else if limits.ram_keep.is_some() {
-                    "Memory kept for this app is taken from everything else. Other apps can stutter."
-                } else if limits.priority == REALTIME {
-                    "Realtime can starve Windows. The mouse and keyboard can stop answering."
-                } else {
-                    "Every other app slows down at once."
-                },
-                "Apply",
-            ),
-            Dialog::Service { name, action } => {
-                let shown = self
-                    .services
-                    .iter()
-                    .find(|service| service.name == *name)
-                    .map_or(name.as_str(), |service| service.display.as_str());
-                let (verb, yes) = match action {
-                    Action::Stop => ("Stop", "Stop it"),
-                    Action::Restart => ("Restart", "Restart it"),
-                    Action::Delete => ("Delete", "Delete it"),
-                    _ => ("Disable", "Disable it"),
-                };
-                (
-                    format!("{verb} {shown}?"),
-                    vec![row("services", "Service", name)],
-                    if *action == Action::Delete {
-                        "The program that installed it can stop working, and Conn cannot put it back. A note of what it was is saved in Conn's folder."
-                    } else if matches!(action, Action::SetStart(_)) {
-                        "Programs that need it stop working, also after a restart. Set it back here to undo."
-                    } else {
-                        "Programs that depend on it can stop working or lose unsaved work."
-                    },
-                    yes,
-                )
-            }
-            Dialog::DeleteStartup { title, place, .. } => (
-                format!("Delete {title}?"),
-                vec![row("startup", "Kind", place.name())],
-                "The app no longer starts by itself, and some stop updating. A copy is saved in Conn's folder.",
-                "Delete it",
-            ),
-            Dialog::GameCheck { key } => (
-                format!("Check GPU priority in {}?", self.name_of(key)),
-                vec![
-                    row("hourglass", "Time to switch to the game", "10 s"),
-                    row("gpu", "Measured as things are", "20 s"),
-                    row("gpu", "Measured with other apps on Low", "20 s"),
-                ],
-                "Other apps can stutter for 20 seconds. The game is not changed if it has anti-cheat.",
-                "Start",
-            ),
-            Dialog::FpsCheck { key } => (
-                format!("Check frames in {}?", self.name_of(key)),
-                vec![
-                    row("hourglass", "Time to switch to the game", "10 s"),
-                    row("gauge", "Measured with your controls off", "30 s"),
-                    row("gauge", "Measured with your controls on", "30 s"),
-                ],
-                "Stay in the same spot in the game. Your controls come off for half a minute. The game is only listened to.",
-                "Start",
-            ),
-            Dialog::GetDriver => (
-                "Get the PawnIO driver?".to_owned(),
-                vec![
-                    row(
-                        "download",
-                        "Opens its author's download page",
-                        "github.com/namazso",
-                    ),
-                    row("lock", "It runs inside Windows", "Signed driver"),
-                ],
-                "Anti-cheat may object. FACEIT has blocked older PawnIO versions, and Conn could not confirm that Fortnite's Easy Anti-Cheat accepts it. Remove it from Windows' list of apps if a game complains.",
-                "Open the page",
-            ),
-            Dialog::IgnoreAntiCheat { key } => (
-                format!("Ignore anti-cheat for {}?", self.name_of(key)),
-                vec![
-                    row(
-                        "sliders",
-                        "Your controls reach the game",
-                        "Ordinary Windows calls",
-                    ),
-                    row("lock", "Still off", "Pause, GPU limit"),
-                    row("shield", "If the anti-cheat refuses", "Nothing changes"),
-                ],
-                "The game can ban your account. Conn does not hide from the anti-cheat.",
-                "Ignore anti-cheat",
-            ),
-            Dialog::GuardOff => (
-                "Turn the hang guard off?".to_owned(),
-                vec![
-                    row(
-                        "hourglass",
-                        "Stops letting go by itself",
-                        "Hang or full memory",
-                    ),
-                    row("power", "Still works", "Ctrl+Alt+0, ALL OFF"),
-                ],
-                "A limit that is too hard can freeze the PC and nothing will lift it for you. You may have to hold the power button and lose unsaved work.",
-                "Turn it off",
-            ),
-            Dialog::CloseGpu(apps) => (
-                "Close these programs?".to_owned(),
-                apps.iter()
-                    .take(8)
-                    .map(|(name, _)| row("x_box", name, "Asked to close"))
-                    .collect(),
-                "A program that does not ask before closing loses unsaved work.",
-                "Close them",
-            ),
-            Dialog::RemoveParts => (
-                "Remove Conn's system parts?".to_owned(),
-                vec![
-                    row("x_box", "Background service", "Removed"),
-                    row("x_box", "Task Manager", "Windows' own again"),
-                    row("x_box", "Start at sign in", "Off"),
-                ],
-                "Your settings and history stay. Removing the service needs administrator rights.",
-                "Remove them",
-            ),
-            Dialog::Cut(connection) => (
-                "Cut this connection?".to_owned(),
-                vec![row(
-                    "net",
-                    "To",
-                    &connection
-                        .remote
-                        .map_or_else(String::new, |r| r.to_string()),
-                )],
-                "A download, call or game on this connection drops.",
-                "Cut it",
-            ),
-            Dialog::End { pids, name } => (
-                format!("End {name}?"),
-                vec![row("x_box", "Processes to end", &pids.len().to_string())],
-                "Unsaved work in this program is lost. There is no undo.",
-                "End it",
-            ),
-            Dialog::SignOut { user, .. } => (
-                format!("Sign out {user}?"),
-                vec![row("power", "Their programs", "All closed")],
-                "Everything they have not saved is lost. There is no undo.",
-                "Sign them out",
-            ),
-            Dialog::SelfTest => (
-                "Test my controls?".to_owned(),
-                vec![
-                    row("gauge", "Takes", "3 to 6 minutes"),
-                    row("save", "Report", "Documents, Conn self test.txt"),
-                ],
-                "Puts ALL OFF, then loads the processor, memory and graphics card hard. Small windows open. Close games and browsers first and do not use the PC. Run as administrator to include the power limit.",
-                "Start",
-            ),
-            Dialog::ClearHistory => (
-                "Clear the history?".to_owned(),
-                vec![row("x_box", "Records removed", "All of them")],
-                "Every kept reading is deleted. There is no undo.",
-                "Clear it",
-            ),
-            Dialog::Dump { name, .. } => (
-                format!("Save the memory of {name}?"),
-                vec![row("folder", "Saved in", "Conn's folder, dumps")],
-                "The file holds what the program held, which can include passwords and messages. Do not send it to anyone you do not trust.",
-                "Save it",
-            ),
-            Dialog::RestartExplorer => (
-                "Restart Windows Explorer?".to_owned(),
-                vec![row("window", "Taskbar and desktop", "Restarted")],
-                "Open folder windows close, and a file copy that is running stops.",
-                "Restart it",
-            ),
-            // Shown above with their own sheets.
-            Dialog::Run { .. }
-            | Dialog::RunOther
-            | Dialog::FindLock
-            | Dialog::Note { .. }
-            | Dialog::Words(_)
-            | Dialog::Found { .. }
-            | Dialog::Hotkey => {
-                return None;
-            }
-            Dialog::Close { key } => {
-                let count = self.app(key).map_or(0, |a| a.procs.len());
-                (
-                    format!("Close {}?", self.name_of(key)),
-                    vec![row("x_box", "Processes to end", &count.to_string())],
-                    "Unsaved work in this app is lost. There is no undo.",
-                    "Close app",
-                )
-            }
-        };
-        // A check only measures, so it is not dressed as a danger.
-        let calm = matches!(dialog, Dialog::GameCheck { .. } | Dialog::FpsCheck { .. });
-        let edge = if calm { t.acc } else { t.bad };
-        // Only control changes come back by themselves.
-        let footer = if calm {
-            "Everything goes back when the check ends. ALL OFF stops it."
-        } else if matches!(dialog, Dialog::GuardOff) {
-            "It stays off until you turn it on again."
-        } else if matches!(dialog, Dialog::GetDriver) {
-            "You install it yourself. Conn never installs a driver."
-        } else if !matches!(dialog, Dialog::Change { .. } | Dialog::GiveAll { .. }) {
-            "Danger confirms cannot be switched off."
-        } else {
-            "It goes back by itself in 15 seconds unless you press Keep. Danger confirms cannot be switched off."
-        };
-        let content = div()
-            .flex_rtl()
-            .flex_col()
-            .gap(px(14.))
-            .children((!calm).then(|| {
-                div().flex_rtl().child(
-                    div()
-                        .flex_rtl()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .h(px(26.))
-                        .rounded(px(13.))
-                        .border_1()
-                        .border_color(t.bad)
-                        .child(icon("alert", 13., t.bad))
-                        .child(strong("DANGER", 12., t.bad)),
-                )
-            }))
-            .child(strong(title, 25., t.t1))
-            .child(div().flex_rtl().flex_col().children(rows))
-            .child(
-                div()
-                    .flex_rtl()
-                    .gap(px(12.))
-                    .p(px(14.))
-                    .rounded(px(14.))
-                    .bg(if calm { t.well } else { t.badbg })
-                    .child(if calm {
-                        icon("gauge", 18., t.acct)
-                    } else {
-                        icon("flame", 18., t.bad)
-                    })
-                    .child(
-                        text(
-                            if calm {
-                                worst.to_string()
-                            } else {
-                                format!("Worst case: {worst}")
-                            },
-                            13.5,
-                            t.t1,
-                        )
-                        .flex_1()
-                        .min_w_0(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_rtl()
-                    .justify_end()
-                    .gap(px(10.))
-                    .child(
-                        button(&t, "no", "x", "Cancel", Look::Quiet).on_press(cx.listener(
-                            |this, _, _, cx| {
-                                this.dialog = None;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        button(&t, "yes", "bolt", yes.to_owned(), Look::Main).on_press(
-                            cx.listener(|this, _, _, cx| {
-                                this.agree();
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            )
-            .child(text(footer, 12., t.t3));
-        Some(self.sheet(edge, content, "danger-sheet"))
+        // The rest act at once and are never left open.
+        None
     }
 
     /// Ask for a program to run, or for a file to look up.
@@ -2967,12 +2409,7 @@ impl Conn {
                     cx,
                 ))
                 .when(who >= 2, |el| {
-                    el.child(text(
-                        "DANGER. It can change or delete any part of Windows, with nothing to stop it. Run only a program you trust completely.",
-                        13.,
-                        t.bad,
-                    ))
-                    .child(
+                    el.child(
                         div()
                             .id("all-privileges")
                             .flex_rtl()
@@ -3079,81 +2516,6 @@ impl Conn {
                 );
         self.sheet(t.line, content, "found-sheet")
     }
-
-    fn first_run(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = self.theme;
-        let line = |name: &'static str, words: &'static str| {
-            div()
-                .flex_rtl()
-                .items_center()
-                .gap(px(12.))
-                .child(tile(name, 34., t.well, t.acct))
-                .child(text(words, 14., t.t2).flex_1().min_w_0())
-        };
-        let ticked = self.ticked;
-        let content = div()
-            .flex_rtl()
-            .flex_col()
-            .gap(px(14.))
-            .child(tile("alert", 52., t.badbg, t.bad))
-            .child(strong("Conn can slow, freeze or crash this PC", 25., t.t1))
-            .child(line(
-                "disk",
-                "Unsaved work can be lost. Save it before you change a control.",
-            ))
-            .child(line(
-                "gauge",
-                "Conn does not overclock. It moves what the PC already has.",
-            ))
-            .child(line(
-                "undo",
-                "ALL OFF, or Ctrl+Alt+0, puts everything back.",
-            ))
-            .child(line(
-                "shield",
-                "Windows, security software and anti-cheat are never changed.",
-            ))
-            .child(
-                div()
-                    .id("understand")
-                    .flex_rtl()
-                    .items_center()
-                    .gap(px(12.))
-                    .h(px(44.))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .flex_rtl()
-                            .items_center()
-                            .justify_center()
-                            .size(px(24.))
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(if ticked { t.acc } else { t.t3 })
-                            .when(ticked, |el| {
-                                el.bg(t.acc).child(icon("check", 16., t.accink))
-                            }),
-                    )
-                    .child(strong("I understand", 15., t.t1))
-                    .on_press(cx.listener(|this, _, _, cx| {
-                        this.ticked = !this.ticked;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div().flex_rtl().justify_end().child(
-                    button(&t, "continue", "check", "Continue", Look::Main)
-                        .when(!ticked, |el| el.opacity(0.4))
-                        .on_press(cx.listener(|this, _, _, cx| {
-                            if this.ticked {
-                                this.accept();
-                                cx.notify();
-                            }
-                        })),
-                ),
-            );
-        self.sheet(t.bad, content, "first-run")
-    }
 }
 
 impl Render for Conn {
@@ -3188,7 +2550,6 @@ impl Render for Conn {
             Page::Overview => self.overview(window.viewport_size().height, cx),
             Page::Controls => self.controls(window.viewport_size().width, cx),
             Page::Processes => self.processes(cx),
-            Page::Safety => self.safety(cx),
             Page::Performance => self.performance(cx),
             Page::Services => self.services_page(cx),
             Page::Startup => self.startup_page(cx),
@@ -3366,13 +2727,20 @@ pub fn run(options: Options) {
         #[cfg(windows)]
         if options.shot.is_none() {
             crate::tray::start(events.clone());
-            cx.on_app_quit(|_| {
-                crate::tray::remove();
-                std::future::ready(())
-            })
-            .detach();
         }
         let commands = worker::start(options.demo, events);
+        // Wait for the worker to resume what it paused before the program ends.
+        let last = commands.clone();
+        cx.on_app_quit(move |_| {
+            let (done, finished) = std::sync::mpsc::channel();
+            if last.send(worker::Command::Quit(done)).is_ok() {
+                let _ = finished.recv_timeout(Duration::from_secs(5));
+            }
+            #[cfg(windows)]
+            crate::tray::remove();
+            std::future::ready(())
+        })
+        .detach();
         // Smaller screens, or large Windows text scaling, get a smaller window.
         let room = cx
             .primary_display()

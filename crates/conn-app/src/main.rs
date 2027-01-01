@@ -4,8 +4,6 @@
 mod assets;
 mod demo;
 #[cfg(windows)]
-mod guard;
-#[cfg(windows)]
 mod install;
 mod mcp;
 #[cfg(windows)]
@@ -29,7 +27,7 @@ pub struct Options {
     pub demo: bool,
     pub light: bool,
     pub page: Option<String>,
-    /// Open a dialog at start, for screenshots: `firstrun` or `giveall`.
+    /// Open a dialog at start, for screenshots: `giveall`.
     pub show: Option<String>,
     /// Save a picture of the window here, then close.
     pub shot: Option<PathBuf>,
@@ -39,20 +37,6 @@ pub struct Options {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == "--guard") {
-        #[cfg(windows)]
-        if let Some(journal) = args.get(1) {
-            guard::run(PathBuf::from(journal));
-        }
-        return;
-    }
-
-    if args.first().is_some_and(|a| a == "--canary") {
-        #[cfg(windows)]
-        guard::canary();
-        return;
-    }
-
     if args.first().is_some_and(|a| a == "--uninstall") {
         #[cfg(windows)]
         if !as_admin(&args) {
@@ -75,13 +59,6 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("--load") => std::process::exit(i32::from(selftest::run_load(&args[1..]).is_err())),
         Some("--selftest") => std::process::exit(selftest::run(&args[1..])),
-        Some("--selftest-hold") => {
-            selftest::hold(
-                args.get(1).map_or("", String::as_str),
-                args.get(2).map_or("", String::as_str),
-            );
-            return;
-        }
         _ => {}
     }
 

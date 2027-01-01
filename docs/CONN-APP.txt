@@ -2,7 +2,8 @@ Conn, app build
 ===============
 
 WARNING: Conn can slow, freeze or crash the PC. Unsaved work can be lost.
-Save your work first. Conn does not overclock.
+Save your work first. Conn does not overclock. Conn has no guardrails: it
+changes Windows, security software and protected games too.
 
 Run it
 ------
@@ -13,20 +14,19 @@ Run it
    code signed. Choose "More info", then "Run anyway".
 3. Conn asks for administrator rights each time you open it. Only an
    installed copy can start when you sign in.
-4. Tick "I understand", then Continue.
 
 Stop it
 -------
 - ALL OFF button, or Ctrl+Alt+0 from any app.
-- Closing Conn also puts everything back.
-- The hang guard lets go by itself. You can turn it off in Settings or on
-  Safety; Conn then says "Hang guard off" at the top.
-- After a restart of the PC no limit remains.
+- Closing Conn leaves the limits on. Open Conn again and press ALL OFF.
+- The GPU limit and download cap pauses end when you close Conn. If Conn was
+  killed, they end the next time it opens.
+- After a restart of the PC no limit on a running program remains.
 
 Test my controls (one click)
 ----------------------------
-Close games and browsers. Open Safety, then
-"Test my controls", Start. It takes a few minutes: small windows open and the
+Close games and browsers. Open Settings, then
+"Test my controls". It takes a few minutes: small windows open and the
 PC gets busy. Each control is tried on test programs of Conn's own and undone.
 The report is in Documents, "Conn self test.txt".
 
@@ -43,8 +43,9 @@ set its CPU limit to 20%, watch it slow down, then press ALL OFF.
 
 What your test runs proved: CPU limit, RAM caps, NVIDIA frame cap, low RAM
 priority, pausing other apps, GPU priority with two windows side by side,
-restore and the hang guard. The upload cap only reaches connections opened
-after you set it.
+and restore. The upload cap only reaches connections opened
+after you set it. The download cap is not a Windows limit: Conn pauses the app
+in short bursts, so the speed is approximate. It needs administrator.
 
 Limits cover every process of an app, new ones too. Where Windows walls a
 process off (browsers do), Conn holds it to fewer cores instead and says so.
@@ -53,20 +54,15 @@ Graphics card limits, on Controls:
   short bursts until its share of the card is under the limit. It stutters.
 - Frame cap (one app, NVIDIA): restart the app after setting it.
 - Card power and card clock (whole card, NVIDIA, administrator): lower only.
-  ALL OFF, the hang guard or a restart of the PC puts them back.
+  ALL OFF or a restart of the PC puts them back.
 - GPU priority: the order on a busy card.
 Under them, Controls says whether each one took.
 
-Games with anti-cheat: Conn leaves them alone. "Ignore anti-cheat" on Controls
-lets your controls reach one until Conn closes, after a warning. The game can
-ban your account for it. Conn does not hide from the anti-cheat, never pauses
-such a game and puts nothing into it.
 A build test limits a real browser under load to check CPU and RAM.
 
 Not proven: GPU priority for a game in front. To check: pick the game on
 Controls, press "Check in your game", switch to the game and play for a
-minute. Conn then shows the game's share of the card both ways. A game with
-anti-cheat is measured and, unless you chose to ignore that, never changed.
+minute. Conn then shows the game's share of the card both ways.
 
 Did it help: with a control set, pick the game on Controls and press "Check
 FPS". Conn counts its frames for 30 seconds with your controls off, then 30
@@ -76,7 +72,7 @@ graphics card and upload cap need an app restart and are not compared.
 
 Pages
 -----
-- Controls: CPU limit, RAM caps, frame and upload caps, priorities, cores
+- Controls: CPU limit, RAM caps, frame, upload and download caps, priorities, cores
   (one by one or by group), efficiency, keep in RAM, graphics card, pause.
   On "All other apps", "Close GPU apps" asks them to close.
 - Processes: Apps, Tree, List, Users and Map views (area by memory, CPU or
@@ -88,8 +84,7 @@ Pages
   signature, debugger, memory dump, sign a user out. Tools: run (also as
   another user, SYSTEM or TrustedInstaller), point at a window to find its
   program, find what uses a file, hidden programs, only pinned, your own file
-  manager, restart Explorer, export CSV. Games with anti-cheat are never
-  opened.
+  manager, restart Explorer, export CSV.
 - Performance: threads, core types, caches, package and core temperatures,
   power limits and idle states where the PC reports them, memory, slots,
   timings and module temperatures, board fans, graphics engines, disks and
@@ -97,8 +92,7 @@ Pages
   reorder or hide any part, copy specs, export CSV. A hardware question that
   once crashed Conn is skipped until you ask again.
 - Services: start, stop, restart, start type, filters, delete, pins, notes,
-  export. Shift and a letter jumps. Only services other companies installed
-  can be deleted.
+  export. Shift and a letter jumps.
 - Startup: registry, Startup folder, scheduled tasks and Store apps.
 - Network: connections, totals by app with sending and receiving speed (needs
   the background service or administrator), filters, export, cut.
@@ -133,9 +127,6 @@ Processor temperature (optional)
 Windows does not give it. It needs the PawnIO driver, a separate signed
 driver you install yourself (Settings, "Get the driver"), and Conn run as
 administrator. Keep the .bin files from this download beside conn.exe.
-Anti-cheat may object to the driver. FACEIT has blocked older PawnIO
-versions, and it is not known whether Fortnite's Easy Anti-Cheat accepts it.
-If a game complains, remove PawnIO from Windows' list of apps.
 
 Updates
 -------

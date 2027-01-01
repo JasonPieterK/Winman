@@ -1341,7 +1341,7 @@ impl Conn {
                 .child(
                     small("history-clear", "x_box", "Clear", false).on_press(cx.listener(
                         |this, _, _, cx| {
-                            this.dialog = Some(Dialog::ClearHistory);
+                            this.act(Dialog::ClearHistory);
                             cx.notify();
                         },
                     )),

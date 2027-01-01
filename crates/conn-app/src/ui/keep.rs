@@ -33,9 +33,8 @@ impl Conn {
 
     /// Put on the values of each app marked for it, each time the app opens.
     pub(super) fn apply_saved(&mut self) {
-        // After the hang guard let go, nothing goes on by itself again, and a
-        // check in progress keeps its own plan.
-        if self.guard_let_go || self.check.is_some() {
+        // A check in progress keeps its own plan.
+        if self.check.is_some() {
             return;
         }
         let open = self

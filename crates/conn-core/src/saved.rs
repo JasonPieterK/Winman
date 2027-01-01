@@ -46,7 +46,7 @@ pub fn apps_to_text(apps: &BTreeMap<String, Saved>) -> String {
     for (key, saved) in apps {
         let l = &saved.limits;
         out += &format!(
-            "{key}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{key}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             l.cpu,
             l.cores,
             l.priority,
@@ -61,6 +61,7 @@ pub fn apps_to_text(apps: &BTreeMap<String, Saved>) -> String {
             u8::from(saved.at_start),
             opt(l.ram_keep),
             opt(l.gpu_cap),
+            opt(l.download),
         );
     }
     out
@@ -110,9 +111,10 @@ fn app_line(line: &str, cores: usize) -> Option<(String, Saved)> {
         fps: number(fps)?,
         gpu_cap: number(more.get(1).copied().unwrap_or("-"))?,
         upload: number(upload)?,
+        download: number(more.get(2).copied().unwrap_or("-"))?,
         paused: false,
     };
-    // A hand-edited file still gets the safety floor.
+    // A hand-edited file is still pulled into range.
     let others = key == "*others";
     Some((
         key.to_owned(),
@@ -159,8 +161,6 @@ pub struct Settings {
     pub alerts: bool,
     /// Ctrl+Alt+C shows or hides the window.
     pub hotkey: bool,
-    /// The user switched the hang guard off: it no longer lets go by itself.
-    pub guard_off: bool,
     /// An assistant on this PC may read what Conn reads.
     pub ai_access: bool,
     /// The taskbar monitor's look. Empty is off.
@@ -182,8 +182,6 @@ pub struct Settings {
     pub warn_hold: u32,
     /// The letter or digit pressed with Ctrl+Alt. Empty is C.
     pub hotkey_key: String,
-    /// The hang guard may end the programs it was limiting.
-    pub guard_end: bool,
     /// Apps kept at the top, separated by commas.
     pub pins: String,
     /// The user's own words about an app, as `key:note` joined by `|`.
@@ -336,7 +334,6 @@ impl Settings {
             ("bits", &self.bits),
             ("alerts", &self.alerts),
             ("hotkey", &self.hotkey),
-            ("guard_off", &self.guard_off),
             ("ai_access", &self.ai_access),
             ("strip", &self.strip),
             ("strip_left", &self.strip_left),
@@ -349,7 +346,6 @@ impl Settings {
             ("warn_ram", &self.warn_ram),
             ("warn_hold", &self.warn_hold),
             ("hotkey_key", &self.hotkey_key),
-            ("guard_end", &self.guard_end),
             ("pins", &self.pins),
             ("notes", &self.notes),
             ("widths", &self.widths),
@@ -443,7 +439,6 @@ impl Settings {
                 "bits" => settings.bits = value == "true",
                 "alerts" => settings.alerts = value == "true",
                 "hotkey" => settings.hotkey = value == "true",
-                "guard_off" => settings.guard_off = value == "true",
                 "ai_access" => settings.ai_access = value == "true",
                 "strip" => value.clone_into(&mut settings.strip),
                 "strip_left" => settings.strip_left = value == "true",
@@ -456,7 +451,6 @@ impl Settings {
                 "warn_ram" => settings.warn_ram = value.parse().unwrap_or(0),
                 "warn_hold" => settings.warn_hold = value.parse().unwrap_or(0),
                 "hotkey_key" => value.clone_into(&mut settings.hotkey_key),
-                "guard_end" => settings.guard_end = value == "true",
                 "pins" => value.clone_into(&mut settings.pins),
                 "notes" => value.clone_into(&mut settings.notes),
                 "widths" => value.clone_into(&mut settings.widths),
@@ -645,7 +639,6 @@ mod tests {
             bits: true,
             alerts: true,
             hotkey: true,
-            guard_off: true,
             ai_access: true,
             strip: "Bars".to_owned(),
             strip_left: true,
@@ -658,7 +651,6 @@ mod tests {
             warn_ram: 95,
             warn_hold: 60,
             hotkey_key: "J".to_owned(),
-            guard_end: true,
             pins: "a.exe,b.exe".to_owned(),
             notes: "a.exe:keep this one".to_owned(),
             widths: "CPU=90".to_owned(),

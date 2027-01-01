@@ -19,15 +19,15 @@ use windows::Win32::System::SystemInformation::{
 use windows::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetExitCodeProcess, GetPriorityClass,
     GetProcessAffinityMask, GetProcessDefaultCpuSets, GetProcessInformation, GetProcessTimes,
-    HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, IsProcessCritical, NORMAL_PRIORITY_CLASS,
-    OpenProcess, PROCESS_CREATION_FLAGS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess,
+    PROCESS_CREATION_FLAGS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
     PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, PROCESS_VM_READ, ProcessPowerThrottling,
     REALTIME_PRIORITY_CLASS, SetPriorityClass, SetProcessAffinityMask, SetProcessDefaultCpuSets,
     SetProcessInformation,
 };
-use windows::core::{BOOL, Error, Result, s, w};
+use windows::core::{Error, Result, s, w};
 
 fn raw(process: BorrowedHandle<'_>) -> HANDLE {
     HANDLE(process.as_raw_handle())
@@ -84,14 +84,6 @@ pub fn started_at(process: BorrowedHandle<'_>) -> Option<u64> {
     }
     .ok()?;
     Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
-}
-
-/// Windows stops the whole PC if a critical program ends.
-pub fn is_critical(process: BorrowedHandle<'_>) -> bool {
-    let mut critical = BOOL(0);
-    // SAFETY: the handle is alive and `critical` is a valid output.
-    let ok = unsafe { IsProcessCritical(raw(process), &mut critical) }.is_ok();
-    !ok || critical.as_bool()
 }
 
 /// The six Windows priority classes, lowest first.

@@ -15,7 +15,7 @@ const ROWS: &[Row] = &[
     (
         "fortniteclient-win64-shipping.exe",
         "Fortnite",
-        Kind::Game,
+        Kind::App,
         1,
         34.0,
         4900,
@@ -50,7 +50,7 @@ const ROWS: &[Row] = &[
     ),
     ("dwm.exe", "Dwm", Kind::Windows, 1, 1.4, 140, 2.0, 0),
     ("system", "System", Kind::Windows, 1, 2.6, 20, 0.0, 3),
-    ("msmpeng.exe", "MsMpEng", Kind::Shield, 1, 0.7, 260, 0.0, 1),
+    ("msmpeng.exe", "MsMpEng", Kind::Windows, 1, 0.7, 260, 0.0, 1),
 ];
 
 pub fn net_use() -> std::collections::HashMap<String, conn_core::netuse::Traffic> {
@@ -369,7 +369,6 @@ pub fn services() -> Vec<Service> {
             _ => r"C:\Windows\System32\svchost.exe -k netsvcs",
         }
         .to_owned(),
-        locked: conn_core::services::locked(name),
     };
     use Start::{Automatic, Disabled, Manual};
     use State::{Running, Stopped};
@@ -427,9 +426,9 @@ pub fn services() -> Vec<Service> {
 
 pub fn act(list: &mut Vec<Service>, name: &str, action: Action) {
     if action == Action::Delete {
-        list.retain(|s| s.name != name || s.locked);
+        list.retain(|s| s.name != name);
     }
-    for s in list.iter_mut().filter(|s| s.name == name && !s.locked) {
+    for s in list.iter_mut().filter(|s| s.name == name) {
         match action {
             Action::Start | Action::Restart => {
                 s.state = State::Running;
@@ -535,7 +534,7 @@ pub fn details(apps: &[App]) -> std::collections::HashMap<u32, Info> {
             "steam.exe" | "spotify.exe" | "dwm.exe" | "msmpeng.exe" | "system"
         );
         for (k, p) in app.procs.iter().enumerate() {
-            let system = app.kind != Kind::App && app.kind != Kind::Game;
+            let system = app.kind != Kind::App;
             let path = if system {
                 format!(r"C:\Windows\System32\{}", app.key)
             } else {

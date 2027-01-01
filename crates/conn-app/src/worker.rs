@@ -1,6 +1,6 @@
-//! The background thread: reads the PC, applies limits and feeds the guard.
+//! The background thread: reads the PC and applies limits.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -37,11 +37,6 @@ pub enum Command {
     },
     /// Ask the hardware again what was skipped after a crash.
     RetryProbes,
-    Heartbeat,
-    /// Whether the hang guard lets go by itself.
-    Guard(bool),
-    /// Whether it may also end the programs it was limiting.
-    GuardEnds(bool),
     /// Choose cores with CPU Sets instead of affinity.
     CpuSets(bool),
     /// Seconds between full readings.
@@ -67,8 +62,6 @@ pub enum Command {
     GpuPower(Option<u32>),
     /// Slow the graphics card's clock by so many MHz, or put it back.
     GpuClock(Option<u32>),
-    /// Games with anti-cheat that you chose to change anyway.
-    Allow(BTreeSet<String>),
     /// Cap the processor's speed as a percentage; `None` puts it back.
     CpuCeiling(Option<u32>),
     /// Read the hardware facts that seldom change.
@@ -91,8 +84,8 @@ pub enum Command {
     },
     InstallUpdate(Release),
     Close(Connection),
-    /// The hang guard already put things back.
-    Released(String),
+    /// Resume what the pause loop holds, then answer.
+    Quit(Sender<()>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -201,8 +194,6 @@ pub enum Event {
     /// One line from the running self test.
     SelfTest(String),
     SelfTestDone,
-    /// Limits are gone and the window should show neutral again.
-    Cleared(String),
     Notice(String),
     Gpu(Option<String>),
     /// The program the user pointed at.
@@ -234,7 +225,6 @@ pub enum Event {
 
 pub fn start(demo: bool, events: UnboundedSender<Event>) -> Sender<Command> {
     let (commands, inbox) = std::sync::mpsc::channel();
-    let again = commands.clone();
     let fast = events.clone();
     std::thread::spawn(move || pulses(demo, &fast));
     std::thread::spawn(move || {
@@ -242,9 +232,8 @@ pub fn start(demo: bool, events: UnboundedSender<Event>) -> Sender<Command> {
             run_demo(&inbox, &events);
         } else {
             #[cfg(windows)]
-            run_real(&inbox, &events, &again);
+            run_real(&inbox, &events);
         }
-        drop(again);
     });
     commands
 }
@@ -506,6 +495,7 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                     Sensor::Off
                 }));
             }
+            Ok(Some(Command::Quit(_))) => return,
             Ok(Some(Command::Want { wanted, .. })) => {
                 send(Event::GpuStatus(crate::demo::gpu_status(&wanted)));
             }
@@ -617,12 +607,11 @@ fn record(
     }
 }
 
-/// Whether a process may be opened and changed: not Windows, security
-/// software, a game with anti-cheat or Conn.
+/// Whether a process may be changed: any but Conn's own.
 #[cfg(windows)]
 fn ordinary(apps: &[App], pid: u32) -> bool {
     apps.iter()
-        .any(|a| a.kind == conn_core::Kind::App && a.procs.iter().any(|p| p.pid == pid))
+        .any(|a| a.kind != conn_core::Kind::Conn && a.procs.iter().any(|p| p.pid == pid))
 }
 
 #[cfg(windows)]
@@ -772,7 +761,7 @@ fn self_test(report: &std::path::Path, events: &UnboundedSender<Event>) {
 }
 
 #[cfg(windows)]
-fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &Sender<Command>) {
+fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
     use std::collections::HashSet;
 
     use conn_core::Sampler;
@@ -781,26 +770,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
 
     let send = |e| events.unbounded_send(e).is_ok();
     let journal = Journal::default_location();
-
-    // Something was left changed, so the last run did not end cleanly.
-    // A frame cap alone is only on the restore list.
-    if let Ok(left) = Journal::load(&journal)
-        && (!left.is_empty() || engine::has_saved_caps())
-    {
-        let failed = engine::restore_from(&left, &HashMap::new());
-        let _ = Journal::default().save(&journal);
-        send(Event::Notice(
-            "Conn put back changes left over from last time.".to_owned(),
-        ));
-        send(Event::Refused(failed));
-    }
-
-    let mut guard = crate::guard::Link::start(&journal, again.clone());
-    if guard.is_none() {
-        send(Event::Notice(
-            "The hang guard did not start. Controls still work.".to_owned(),
-        ));
-    }
 
     // Read here, before anything is dropped, so a longer history is kept.
     let settings = conn_core::saved::Settings::from_text(
@@ -836,8 +805,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let mut sampler = Sampler::new();
     send(Event::Gpu(sampler.gpu_name()));
     send(Event::Npu(sampler.npu_name()));
-    // The plan that was on before Conn switched, to go back to.
-    let mut plan_before = None;
     send(Event::Plans(win::power::list(), win::power::active()));
     send(Event::CardPower(engine::Engine::gpu_power()));
     send(Event::CardClock(engine::Engine::gpu_clock()));
@@ -848,6 +815,12 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
         choices: win::gpupref::read(),
     });
     let mut engine = engine::Engine::new(journal);
+    if engine.has_left() {
+        send(Event::Notice(
+            "Limits from last time are still on. ALL OFF removes them.".to_owned(),
+        ));
+    }
+    let mut quit = None;
     let mut wanted = BTreeMap::new();
     let mut chosen = Vec::new();
     let mut apps: Vec<App> = Vec::new();
@@ -901,30 +874,19 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 send(Event::CardPower(engine::Engine::gpu_power()));
                 send(Event::CardClock(engine::Engine::gpu_clock()));
                 send(Event::CpuCeiling(engine::Engine::cpu_ceiling()));
-                if let Some(id) = plan_before.take() {
-                    let _ = win::power::set(id);
-                    send(Event::Plans(win::power::list(), win::power::active()));
-                }
+                send(Event::Plans(win::power::list(), win::power::active()));
             }
-            Ok(Some(Command::Heartbeat)) => {
-                if let Some(g) = &mut guard {
-                    g.beat();
-                }
-            }
-            Ok(Some(Command::Guard(on))) => {
-                if let Some(g) = &mut guard {
-                    g.arm(on);
-                }
-            }
-            Ok(Some(Command::GuardEnds(on))) => {
-                if let Some(g) = &mut guard {
-                    g.end_apps(on);
-                }
+            Ok(Some(Command::Quit(done))) => {
+                quit = Some(done);
+                break;
             }
             Ok(Some(Command::CpuSets(on))) => {
                 // Lift everything first, so each limit comes off the way it
-                // went on; the next pass puts the limits back.
-                send(Event::Refused(engine.release_all()));
+                // went on; the next pass puts the limits back. At start there
+                // is nothing of this run's, and older limits must stay.
+                if !wanted.is_empty() {
+                    send(Event::Refused(engine.release_all()));
+                }
                 conn_power::apps::use_cpu_sets(on);
             }
             Ok(Some(Command::Rate(seconds))) => every = u64::from(seconds.clamp(1, 10)),
@@ -991,8 +953,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     network = NetSource::Off;
                 }
             }
-            // A service can take seconds to stop, and the guard must keep
-            // hearing from this thread, so it gets its own.
+            // A service can take seconds to stop, so it gets its own thread.
             Ok(Some(Command::Service { name, action })) => {
                 let events = events.clone();
                 std::thread::spawn(move || {
@@ -1072,12 +1033,8 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 });
             }
             Ok(Some(Command::PowerPlan(id))) => {
-                let before = win::power::active();
-                match win::power::set(id) {
-                    Ok(()) => plan_before = plan_before.or(before),
-                    Err(e) => {
-                        send(Event::Refused(vec![format!("Power plan: {e}")]));
-                    }
+                if let Err(e) = engine.set_power_plan(id) {
+                    send(Event::Refused(vec![format!("Power plan: {e}")]));
                 }
                 send(Event::Plans(win::power::list(), win::power::active()));
             }
@@ -1113,7 +1070,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 send(Event::CardClock(engine::Engine::gpu_clock()));
             }
-            Ok(Some(Command::Allow(games))) => engine.allow(games),
             // Stopping and starting a service takes seconds.
             Ok(Some(Command::Helper(change))) => {
                 use conn_core::win::helper;
@@ -1144,19 +1100,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     send(Event::Refused(vec![e]));
                 }
                 send(Event::Connections(win::net::list()));
-            }
-            Ok(Some(Command::Released(why))) => {
-                wanted.clear();
-                chosen.clear();
-                engine.forget();
-                send(Event::Blocked(BTreeMap::new()));
-                note(
-                    &history_file,
-                    format!("All limits removed: {why}"),
-                    now(),
-                    &send,
-                );
-                send(Event::Cleared(why));
             }
             Ok(None) => {
                 due = Instant::now() + Duration::from_secs(every);
@@ -1279,8 +1222,9 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
             }
         }
     }
-    engine.release_all();
-    if let Some(id) = plan_before {
-        let _ = win::power::set(id);
+    // Limits stay on. Dropping the engine resumes what the pause loop paused.
+    drop(engine);
+    if let Some(done) = quit {
+        let _ = done.send(());
     }
 }

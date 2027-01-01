@@ -1026,11 +1026,8 @@ impl Conn {
             summary = format!("Partly blocked. {summary}");
         }
         let locked = match row.kind {
-            Kind::Windows => Some("Windows"),
-            Kind::Shield => Some("Security"),
-            Kind::Game => Some("Protected game"),
             Kind::Conn => Some("Conn"),
-            Kind::App => None,
+            Kind::App | Kind::Windows => None,
         };
         let cells = columns.iter().map(|&(column, _, width)| {
             let cell = div()
@@ -1282,7 +1279,7 @@ impl Conn {
                     small("end-many", "x", "End picked", true).on_press(cx.listener(
                         move |this, _, _, cx| {
                             if !pids.is_empty() {
-                                this.dialog = Some(Dialog::End {
+                                this.act(Dialog::End {
                                     pids: pids.clone(),
                                     name: format!("{many} picked rows"),
                                 });
@@ -1634,7 +1631,7 @@ impl Conn {
                         .child(
                             small("shell", "undo", "Restart Explorer").on_press(cx.listener(
                                 |this, _, _, cx| {
-                                    this.dialog = Some(Dialog::RestartExplorer);
+                                    this.act(Dialog::RestartExplorer);
                                     cx.notify();
                                 },
                             )),
@@ -1945,8 +1942,8 @@ impl Conn {
                 .h(px(32.))
                 .px(px(11.))
         };
-        // Windows, security software, protected games and Conn are only looked at.
-        let changeable = app.kind == Kind::App;
+        // Conn itself is only looked at.
+        let changeable = app.kind != Kind::Conn;
         let mut actions = div().flex_rtl().flex_wrap().gap(px(6.));
         if changeable {
             let name = row.name.clone();
@@ -1963,12 +1960,12 @@ impl Conn {
                             this.picked = None;
                         }
                         Some(pid) => {
-                            this.dialog = Some(Dialog::End {
+                            this.act(Dialog::End {
                                 pids: vec![pid],
                                 name: name.clone(),
                             });
                         }
-                        None => this.ask_close(&key),
+                        None => this.close_app(&key),
                     }
                     cx.notify();
                 },
@@ -1991,13 +1988,13 @@ impl Conn {
                     .filter(|pid| {
                         apps.iter()
                             .find(|a| a.procs.iter().any(|p| p.pid == *pid))
-                            .is_some_and(|a| a.kind == Kind::App)
+                            .is_some_and(|a| a.kind != Kind::Conn)
                     })
                     .collect();
                 let name = row.name.clone();
                 actions = actions.child(small("tree", "x_box", "End tree").on_press(cx.listener(
                     move |this, _, _, cx| {
-                        this.dialog = Some(Dialog::End {
+                        this.act(Dialog::End {
                             pids: pids.clone(),
                             name: name.clone(),
                         });
@@ -2084,7 +2081,7 @@ impl Conn {
                 ));
             }
         }
-        if app.kind == Kind::App {
+        if app.kind != Kind::Conn {
             let name = row.name.clone();
             actions =
                 actions
@@ -2104,7 +2101,7 @@ impl Conn {
                     ))
                     .child(small("dump", "disk", "Memory dump").on_press(cx.listener(
                         move |this, _, _, cx| {
-                            this.dialog = Some(Dialog::Dump {
+                            this.act(Dialog::Dump {
                                 pid: lead,
                                 name: name.clone(),
                             });
@@ -2149,7 +2146,7 @@ impl Conn {
         // Another user's Windows session can be signed out.
         let own = info.get(&std::process::id()).map(|i| i.session);
         let session = info.get(&lead).map_or(0, |i| i.session);
-        if app.kind == Kind::App {
+        if app.kind != Kind::Conn {
             actions = actions.child(small("debug", "gear", "Attach debugger").on_press(
                 cx.listener(move |this, _, _, cx| {
                     this.send(Command::Tool(Tool::Debug(lead)));
@@ -2172,7 +2169,7 @@ impl Conn {
             let user = row.info.user.clone();
             actions = actions.child(small("sign-out", "power", "Sign out user").on_press(
                 cx.listener(move |this, _, _, cx| {
-                    this.dialog = Some(Dialog::SignOut {
+                    this.act(Dialog::SignOut {
                         session,
                         user: user.clone(),
                     });
@@ -2497,7 +2494,7 @@ impl Conn {
             .marked
             .iter()
             .filter_map(|m| apps.iter().find(|a| a.key == m.key).map(|a| (m, a)))
-            .filter(|(_, a)| a.kind == Kind::App)
+            .filter(|(_, a)| a.kind != Kind::Conn)
             .flat_map(|(m, a)| {
                 a.procs
                     .iter()

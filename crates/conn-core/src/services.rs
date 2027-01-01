@@ -1,4 +1,4 @@
-//! Windows services, and the ones Conn refuses to touch.
+//! Windows services.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -39,56 +39,6 @@ pub struct Service {
     pub start: Start,
     /// The command Windows runs for it.
     pub path: String,
-    pub locked: bool,
-}
-
-/// Stopping one of these can blue screen the PC, sign you out, cut off the
-/// screen or network, or switch off protection.
-const LOCKED: &[&str] = &[
-    "appinfo",
-    "audioendpointbuilder",
-    "bfe",
-    "brokerinfrastructure",
-    "coremessagingregistrar",
-    "cryptsvc",
-    "dcomlaunch",
-    "dhcp",
-    "dnscache",
-    "eventlog",
-    "gpsvc",
-    "lsm",
-    "mpssvc",
-    "nsi",
-    "plugplay",
-    "power",
-    "profsvc",
-    "rpceptmapper",
-    "rpcss",
-    "samss",
-    "schedule",
-    "securityhealthservice",
-    "sense",
-    "systemeventsbroker",
-    "trustedinstaller",
-    "usermanager",
-    "wdnissvc",
-    "windefend",
-    "winmgmt",
-    "wscsvc",
-];
-
-/// Anti-cheat services. Touching one can get a game account banned.
-const ANTI_CHEAT: &[&str] = &[
-    "beservice",
-    "easyanticheat",
-    "easyanticheat_eos",
-    "vgc",
-    "vgk",
-];
-
-pub fn locked(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    LOCKED.contains(&name.as_str()) || ANTI_CHEAT.contains(&name.as_str())
 }
 
 /// What to do to a service.
@@ -101,12 +51,8 @@ pub enum Action {
     Delete,
 }
 
-/// Only a service that another company installed may be deleted. Windows' own
-/// live in the Windows folder, and deleting one can stop the PC from starting.
-pub fn deletable(name: &str, path: &str, windows: &str) -> bool {
-    if locked(name) {
-        return false;
-    }
+/// Whether another company installed it: Windows' own live in its folder.
+pub fn third_party(path: &str, windows: &str) -> bool {
     let path = path.trim().trim_start_matches('"').to_ascii_lowercase();
     let windows = windows.trim_end_matches('\\').to_ascii_lowercase();
     !(path.is_empty()
@@ -124,22 +70,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protection_and_anti_cheat_are_locked() {
-        assert!(locked("RpcSs"));
-        assert!(locked("WinDefend"));
-        assert!(locked("EasyAntiCheat"));
-        assert!(!locked("Spooler"));
-    }
-
-    #[test]
-    fn only_other_companies_services_can_be_deleted() {
+    fn windows_own_services_are_told_apart() {
         let windows = r"C:\Windows";
-        let can = |path| deletable("thing", path, windows);
-        assert!(can(r#""C:\Program Files\Thing\thing.exe" --run"#));
-        assert!(!can(r"C:\WINDOWS\system32\svchost.exe -k netsvcs"));
-        assert!(!can(r"%SystemRoot%\System32\spoolsv.exe"));
-        assert!(!can(r"\SystemRoot\System32\drivers\x.sys"));
-        assert!(!can(""));
-        assert!(!deletable("WinDefend", r"C:\Program Files\x.exe", windows));
+        let other = |path| third_party(path, windows);
+        assert!(other(r#""C:\Program Files\Thing\thing.exe" --run"#));
+        assert!(!other(r"C:\WINDOWS\system32\svchost.exe -k netsvcs"));
+        assert!(!other(r"%SystemRoot%\System32\spoolsv.exe"));
+        assert!(!other(""));
     }
 }

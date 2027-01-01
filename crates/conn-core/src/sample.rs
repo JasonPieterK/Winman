@@ -378,15 +378,13 @@ impl Sampler {
         machine
     }
 
-    /// The Processes page's facts for the programs of the last sample. A
-    /// program with anti-cheat is not opened.
+    /// The Processes page's facts for the programs of the last sample.
     #[cfg(windows)]
     pub fn details(&mut self, apps: &[App]) -> HashMap<u32, crate::procs::Info> {
         use crate::win::procinfo::Known;
 
         let open: Vec<sysinfo::Pid> = apps
             .iter()
-            .filter(|a| a.kind != Kind::Game)
             .flat_map(|a| &a.procs)
             .map(|p| sysinfo::Pid::from_u32(p.pid))
             .collect();
@@ -397,12 +395,11 @@ impl Sampler {
         );
         let known = apps
             .iter()
-            .flat_map(|app| app.procs.iter().map(move |p| (app.kind, p.pid)))
-            .filter_map(|(kind, pid)| {
+            .flat_map(|app| app.procs.iter().map(|p| p.pid))
+            .filter_map(|pid| {
                 let process = self.system.process(sysinfo::Pid::from_u32(pid))?;
                 Some(Known {
                     pid,
-                    look: kind != Kind::Game,
                     started: process.start_time(),
                     path: process
                         .exe()

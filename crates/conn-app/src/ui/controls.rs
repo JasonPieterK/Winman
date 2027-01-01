@@ -2,13 +2,13 @@
 
 use super::widgets::Mirror as _;
 use conn_core::limits::{
-    CPU_FLOOR, FPS_FLOOR, FPS_TOP, GPU_CAP_FLOOR, GPU_CAP_TOP, GPU_PRIORITIES, OTHERS_CPU_FLOOR,
-    PRIORITIES, RAM_FLOOR, UPLOAD_FLOOR,
+    CPU_FLOOR, FPS_FLOOR, FPS_TOP, GPU_CAP_FLOOR, GPU_CAP_TOP, GPU_PRIORITIES, PRIORITIES,
+    RAM_FLOOR, UPLOAD_FLOOR,
 };
 use conn_core::{Kind, Limits};
 use gpui::{
     AnimationExt as _, AnyElement, App, Bounds, Context, DispatchPhase, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Rgba,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     SharedString, Styled, Window, anchored, canvas, deferred, div, prelude::*, px,
 };
 
@@ -40,11 +40,36 @@ fn ram_place(bytes: u64, top: u64) -> f32 {
     (RAM_LOW + share as f32 * (1.0 - RAM_LOW)).min(1.0)
 }
 
-/// The memory at a place on that scale, in 64 MB steps.
+/// The memory at a place on that scale, in 8 MB steps.
 fn ram_at(at: f32, top: u64) -> u64 {
     let share = f64::from(((at - RAM_LOW) / (1.0 - RAM_LOW)).clamp(0.0, 1.0));
     let bytes = RAM_FLOOR as f64 * (top as f64 / RAM_FLOOR as f64).powf(share);
-    ((bytes / (64 * MB) as f64).round() as u64).max(1) * 64 * MB
+    ((bytes / (8 * MB) as f64).round() as u64).max(1) * 8 * MB
+}
+
+/// A network cap on a scale that multiplies in equal steps.
+fn rate_place(cap: Option<u64>) -> f32 {
+    let floor = UPLOAD_FLOOR as f64;
+    cap.map_or(1.0, |u| {
+        ((u as f64 / floor).ln() / (UPLOAD_TOP / floor).ln()) as f32
+    })
+}
+
+fn rate_at(at: f32) -> Option<u64> {
+    let floor = UPLOAD_FLOOR as f64;
+    let bytes = floor * (UPLOAD_TOP / floor).powf(f64::from(at));
+    (at < 0.995).then_some(bytes as u64)
+}
+
+fn rate_step(cap: Option<u64>, up: bool) -> Option<u64> {
+    let next = match (cap, up) {
+        (None, true) => None,
+        (None, false) => Some(UPLOAD_TOP / 1.25),
+        (Some(u), true) => Some(u as f64 * 1.25),
+        (Some(u), false) => Some(u as f64 / 1.25),
+    };
+    next.filter(|u| *u < UPLOAD_TOP)
+        .map(|u| (u as u64).max(UPLOAD_FLOOR))
 }
 
 /// The GPU limit at a place on its lever, in 1% steps.
@@ -92,10 +117,8 @@ impl Conn {
             Lever::Gpu => l.gpu_cap.map_or(1.0, |c| {
                 (c.saturating_sub(GPU_CAP_FLOOR)) as f32 / (100 - GPU_CAP_FLOOR) as f32
             }),
-            Lever::Upload => l.upload.map_or(1.0, |u| {
-                let floor = UPLOAD_FLOOR as f64;
-                ((u as f64 / floor).ln() / (UPLOAD_TOP / floor).ln()) as f32
-            }),
+            Lever::Upload => rate_place(l.upload),
+            Lever::Download => rate_place(l.download),
             // The card is not part of an app's limits.
             Lever::CardPower | Lever::CardClock => 1.0,
         }
@@ -103,12 +126,12 @@ impl Conn {
     }
 
     /// The limits with one lever moved. The very top means no cap.
-    fn moved(&self, lever: Lever, at: f32, mut l: Limits, floor: u32) -> Limits {
+    fn moved(&self, lever: Lever, at: f32, mut l: Limits) -> Limits {
         let at = at.clamp(0.0, 1.0);
         let off = at >= 0.995;
         let top = self.ram_top();
         match lever {
-            Lever::Cpu => l.cpu = ((1.0 + at * 99.0).round() as u32).max(floor),
+            Lever::Cpu => l.cpu = ((1.0 + at * 99.0).round() as u32).max(CPU_FLOOR),
             Lever::RamKeep => {
                 let far = |mb: u64| {
                     let place = if mb == 0 {
@@ -128,20 +151,16 @@ impl Conn {
                 l.fps = (!off).then(|| (fps / 5.0).round() as u32 * 5);
             }
             Lever::Gpu => l.gpu_cap = gpu_percent(at),
-            Lever::Upload => {
-                let floor = UPLOAD_FLOOR as f64;
-                let bytes = floor * (UPLOAD_TOP / floor).powf(f64::from(at));
-                l.upload = (!off).then_some(bytes as u64);
-            }
+            Lever::Upload => l.upload = rate_at(at),
+            Lever::Download => l.download = rate_at(at),
             Lever::CardPower | Lever::CardClock => {}
         }
         l
     }
 
     /// The limits after one key press on a lever.
-    fn stepped(&self, lever: Lever, up: bool, mut l: Limits, floor: u32) -> Limits {
+    fn stepped(&self, lever: Lever, up: bool, mut l: Limits) -> Limits {
         let top = self.ram_top();
-        // shortcut: each press on a RAM cap asks for a yes, as a drag does.
         let ram = |v: Option<u64>| match (v, up) {
             (None, true) => None,
             (None, false) => Some(top / (256 * MB) * 256 * MB),
@@ -153,7 +172,7 @@ impl Conn {
                 l.cpu = if up {
                     (l.cpu + 1).min(100)
                 } else {
-                    l.cpu.saturating_sub(1).max(floor)
+                    l.cpu.saturating_sub(1).max(CPU_FLOOR)
                 };
             }
             Lever::Gpu => l.gpu_cap = gpu_step(l.gpu_cap, up),
@@ -176,17 +195,8 @@ impl Conn {
                     (Some(f), false) => Some(f.saturating_sub(5).max(FPS_FLOOR)),
                 };
             }
-            Lever::Upload => {
-                let next = match (l.upload, up) {
-                    (None, true) => None,
-                    (None, false) => Some(UPLOAD_TOP / 1.25),
-                    (Some(u), true) => Some(u as f64 * 1.25),
-                    (Some(u), false) => Some(u as f64 / 1.25),
-                };
-                l.upload = next
-                    .filter(|u| *u < UPLOAD_TOP)
-                    .map(|u| (u as u64).max(UPLOAD_FLOOR));
-            }
+            Lever::Upload => l.upload = rate_step(l.upload, up),
+            Lever::Download => l.download = rate_step(l.download, up),
             Lever::CardPower | Lever::CardClock => {}
         }
         l
@@ -226,11 +236,11 @@ impl Conn {
     }
 
     /// A lever let go at a place.
-    fn release(&mut self, lever: Lever, key: &str, at: f32, floor: u32) {
+    fn release(&mut self, lever: Lever, key: &str, at: f32) {
         if matches!(lever, Lever::CardPower | Lever::CardClock) {
             self.set_card(lever, card_index(at, self.card_count(lever).1));
         } else {
-            let next = self.moved(lever, at, self.limits(key), floor);
+            let next = self.moved(lever, at, self.limits(key));
             self.propose(key, next);
         }
     }
@@ -244,11 +254,6 @@ impl Conn {
         flat: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let floor = if key == OTHERS {
-            OTHERS_CPU_FLOOR
-        } else {
-            CPU_FLOOR
-        };
         let entity = cx.entity();
         let key_owned = key.to_owned();
         canvas(
@@ -298,7 +303,7 @@ impl Conn {
                             && l == lever
                         {
                             this.drag = None;
-                            this.release(lever, &key, at, floor);
+                            this.release(lever, &key, at);
                             cx.notify();
                         }
                     });
@@ -322,43 +327,24 @@ impl Conn {
             Lever::RamTotal => l.ram_total.map_or_else(none, gigabytes),
             Lever::Frames => l.fps.map_or_else(none, |f| format!("{f} fps")),
             Lever::Gpu => l.gpu_cap.map_or_else(none, |c| format!("{c}%")),
-            Lever::Upload => l.upload.map_or_else(none, |u| {
-                let (v, unit) = net_rate(u);
-                format!("{v} {unit}")
-            }),
+            Lever::Upload | Lever::Download => {
+                let cap = if lever == Lever::Upload {
+                    l.upload
+                } else {
+                    l.download
+                };
+                cap.map_or_else(none, |u| {
+                    let (v, unit) = net_rate(u);
+                    format!("{v} {unit}")
+                })
+            }
         }
-    }
-
-    fn badge(&self, level: &'static str) -> AnyElement {
-        let t = self.theme;
-        let (name, ink): (&str, Rgba) = match level {
-            "Danger" => ("flame", t.bad),
-            "Caution" => ("alert", t.acct),
-            _ => ("shield", t.ok),
-        };
-        div()
-            .flex_rtl()
-            .items_center()
-            .gap(px(4.))
-            .h(px(20.))
-            .px(px(8.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(ink)
-            .child(icon(name, 11., ink))
-            .child(strong(level, 11., ink))
-            .into_any_element()
     }
 
     /// The limits as they would be where the pointer holds the lever.
     fn shown(&self, lever: Lever, key: &str) -> Limits {
-        let floor = if key == OTHERS {
-            OTHERS_CPU_FLOOR
-        } else {
-            CPU_FLOOR
-        };
         match self.drag {
-            Some((l, at)) if l == lever => self.moved(lever, at, self.limits(key), floor),
+            Some((l, at)) if l == lever => self.moved(lever, at, self.limits(key)),
             _ => self.limits(key),
         }
     }
@@ -433,12 +419,7 @@ impl Conn {
                             "down" | "left" => false,
                             _ => return,
                         };
-                        let floor = if owned == OTHERS {
-                            OTHERS_CPU_FLOOR
-                        } else {
-                            CPU_FLOOR
-                        };
-                        let next = this.stepped(lever, up, this.limits(&owned), floor);
+                        let next = this.stepped(lever, up, this.limits(&owned));
                         this.propose(&owned, next);
                         cx.stop_propagation();
                         cx.notify();
@@ -451,31 +432,10 @@ impl Conn {
 
     fn lever(&self, lever: Lever, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let (name, glyph, level, note) = match lever {
-            Lever::Cpu => (
-                "CPU limit",
-                "cpu",
-                "Caution",
-                "Share of the whole PC. Low values stutter.",
-            ),
-            Lever::Frames => (
-                "Frame cap",
-                "film",
-                "Caution",
-                "NVIDIA only. Restart the app after.",
-            ),
-            Lever::Gpu => (
-                "GPU limit",
-                "gpu",
-                "Caution",
-                "Pauses the app in short bursts. It stutters.",
-            ),
-            _ => (
-                "Upload cap",
-                "upload",
-                "Safe",
-                "Only connections opened after you set it.",
-            ),
+        let (name, glyph, note) = match lever {
+            Lever::Cpu => ("CPU limit", "cpu", "Share of the whole PC."),
+            Lever::Frames => ("Frame cap", "film", "NVIDIA only. Restart the app after."),
+            _ => ("GPU limit", "gpu", "Pauses the app in short bursts."),
         };
         let shown = self.shown(lever, key);
         let off = self.position(lever, &shown) >= 0.995;
@@ -501,7 +461,6 @@ impl Conn {
                 22.,
                 if off { t.t3 } else { t.t1 },
             ))
-            .child(self.badge(level))
             .child(
                 self.track(lever, key, glyph, enabled, 56., cx)
                     .bg(t.well)
@@ -520,21 +479,38 @@ impl Conn {
     /// One lever for memory, with a handle for what is kept, what may stay
     /// loaded and what may be reserved, all on one scale.
     fn ram_lever(&self, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        const LANE: f32 = 64.0;
-        let t = self.theme;
         let mut handles = vec![
             (Lever::RamKeep, "Keep in RAM", "Taken from other apps."),
-            (Lever::RamLoaded, "In use", "Whole app. It gets slower."),
-            (
-                Lever::RamTotal,
-                "Total",
-                "Whole app stops growing. It can crash.",
-            ),
+            (Lever::RamLoaded, "In use", "Whole app."),
+            (Lever::RamTotal, "Total", "Whole app stops growing."),
         ];
         // Keeping is for one app only.
         if key == OTHERS {
             handles.remove(0);
         }
+        self.joined(("RAM", "ram", 210.), handles, key, enabled, cx)
+    }
+
+    /// One control for the network, with a handle for each way.
+    fn internet_lever(&self, key: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let handles = vec![
+            (Lever::Upload, "Upload", "New connections only."),
+            (Lever::Download, "Download", "Pauses the app. Approximate."),
+        ];
+        self.joined(("Internet", "net", 150.), handles, key, enabled, cx)
+    }
+
+    /// One lever with several handles.
+    fn joined(
+        &self,
+        (title, glyph, width): (&'static str, &'static str, f32),
+        handles: Vec<(Lever, &'static str, &'static str)>,
+        key: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        const LANE: f32 = 64.0;
+        let t = self.theme;
         let cell = || {
             div()
                 .w(px(LANE))
@@ -550,7 +526,7 @@ impl Conn {
             .bg(t.well)
             .border_1()
             .border_color(t.line);
-        let mut notes = div().flex_rtl().flex_col().w(px(210.)).gap(px(2.));
+        let mut notes = div().flex_rtl().flex_col().w(px(width)).gap(px(2.));
         for (lever, name, note) in handles {
             let shown = self.shown(lever, key);
             let value = self.lever_value(lever, &shown);
@@ -560,7 +536,7 @@ impl Conn {
                     .child(strong(value, 13.5, if off { t.t3 } else { t.t1 }))
                     .child(text(name, 11., t.t2)),
             );
-            lanes = lanes.child(self.track(lever, key, "ram", enabled, LANE, cx));
+            lanes = lanes.child(self.track(lever, key, glyph, enabled, LANE, cx));
             let words = format!(
                 "{}: {}",
                 super::lang::tr(name.into()),
@@ -581,9 +557,8 @@ impl Conn {
                     .flex_rtl()
                     .items_center()
                     .gap(px(7.))
-                    .child(icon("ram", 15., t.acct))
-                    .child(strong("RAM", 13.5, t.t1))
-                    .child(self.badge("Danger")),
+                    .child(icon(glyph, 15., t.acct))
+                    .child(strong(title, 13.5, t.t1)),
             )
             .child(values)
             .child(lanes)
@@ -994,7 +969,6 @@ impl Conn {
             })
             .collect();
 
-        // A protected game can be measured too: only the others are changed.
         let checkable = key != OTHERS && self.reading.gpu.is_some() && self.app(key).is_some();
         let owned_key = key.to_owned();
 
@@ -1079,7 +1053,7 @@ impl Conn {
                         .h(px(32.))
                         .px(px(12.))
                         .on_press(cx.listener(move |this, _, _, cx| {
-                            this.dialog = Some(Dialog::GameCheck {
+                            this.act(Dialog::GameCheck {
                                 key: owned_key.clone(),
                             });
                             cx.notify();
@@ -1178,9 +1152,7 @@ impl Conn {
             .into_iter()
             .map(|a| {
                 let summary = self.limits(&a.key).summary();
-                let sub = if a.kind == Kind::Game && self.locked(a) {
-                    "Protected game".to_owned()
-                } else if summary.is_empty() {
+                let sub = if summary.is_empty() {
                     "Neutral".to_owned()
                 } else {
                     summary
@@ -1389,7 +1361,6 @@ impl Conn {
         let app = self.app(&key);
         let is_others = key == OTHERS;
         let kind = app.map_or(Kind::App, |a| a.kind);
-        let overridden = app.is_some_and(|a| self.overridden(a));
         let enabled = is_others || app.is_some_and(|a| !self.locked(a));
         let name = self.name_of(&key);
         let detail = match app {
@@ -1440,7 +1411,7 @@ impl Conn {
                             this.notice =
                                 Some("No other program is using the graphics card.".to_owned());
                         } else {
-                            this.dialog = Some(Dialog::CloseGpu(apps));
+                            this.act(Dialog::CloseGpu(apps));
                         }
                         cx.notify();
                     }),
@@ -1449,9 +1420,8 @@ impl Conn {
         }
         if !is_others && app.is_some() {
             if enabled {
-                // A protected game is never paused.
                 header = header
-                    .children((!overridden).then(|| {
+                    .child(
                         button(
                             &t,
                             "pause",
@@ -1464,22 +1434,22 @@ impl Conn {
                             next.paused = !next.paused;
                             this.propose(&pause_key, next);
                             cx.notify();
-                        }))
-                    }))
+                        })),
+                    )
                     .child(
                         button(&t, "close", "x_box", "Close app", Look::Quiet).on_press(
                             cx.listener(move |this, _, _, cx| {
-                                this.ask_close(&close_key);
+                                this.close_app(&close_key);
                                 cx.notify();
                             }),
                         ),
                     );
             }
-            if enabled || kind == Kind::Game {
+            if enabled {
                 header = header.child(
                     button(&t, "give-all", "bolt", "Give all", Look::Main).on_press(cx.listener(
                         move |this, _, _, cx| {
-                            this.ask_give_all(&give_key);
+                            this.give_all(&give_key);
                             cx.notify();
                         },
                     )),
@@ -1489,11 +1459,6 @@ impl Conn {
 
         let warning = if !enabled && app.is_some() {
             Some(("lock", kind.why_locked()))
-        } else if overridden {
-            Some((
-                "alert",
-                "Anti-cheat ignored: your account can be banned. No pause or GPU limit.",
-            ))
         } else if key == "hd-player.exe" {
             Some((
                 "alert",
@@ -1552,7 +1517,7 @@ impl Conn {
                             .h(px(32.))
                             .px(px(12.))
                             .on_press(cx.listener(move |this, _, _, cx| {
-                                this.dialog = Some(Dialog::FpsCheck { key: asked.clone() });
+                                this.act(Dialog::FpsCheck { key: asked.clone() });
                                 cx.notify();
                             })),
                     ),
@@ -1572,28 +1537,7 @@ impl Conn {
                     .border_color(t.acc)
                     .bg(t.well)
                     .child(icon(glyph, 17., t.acct))
-                    .child(text(words, 13., t.t1).flex_1().min_w_0().truncate())
-                    .children((kind == Kind::Game).then(|| {
-                        let asked = key.clone();
-                        let words = if overridden {
-                            "Stop ignoring"
-                        } else {
-                            "Ignore anti-cheat"
-                        };
-                        button(&t, "anti-cheat", "shield", words, Look::Quiet)
-                            .flex_none()
-                            .h(px(30.))
-                            .px(px(12.))
-                            .on_press(cx.listener(move |this, _, _, cx| {
-                                if overridden {
-                                    this.respect_anti_cheat(&asked);
-                                } else {
-                                    this.dialog =
-                                        Some(Dialog::IgnoreAntiCheat { key: asked.clone() });
-                                }
-                                cx.notify();
-                            }))
-                    })),
+                    .child(text(words, 13., t.t1).flex_1().min_w_0().truncate()),
             );
         }
         for words in self.blocked.get(&key).into_iter().flatten() {
@@ -1636,18 +1580,16 @@ impl Conn {
                     .child(text(words.clone(), 13., t.t1).flex_1().min_w_0()),
             );
         }
-        let mut levers = [Lever::Cpu, Lever::Gpu, Lever::Frames, Lever::Upload]
+        let mut levers = [Lever::Cpu, Lever::Gpu, Lever::Frames]
             .map(|l| {
                 // A frame cap is set per program file, so it has no shared form.
-                let on = enabled
-                && !(is_others && l == Lever::Frames)
-                // A protected game is never paused, which this limit does.
-                && !(kind == Kind::Game && l == Lever::Gpu);
+                let on = enabled && !(is_others && l == Lever::Frames);
                 self.lever(l, &key, on, cx)
             })
             .into_iter()
             .collect::<Vec<_>>();
         levers.insert(2, self.ram_lever(&key, enabled, cx));
+        levers.push(self.internet_lever(&key, enabled, cx));
         center = center
             .child(
                 card(&t)
@@ -1686,9 +1628,9 @@ mod tests {
         assert_eq!(gpu_percent(1.0), None);
         assert_eq!(gpu_step(Some(50), true), Some(51));
         assert_eq!(gpu_step(Some(50), false), Some(49));
-        assert_eq!(gpu_step(Some(95), true), None);
-        assert_eq!(gpu_step(None, false), Some(95));
-        assert_eq!(gpu_step(Some(10), false), Some(10));
+        assert_eq!(gpu_step(Some(99), true), None);
+        assert_eq!(gpu_step(None, false), Some(99));
+        assert_eq!(gpu_step(Some(1), false), Some(1));
     }
 
     #[test]

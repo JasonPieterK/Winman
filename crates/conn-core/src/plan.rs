@@ -93,7 +93,7 @@ pub fn owners(list: &[Member]) -> HashMap<u32, u32> {
 }
 
 /// The longest pause a graphics limit uses, in milliseconds.
-pub const MOST_PAUSE: f32 = 600.0;
+pub const MOST_PAUSE: f32 = 1500.0;
 
 /// How long to pause an app between `run` milliseconds of running, given what
 /// it `used` of the card with the pause it had and what it may use.

@@ -81,7 +81,6 @@ struct Rig {
     apps: Vec<App>,
     refused: Vec<String>,
     status: BTreeMap<String, Vec<(bool, String)>>,
-    released: Option<String>,
     /// Readings of Conn's own that lagged.
     slow: Vec<String>,
     /// The hardware readings, as last sent.
@@ -155,11 +154,10 @@ fn pass_if(good: bool) -> Verdict {
 }
 
 impl Rig {
-    /// Let time pass, keeping the worker and its hang guard fed.
+    /// Let time pass, reading what the worker says.
     fn wait(&mut self, time: Duration) {
         let end = Instant::now() + time;
         loop {
-            let _ = self.commands.send(Command::Heartbeat);
             while let Ok(event) = self.events.try_recv() {
                 match event {
                     Event::Sample { reading, apps } => {
@@ -171,7 +169,6 @@ impl Rig {
                     Event::Sensor(sensor) => self.seen.sensor = Some(sensor),
                     Event::Refused(words) => self.refused.extend(words),
                     Event::GpuStatus(status) => self.status = status,
-                    Event::Cleared(why) => self.released = Some(why),
                     Event::Notice(words) if words.starts_with("one reading") => {
                         self.slow.push(words);
                     }
@@ -704,7 +701,6 @@ fn gpu_priority(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
 /// A graphics limit on one app, then the same with Conn killed while it holds.
 fn gpu_limit(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
     const NAME: &str = "GPU limit (one app)";
-    const KILLED: &str = "GPU limit after Conn is killed";
     let (mut load, _) = gpu.renderer(rig, "conn-load-limit.exe", 40)?;
     rig.calibrate(&mut load)?;
     let free = rig.frames(&mut load, 5)?;
@@ -740,31 +736,6 @@ fn gpu_limit(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
     };
     rig.report.result(NAME, verdict, &detail);
 
-    let mut holder = Program::new(std::env::current_exe()?)
-        .args(["--selftest-hold", &load.key, "gpu"])
-        .env("CONN_DATA", rig.folder.join("hold-gpu"))
-        .stdout(Stdio::piped())
-        .creation_flags(NO_WINDOW)
-        .spawn()?;
-    let lines = read_lines(&mut holder)?;
-    let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end && lines.try_recv().is_err() {
-        rig.wait(Duration::from_millis(100));
-    }
-    rig.frames(&mut load, 8)?;
-    let held = rig.frames(&mut load, 5)?;
-    holder.kill()?;
-    let _ = holder.wait();
-    rig.seconds(4);
-    let after = rig.frames(&mut load, 4)?;
-    let detail = format!("{free:.0} fps free, {held:.0} held, {after:.0} after Conn was killed");
-    let verdict = if held >= free * 0.7 {
-        // The limit did not bite, so this shows nothing about undoing it.
-        Verdict::CannotTest
-    } else {
-        pass_if(after > free * 0.8)
-    };
-    rig.report.result(KILLED, verdict, &detail);
     Ok(())
 }
 
@@ -1028,104 +999,6 @@ fn card_choice(rig: &mut Rig, gpu: &Graphics) -> io::Result<()> {
     Ok(())
 }
 
-/// Conn is killed, or freezes, with a limit on. Its hang guard has to take the
-/// limit off.
-fn lost(rig: &mut Rig, frozen: bool) -> io::Result<()> {
-    let name = if frozen {
-        "Restore when Conn hangs"
-    } else {
-        "Restore when Conn is killed"
-    };
-    let threads = cores().to_string();
-    let (burn, _) = rig.load("conn-load-kill.exe", &["cpu", &threads])?;
-    rig.seconds(3);
-    let (before, _) = rig.use_of(&burn);
-    let mut holder = Program::new(std::env::current_exe()?)
-        .args(["--selftest-hold", &burn.key])
-        .env("CONN_DATA", rig.folder.join("hold"))
-        .stdout(Stdio::piped())
-        .creation_flags(NO_WINDOW)
-        .spawn()?;
-    let lines = read_lines(&mut holder)?;
-    let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end && lines.try_recv().is_err() {
-        rig.wait(Duration::from_millis(100));
-    }
-    rig.seconds(3);
-    let (capped, _) = rig.use_of(&burn);
-    if frozen {
-        // Every thread stops, so no more beats reach the guard.
-        process::set_paused(holder.as_handle(), true).map_err(io::Error::other)?;
-        rig.seconds(8);
-    } else {
-        holder.kill()?;
-        let _ = holder.wait();
-        rig.seconds(5);
-    }
-    let (after, _) = rig.use_of(&burn);
-    if frozen {
-        let _ = holder.kill();
-        let _ = holder.wait();
-    }
-    let happened = if frozen { "froze" } else { "was killed" };
-    let detail =
-        format!("{before:.0}% used, {capped:.0}% limited, {after:.0}% after Conn {happened}");
-    if before < 40.0 {
-        rig.report.result(name, Verdict::CannotTest, &detail);
-    } else {
-        rig.report.result(
-            name,
-            pass_if(capped < 33.0 && after > before * 0.7),
-            &detail,
-        );
-    }
-    Ok(())
-}
-
-/// The second Conn of [`lost`]: hold one limit until it is killed.
-pub fn hold(key: &str, what: &str) {
-    crate::sys::run_ahead();
-    let (send, events) = futures::channel::mpsc::unbounded();
-    let commands = worker::start(false, send);
-    let mut rig = Rig {
-        commands,
-        events,
-        folder: std::env::temp_dir(),
-        apps: Vec::new(),
-        refused: Vec::new(),
-        status: BTreeMap::new(),
-        released: None,
-        slow: Vec::new(),
-        seen: Seen::default(),
-        report: Report {
-            file: None,
-            passed: 0,
-            failed: 0,
-            untested: 0,
-        },
-    };
-    rig.seconds(3);
-    let limits = if what == "gpu" {
-        Limits {
-            gpu_cap: Some(10),
-            ..Limits::default()
-        }
-    } else {
-        Limits {
-            cpu: 25,
-            ..Limits::default()
-        }
-    };
-    let _ = rig.commands.send(Command::Want {
-        wanted: BTreeMap::from([(key.to_owned(), limits)]),
-        chosen: Vec::new(),
-    });
-    rig.seconds(2);
-    rig.report.line("held");
-    // The test kills this long before the time is up.
-    rig.seconds(90);
-}
-
 /// Read what only this PC's own hardware can answer. A reading that is not
 /// there is not a failure: not every board or driver gives each one.
 fn hardware(rig: &mut Rig) -> io::Result<()> {
@@ -1355,13 +1228,10 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
         apps: Vec::new(),
         refused: Vec::new(),
         status: BTreeMap::new(),
-        released: None,
         slow: Vec::new(),
         seen: Seen::default(),
         report,
     };
-    // The loads are busy on purpose; that is not a hang.
-    let _ = rig.commands.send(Command::Guard(false));
     rig.seconds(3);
     // Ask a load which card Windows would give it.
     let card = match rig.load("conn-load-card.exe", &["card", "hags"]) {
@@ -1392,17 +1262,15 @@ fn run_all(report: Report, folder: &Path, software: bool) -> u32 {
         card_choice(rig, &gpu)
     });
     check(&mut rig, "Browser", browser);
-    check(&mut rig, "Restore", |rig| lost(rig, false));
-    // The second Conn keeps its own hang guard on.
-    check(&mut rig, "Hang", |rig| lost(rig, true));
     check(&mut rig, "Hardware", hardware);
     rig.all_off();
-    let leftover = engine::has_saved_caps() || rig.released.is_some();
-    let detail = match &rig.released {
-        Some(why) => format!("the hang guard stepped in: {why}"),
-        None if leftover => "a frame cap is still on the list".to_owned(),
-        None => "no saved change is left".to_owned(),
-    };
+    let leftover = engine::has_saved_caps();
+    let detail = if leftover {
+        "a frame cap is still on the list"
+    } else {
+        "no saved change is left"
+    }
+    .to_owned();
     rig.report.result("ALL OFF", pass_if(!leftover), &detail);
     let summary = format!(
         "{} passed, {} failed, {} not proven or not testable here.",
