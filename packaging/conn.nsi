@@ -71,6 +71,10 @@ Var SwitchData
 Var DeleteData
 Var Image
 Var Updating
+Var Motion
+Var Msg
+Var Dc
+Var Pen
 
 ; A length in the window, grown with the screen's scaling.
 !macro Scale VAR VALUE
@@ -169,6 +173,45 @@ Function ${UN}Progress
   ShowWindow $5 ${SW_HIDE}
   GetDlgItem $5 $0 1016
   ShowWindow $5 ${SW_HIDE}
+  StrCpy $Dialog $0
+  Call ${UN}SlideIn
+FunctionEnd
+
+; Reduced motion: 0 from SPI_GETCLIENTAREAANIMATION means no motion at all.
+Function ${UN}MotionCheck
+  StrCpy $Motion 1
+  System::Call "user32::SystemParametersInfoW(i 0x1042, i 0, *i .r0, i 0)"
+  ${If} $0 == 0
+    StrCpy $Motion 0
+  ${EndIf}
+  System::Alloc 48
+  Pop $Msg
+FunctionEnd
+
+; Keeps the message queue moving while a step waits.
+Function ${UN}PumpMessages
+  System::Call "user32::PeekMessageW(p $Msg, p 0, i 0, i 0, i 1) i .r0"
+  ${If} $0 <> 0
+    System::Call "user32::TranslateMessage(p $Msg)"
+    System::Call "user32::DispatchMessageW(p $Msg)"
+  ${EndIf}
+FunctionEnd
+
+; The page slides in from the right, 200 ms, ease-out. 20 steps of 10 ms.
+Function ${UN}SlideIn
+  ${If} $Motion != 1
+    Return
+  ${EndIf}
+  !insertmacro Scale $R8 40
+  ${For} $R9 1 20
+    IntOp $R7 20 - $R9
+    IntOp $R6 $R7 * $R7
+    IntOp $R6 $R6 * $R8
+    IntOp $R6 $R6 / 400
+    System::Call "user32::SetWindowPos(p $Dialog, p 0, i $R6, i 0, i 0, i 0, i 0x55)"
+    Call ${UN}PumpMessages
+    Sleep 10
+  ${Next}
 FunctionEnd
 !macroend
 
@@ -289,8 +332,59 @@ Function ToggleDesktop
   !insertmacro Toggle $SwitchDesktop $WantDesktop
 FunctionEnd
 
+; The check mark draws in along two strokes, 400 ms in total.
+Function DrawCheck
+  System::Call "user32::GetDC(p $Dialog) p .r0"
+  StrCpy $Dc $0
+  !insertmacro Scale $R8 3
+  System::Call "gdi32::CreatePen(i 0, i $R8, i 0x4aa5ff) p .r0"
+  StrCpy $Pen $0
+  System::Call "gdi32::SelectObject(p $Dc, p $Pen)"
+  !insertmacro Scale $R0 262
+  !insertmacro Scale $R1 234
+  !insertmacro Scale $R2 274
+  !insertmacro Scale $R3 246
+  !insertmacro Scale $R4 298
+  !insertmacro Scale $R5 222
+  System::Call "gdi32::MoveToEx(p $Dc, i $R0, i $R1, p 0)"
+  ${If} $Motion != 1
+    System::Call "gdi32::LineTo(p $Dc, i $R2, i $R3)"
+    System::Call "gdi32::LineTo(p $Dc, i $R4, i $R5)"
+  ${Else}
+    ${For} $R9 1 10
+      IntOp $R6 $R2 - $R0
+      IntOp $R6 $R6 * $R9
+      IntOp $R6 $R6 / 10
+      IntOp $R6 $R6 + $R0
+      IntOp $R7 $R3 - $R1
+      IntOp $R7 $R7 * $R9
+      IntOp $R7 $R7 / 10
+      IntOp $R7 $R7 + $R1
+      System::Call "gdi32::LineTo(p $Dc, i $R6, i $R7)"
+      Call PumpMessages
+      Sleep 20
+    ${Next}
+    ${For} $R9 1 10
+      IntOp $R6 $R4 - $R2
+      IntOp $R6 $R6 * $R9
+      IntOp $R6 $R6 / 10
+      IntOp $R6 $R6 + $R2
+      IntOp $R7 $R5 - $R3
+      IntOp $R7 $R7 * $R9
+      IntOp $R7 $R7 / 10
+      IntOp $R7 $R7 + $R3
+      System::Call "gdi32::LineTo(p $Dc, i $R6, i $R7)"
+      Call PumpMessages
+      Sleep 20
+    ${Next}
+  ${EndIf}
+  System::Call "user32::ReleaseDC(p $Dialog, p $Dc)"
+  System::Call "gdi32::DeleteObject(p $Pen)"
+FunctionEnd
+
 Function Welcome
   !insertmacro Page "Conn" "A task manager with per-app controls"
+  Call SlideIn
   !insertmacro Words "Open Conn when I sign in" $BodyFont ${TEXT} 160 238 200 26 ${LEFT}
   !insertmacro Picture $SwitchSignIn "off" 356 236 44 24
   ${NSD_OnClick} $SwitchSignIn ToggleSignIn
@@ -311,6 +405,8 @@ Function Done
   ${NSD_OnClick} $0 OpenConn
   !insertmacro Picture $0 "done" 160 318 240 44
   ${NSD_OnClick} $0 Next
+  Call SlideIn
+  Call DrawCheck
   nsDialogs::Show
 FunctionEnd
 
@@ -340,6 +436,7 @@ Function .onInit
   ${EndIf}
   ${IfNot} ${Silent}
     Call Setup
+    Call MotionCheck
   ${EndIf}
 FunctionEnd
 
@@ -452,6 +549,7 @@ Function un.onInit
   StrCpy $DeleteData 0
   ${IfNot} ${Silent}
     Call un.Setup
+    Call un.MotionCheck
   ${EndIf}
 FunctionEnd
 
