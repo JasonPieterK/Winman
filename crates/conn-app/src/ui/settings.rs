@@ -197,23 +197,6 @@ impl Conn {
             },
             cx,
         );
-        let critical = self.segments(
-            "set-critical",
-            &["Off", "90%", "95%", "99%"],
-            match self.settings.warn_critical {
-                90 => 1,
-                95 => 2,
-                99 => 3,
-                _ => 0,
-            },
-            52.,
-            true,
-            |this, i| {
-                this.settings.warn_critical = [0, 90, 95, 99][i.min(3)];
-                this.store_settings();
-            },
-            cx,
-        );
         let see = self.segments(
             "set-mini-see",
             &["100%", "80%", "60%", "40%"],
@@ -524,48 +507,6 @@ impl Conn {
             },
             cx,
         );
-        const LEVELS: [u32; 3] = [80, 90, 95];
-        const HOLDS: [u32; 3] = [15, 30, 60];
-        let at = |list: [u32; 3], value: u32| list.iter().position(|v| *v == value).unwrap_or(1);
-        let warn_cpu = self.segments(
-            "set-warn-cpu",
-            &["80%", "90%", "95%"],
-            at(LEVELS, self.settings.warn_cpu),
-            56.,
-            true,
-            |this, i| {
-                this.settings.warn_cpu = LEVELS[i];
-                this.apply_warnings();
-                this.store_settings();
-            },
-            cx,
-        );
-        let warn_ram = self.segments(
-            "set-warn-ram",
-            &["80%", "90%", "95%"],
-            at(LEVELS, self.settings.warn_ram),
-            56.,
-            true,
-            |this, i| {
-                this.settings.warn_ram = LEVELS[i];
-                this.apply_warnings();
-                this.store_settings();
-            },
-            cx,
-        );
-        let warn_hold = self.segments(
-            "set-warn-hold",
-            &["15 s", "30 s", "60 s"],
-            at(HOLDS, self.settings.warn_hold),
-            56.,
-            true,
-            |this, i| {
-                this.settings.warn_hold = HOLDS[i];
-                this.apply_warnings();
-                this.store_settings();
-            },
-            cx,
-        );
         let keys = button(
             &t,
             "set-keys",
@@ -595,15 +536,6 @@ impl Conn {
             |this, i| {
                 this.settings.bits = i == 1;
                 this.apply_units();
-            },
-            cx,
-        );
-        let alerts = self.on_off(
-            "set-alerts",
-            self.settings.alerts,
-            |this, on| {
-                this.settings.alerts = on;
-                this.store_settings();
             },
             cx,
         );
@@ -1096,12 +1028,6 @@ impl Conn {
             .child(self.setting("down", "Read in the tray", "Seconds between.", tray_pace))
             .child(self.setting("down", "Read minimized", "Seconds between.", min_pace))
             .child(self.setting(
-                "alert",
-                "Warn when nearly full",
-                "A Windows notice when CPU or memory stays high.",
-                alerts,
-            ))
-            .child(self.setting(
                 "cpu",
                 "Choose cores with CPU Sets",
                 "A preference Windows may overrule. Off holds programs to their cores.",
@@ -1114,30 +1040,6 @@ impl Conn {
                 hotkey,
             ))
             .child(self.setting("bolt", "Which keys", "Click, then press them.", keys))
-            .child(self.setting(
-                "alert",
-                "Critical at",
-                "A red icon and a second notice.",
-                critical,
-            ))
-            .child(self.setting(
-                "alert",
-                "Warn for CPU at",
-                "Nearly full means this.",
-                warn_cpu,
-            ))
-            .child(self.setting(
-                "alert",
-                "Warn for memory at",
-                "Nearly full means this.",
-                warn_ram,
-            ))
-            .child(self.setting(
-                "hourglass",
-                "After",
-                "How long it must stay there.",
-                warn_hold,
-            ))
             .child(self.setting("history", "Full reading every", "Longer uses less.", every))
             .child(self.setting("disk", "Sizes", "1 GB as 1024 MB or 1000 MB.", sizes))
             .child(self.setting("net", "Network speed", "In bytes or bits.", speeds));
@@ -1561,7 +1463,7 @@ impl Conn {
                     .gap(px(12.))
                     .children(self.wanted("window colour color theme dark light close tray sign in start top open page text size graphs motion tint heat icon clock").then_some(window))
                     .children(self.wanted("language bahasa translate words").then_some(language))
-                    .children(self.wanted("monitoring monitor warn alert keys shortcut hotkey refresh units memory processor warning").then_some(readings))
+                    .children(self.wanted("monitoring monitor keys shortcut hotkey refresh units memory processor").then_some(readings))
                     .children(self.wanted("update updates version beta release").then_some(updates)),
             )
             .child(

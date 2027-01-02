@@ -178,6 +178,8 @@ pub enum Event {
     Sample {
         reading: Reading,
         apps: Vec<App>,
+        /// Each app's part of CPU, GPU, RAM, GPU memory, disk and network.
+        parts: Box<[Parts; 6]>,
     },
     /// The totals alone, several times a second, and when they were read.
     Pulse {
@@ -348,13 +350,31 @@ fn next(inbox: &Receiver<Command>, due: Instant) -> Result<Option<Command>, ()> 
     }
 }
 
+fn demo_parts(reading: &Reading, apps: &[App]) -> Box<[Parts; 6]> {
+    let moved = crate::demo::net_use();
+    Box::new(app_parts(
+        reading,
+        apps,
+        |a| a.ram / 8,
+        |a| {
+            moved
+                .get(&a.key)
+                .map_or(0.0, |t| (t.sent + t.received) as f64)
+        },
+    ))
+}
+
 fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
     let send = |e| events.unbounded_send(e).is_ok();
     send(Event::Gpu(Some("GeForce GTX 1080 Ti".to_owned())));
     // A full minute of past readings, so the graphs start filled.
     for tick in 0..60 {
         let (reading, apps) = crate::demo::sample(tick);
-        send(Event::Sample { reading, apps });
+        send(Event::Sample {
+            parts: demo_parts(&reading, &apps),
+            reading,
+            apps,
+        });
         send(Event::Machine(Box::new(crate::demo::machine(tick))));
     }
     send(Event::History(crate::demo::history(now())));
@@ -534,7 +554,12 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                     send(Event::Machine(Box::new(crate::demo::machine(tick))));
                 }
                 tick += 1;
-                if !send(Event::Sample { reading, apps }) {
+                let parts = demo_parts(&reading, &apps);
+                if !send(Event::Sample {
+                    reading,
+                    apps,
+                    parts,
+                }) {
                     return;
                 }
             }
@@ -571,6 +596,32 @@ fn biggest(apps: &[App], least: f64, of: impl Fn(&App) -> f64) -> Vec<(Arc<str>,
         .collect()
 }
 
+/// One reading's parts: app names and values in the reading's own unit.
+pub type Parts = Vec<(Arc<str>, f32)>;
+
+/// Each app big enough to see, for CPU, GPU, RAM, GPU memory, disk and network.
+fn app_parts(
+    reading: &Reading,
+    apps: &[App],
+    vram: impl Fn(&App) -> u64,
+    net: impl Fn(&App) -> f64,
+) -> [Parts; 6] {
+    // One hundredth of a graph's height.
+    let hundredth = |total: u64, least: f64| (total as f64 / 100.0).max(least);
+    [
+        biggest(apps, 0.5, |a| f64::from(a.cpu)),
+        biggest(apps, 0.5, |a| f64::from(a.gpu.unwrap_or(0.0))),
+        biggest(apps, hundredth(reading.ram_total, 1.0), |a| a.ram as f64),
+        biggest(
+            apps,
+            hundredth(reading.vram.unwrap_or(0), 1_048_576.0),
+            |a| vram(a) as f64,
+        ),
+        biggest(apps, hundredth(reading.disk, 10_000.0), |a| a.disk as f64),
+        biggest(apps, hundredth(reading.net, 1_000.0), net),
+    ]
+}
+
 /// `vram` and `net` give one app's graphics memory and network bytes a second.
 fn record(
     time: u64,
@@ -597,13 +648,10 @@ fn record(
             .take(top)
             .map(|a| (history::intern(&a.name), a.cpu))
             .collect(),
-        by_app: [
-            biggest(apps, 0.5, |a| f64::from(a.gpu.unwrap_or(0.0))),
-            biggest(apps, 1.0, |a| a.ram as f64),
-            biggest(apps, 1_048_576.0, |a| vram(a) as f64),
-            biggest(apps, 10_000.0, |a| a.disk as f64),
-            biggest(apps, 1_000.0, net),
-        ],
+        by_app: {
+            let [_, gpu, ram, vram, disk, net] = app_parts(reading, apps, vram, net);
+            [gpu, ram, vram, disk, net]
+        },
     }
 }
 
@@ -1124,12 +1172,15 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                 // Each app's network bytes, for the history. Without the rights
                 // for a trace of our own, only while a page asks.
                 let shown = matches!(watch, Watch::Network | Watch::Processes);
+                let mut net_now: HashMap<String, f64> = HashMap::new();
                 if shown || (elevated && !trace_failed) {
                     let used = network.read(elevated, &apps);
                     trace_failed = used.is_err();
                     if let Ok(used) = &used {
                         for (key, t) in used {
                             *moved_by.entry(key.clone()).or_default() += t.sent + t.received;
+                            net_now
+                                .insert(key.clone(), (t.sent + t.received) as f64 / every as f64);
                         }
                     }
                     if shown {
@@ -1213,9 +1264,16 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                 if !icons.is_empty() {
                     send(Event::Icons(icons));
                 }
+                let parts = Box::new(app_parts(
+                    &reading,
+                    &apps,
+                    |a| sampler.vram_of(a),
+                    |a| net_now.get(&a.key).copied().unwrap_or(0.0),
+                ));
                 if !send(Event::Sample {
                     reading,
                     apps: apps.clone(),
+                    parts,
                 }) {
                     break;
                 }

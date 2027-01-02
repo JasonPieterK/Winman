@@ -160,7 +160,7 @@ impl Rig {
         loop {
             while let Ok(event) = self.events.try_recv() {
                 match event {
-                    Event::Sample { reading, apps } => {
+                    Event::Sample { reading, apps, .. } => {
                         self.apps = apps;
                         self.seen.temperature = reading.cpu_temperature;
                     }

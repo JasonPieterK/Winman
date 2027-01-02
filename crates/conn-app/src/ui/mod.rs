@@ -14,6 +14,7 @@ mod perf;
 mod processes;
 mod services;
 mod settings;
+mod stack;
 mod startup;
 mod strip;
 mod table;
@@ -206,10 +207,10 @@ pub enum Menu {
 }
 
 /// One second of history. Shares are of the whole PC, 0..1.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct Point {
-    /// Per metric: chosen apps, other apps, Windows.
-    pub split: [[f32; 3]; 6],
+    /// Per metric: each app's part.
+    pub parts: std::rc::Rc<[stack::Parts; 6]>,
     /// Per metric: the total in its own unit.
     pub total: [f64; 6],
 }
@@ -391,8 +392,6 @@ pub struct Conn {
     service_scroll: gpui::UniformListScrollHandle,
     /// The history's side panel lists the whole range, not one moment.
     range_view: bool,
-    /// Above the critical level now.
-    critical: bool,
     /// Where the running block of the icon is.
     #[cfg_attr(not(windows), allow(dead_code))]
     runner: usize,
@@ -449,7 +448,6 @@ pub struct Conn {
     pace: u32,
     /// The taskbar monitor's look changed and its windows must be reopened.
     pub strips_changed: bool,
-    alerts: conn_core::alerts::Watcher,
     /// Where the window is now, to be remembered.
     bounds_now: Option<String>,
     check: Option<check::Check>,
@@ -702,7 +700,6 @@ impl Conn {
             width_drag: None,
             service_scroll: gpui::UniformListScrollHandle::new(),
             range_view: false,
-            critical: false,
             runner: 0,
             backdrop_changed: true,
             frosted: false,
@@ -744,7 +741,6 @@ impl Conn {
             strips: Vec::new(),
             pace: 0,
             strips_changed: false,
-            alerts: Default::default(),
             bounds_now: None,
             sensor: Sensor::Off,
             update: updater::State::Idle,
@@ -799,7 +795,6 @@ impl Conn {
         widgets::set_text_size(this.settings.text_size);
         theme::set_motion(!this.settings.no_motion);
         this.apply_language();
-        this.apply_warnings();
         this.send(Command::Rate(this.settings.every.max(1)));
         #[cfg(windows)]
         if !this.demo && this.settings.hotkey {
@@ -993,7 +988,11 @@ impl Conn {
                     cx.quit();
                 }
             }
-            Event::Sample { reading, apps } => self.sample(reading, apps),
+            Event::Sample {
+                reading,
+                apps,
+                parts,
+            } => self.sample(reading, apps, std::rc::Rc::from(parts)),
             Event::Pulse { pulse, at } => self.take_pulse(pulse, at),
             Event::Icons(icons) => self.icons.extend(icons),
             Event::Refused(list) => {
@@ -1067,21 +1066,16 @@ impl Conn {
         }
     }
 
-    fn sample(&mut self, reading: Reading, apps: Vec<PcApp>) {
-        let mut point = Point::default();
-        let ram_total = reading.ram_total.max(1) as f32;
-        for app in &apps {
-            let who = if self.chosen.contains(&app.key) {
-                0
-            } else if app.kind == Kind::Windows {
-                2
-            } else {
-                1
-            };
-            point.split[Metric::Cpu as usize][who] += app.cpu / 100.0;
-            point.split[Metric::Gpu as usize][who] += app.gpu.unwrap_or(0.0) / 100.0;
-            point.split[Metric::Ram as usize][who] += app.ram as f32 / ram_total;
-        }
+    fn sample(
+        &mut self,
+        reading: Reading,
+        apps: Vec<PcApp>,
+        parts: std::rc::Rc<[stack::Parts; 6]>,
+    ) {
+        let mut point = Point {
+            parts,
+            ..Point::default()
+        };
         point.total = [
             f64::from(reading.cpu),
             f64::from(reading.gpu.unwrap_or(0.0)),
@@ -1090,20 +1084,6 @@ impl Conn {
             reading.disk as f64,
             reading.net as f64,
         ];
-        // Scale the per app shares so that they add up to what Windows reports.
-        for metric in [Metric::Cpu, Metric::Gpu, Metric::Ram] {
-            let m = metric as usize;
-            let used = match metric {
-                Metric::Ram => point.total[m] as f32 / ram_total,
-                _ => point.total[m] as f32 / 100.0,
-            };
-            let sum: f32 = point.split[m].iter().sum();
-            if sum > 0.0 {
-                for share in &mut point.split[m] {
-                    *share *= used / sum;
-                }
-            }
-        }
         self.history.push_back(point);
         while self.history.len() > HISTORY {
             self.history.pop_front();
@@ -1140,7 +1120,7 @@ impl Conn {
         self.tween_from = Instant::now();
     }
 
-    /// Keep the icon's words up to date and warn when the PC stays full.
+    /// Keep the icon's words up to date.
     fn watch_load(&mut self) {
         #[cfg(windows)]
         if !self.demo {
@@ -1149,11 +1129,6 @@ impl Conn {
         // A copy of the two figures, so the icon can be drawn meanwhile.
         let r = self.reading.clone();
         let memory = r.ram as f32 / r.ram_total.max(1) as f32 * 100.0;
-        // A second limit, above the ordinary warning.
-        let worst = r.cpu.max(memory);
-        let limit = self.settings.warn_critical as f32;
-        let was = self.critical;
-        self.critical = limit > 0.0 && worst >= if was { limit - 5.0 } else { limit };
         #[cfg(windows)]
         if !self.demo {
             let busiest = self
@@ -1168,25 +1143,8 @@ impl Conn {
                 "Conn\nCPU {:.0}%  RAM {memory:.0}%{gpu}{busiest}",
                 r.cpu
             ));
-            if self.critical && !was {
-                crate::tray::notify(&format!(
-                    "Critical: CPU {:.0}%, memory {memory:.0}%.",
-                    r.cpu
-                ));
-            }
             let picture = self.tray_picture(memory);
             crate::tray::picture(picture);
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let warning = self.alerts.add(r.cpu, memory, now);
-        if let Some(words) = warning.filter(|_| self.settings.alerts) {
-            self.note(&words);
-            #[cfg(windows)]
-            if !self.demo {
-                crate::tray::notify(&words);
-            }
         }
     }
 
@@ -1194,11 +1152,7 @@ impl Conn {
     #[cfg(windows)]
     fn tray_picture(&mut self, memory: f32) -> Option<Vec<u8>> {
         use conn_core::trayart;
-        let colour = if self.critical {
-            (255, 60, 40)
-        } else {
-            (255, 163, 61)
-        };
+        let colour = (255, 163, 61);
         let cpu = self.reading.cpu;
         match self.settings.tray_look.as_str() {
             "CPU" => Some(trayart::number(cpu, colour)),
@@ -1219,10 +1173,8 @@ impl Conn {
                 self.runner += 1 + (cpu / 20.0) as usize;
                 Some(trayart::runner(self.runner, colour))
             }
-            // Conn's own picture, unless something is critical.
-            _ => self
-                .critical
-                .then(|| trayart::number(cpu.max(memory), colour)),
+            // Conn's own picture.
+            _ => None,
         }
     }
 
@@ -1305,17 +1257,6 @@ impl Conn {
             chosen => chosen.to_owned(),
         };
         lang::set(&code);
-    }
-
-    pub fn apply_warnings(&mut self) {
-        let s = &self.settings;
-        let or = |value: u32, usual: f32| if value == 0 { usual } else { value as f32 };
-        self.alerts.high_cpu = or(s.warn_cpu, conn_core::alerts::HIGH);
-        self.alerts.high_memory = or(s.warn_ram, conn_core::alerts::HIGH);
-        self.alerts.hold = match s.warn_hold {
-            0 => conn_core::alerts::HOLD,
-            n => u64::from(n),
-        };
     }
 
     fn note(&mut self, text: &str) {

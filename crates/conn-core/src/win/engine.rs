@@ -196,7 +196,7 @@ impl Engine {
                 None if chosen.contains(&app.key) => None,
                 None => others,
             };
-            let limits = limits.cloned().unwrap_or_default();
+            let limits = limits.cloned().unwrap_or_default().with_stops();
             if !limits.is_neutral() {
                 apps_wanted.insert(app.key.as_str(), (app, limits));
             }

@@ -1,6 +1,5 @@
 //! What Conn reads from the PC, what you may ask for, and how it is applied.
 
-pub mod alerts;
 pub mod board;
 pub mod classify;
 pub mod connections;

@@ -58,8 +58,9 @@ pub fn intern(text: &str) -> Arc<str> {
     new
 }
 
-/// The biggest apps noted for each reading in `by_app`.
-pub const PARTS: usize = 5;
+/// The most apps noted for each reading in `by_app`. Only apps big enough to
+/// see on a graph are noted, so most records stay far under it.
+pub const PARTS: usize = 30;
 
 /// Marks the pair that holds the power, among the app pairs.
 const WATTS: &str = "\u{1}W";

@@ -2,13 +2,14 @@
 
 use super::widgets::Mirror as _;
 use gpui::{
-    AnyElement, App, Bounds, Context, IntoElement, ParentElement, Pixels, Rgba, Styled, Window,
-    canvas, div, fill, prelude::*, px, relative,
+    AnyElement, App, Bounds, Context, IntoElement, ParentElement, Pixels, Styled, Window, canvas,
+    div, fill, prelude::*, px, relative,
 };
 
+use super::stack::{paint_layers, stacked};
 use super::theme::Theme;
 use super::widgets::{
-    Look, Press as _, area, button, card, icon, net_rate, paint_area, rate, strong, text, tile,
+    Look, Press as _, button, card, icon, net_rate, rate, strong, swatch, text, tile,
 };
 use super::{Conn, HISTORY, Metric, Page};
 
@@ -57,7 +58,7 @@ impl Conn {
         let t = self.theme;
         let head = self.head(metric);
         let on = metric == self.metric;
-        let tail = self.trace(metric);
+        let tail = self.stacked(metric);
         card(&t)
             .id(("metric", metric as usize))
             .flex_1()
@@ -103,7 +104,7 @@ impl Conn {
             )
             .child(div().flex_1().min_h_0().map(|el| {
                 if head.known {
-                    el.child(area(tail, 20.0, Theme::alpha(t.acc, 0.18), t.acc))
+                    el.child(stacked(tail, HISTORY as f32 / 3.0))
                 } else {
                     el.child(text("Not reported by Windows", 12., t.t3))
                 }
@@ -114,55 +115,34 @@ impl Conn {
     fn chart(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let metric = self.metric;
-        let split = matches!(metric, Metric::Cpu | Metric::Gpu | Metric::Ram);
-        let (parts, line) = if split {
-            (Some(self.stack(metric)), Vec::new())
-        } else {
-            (None, self.trace(metric))
-        };
-        // Windows on top of the others on top of the chosen: drawn largest
-        // first, each a flat colour.
-        let colors: [Rgba; 3] = [t.acc, t.c2, t.c3];
-        let soft = Theme::alpha(t.acc, 0.22);
-        let (track, edge) = (t.well, t.acc);
+        let layers = self.stacked(metric);
+        // Which colour is which app. Many apps wrap, then scroll.
+        let legend = div()
+            .id("live-legend")
+            .flex_rtl()
+            .flex_wrap()
+            .flex_none()
+            .max_h(px(38.))
+            .overflow_y_scroll()
+            .gap_x(px(12.))
+            .gap_y(px(2.))
+            .children(
+                layers
+                    .apps
+                    .iter()
+                    .map(|name| (name.clone(), t.app(name)))
+                    .chain([("Other apps".to_owned(), t.c3)])
+                    .map(|(name, color)| swatch(&t, name, color)),
+            );
+        let track = t.well;
         let plot = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
                 window.paint_quad(fill(bounds, track).corner_radii(px(10.)));
-                match &parts {
-                    Some(parts) => {
-                        for i in (0..3).rev() {
-                            let ink = colors[i].into();
-                            paint_area(window, bounds, &parts[i], HISTORY as f32, ink, None);
-                        }
-                    }
-                    None => {
-                        let edge = Some(edge.into());
-                        paint_area(window, bounds, &line, HISTORY as f32, soft, edge);
-                    }
-                }
+                paint_layers(window, bounds, &layers, HISTORY as f32);
             },
         )
         .size_full();
-
-        let mut legend = div().flex_rtl().items_center().gap(px(14.));
-        if split {
-            for (name, ink, label) in [
-                ("star", t.acc, "Chosen apps"),
-                ("app_all", t.c2, "Other apps"),
-                ("window", t.c3, "Windows"),
-                ("free", t.t3, "Free"),
-            ] {
-                legend = legend.child(
-                    div()
-                        .flex_rtl()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(icon(name, 14., ink))
-                        .child(text(label, 13., t.t3)),
-                );
-            }
-        }
         let drift = self.glide().clamp(-1.0, 0.0) + 1.0;
         let marks = self.marks.iter().rev().take(3).filter_map(|(at, what)| {
             let age = (self.samples - at) as f32 + drift;
@@ -205,9 +185,9 @@ impl Conn {
                     .child(icon(metric.icon(), 18., t.acct))
                     .child(
                         strong(format!("{}, last 60 seconds", metric.name()), 17., t.t1).flex_1(),
-                    )
-                    .child(legend),
+                    ),
             )
+            .child(legend)
             .child(
                 div()
                     .relative()
@@ -350,7 +330,8 @@ impl Conn {
         top.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
         let rows: Vec<AnyElement> = top
             .into_iter()
-            .take(4)
+            // A short window keeps room for the graph.
+            .take(if room < px(720.) { 2 } else { 4 })
             .enumerate()
             .map(|(i, app)| {
                 let key = app.key.clone();
@@ -389,7 +370,14 @@ impl Conn {
                             .gap(px(10.))
                             .flex_1()
                             .child(self.app_tile(&app.key, 28.))
-                            .child(strong(app.name.clone(), 14., t.t1)),
+                            .child(strong(app.name.clone(), 14., t.t1))
+                            .child(
+                                div()
+                                    .size(px(9.))
+                                    .flex_none()
+                                    .rounded(px(3.))
+                                    .bg(t.app(&app.name)),
+                            ),
                     )
                     .child(cell("cpu", format!("{:.0}% CPU", app.cpu)))
                     .child(cell(

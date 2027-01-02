@@ -176,7 +176,8 @@ impl Job {
             return Ok(());
         }
         let info = JOBOBJECT_NET_RATE_CONTROL_INFORMATION {
-            MaxBandwidth: bytes_per_second.unwrap_or(0),
+            // Windows reads 0 as no cap at all, so one byte stands for nothing.
+            MaxBandwidth: bytes_per_second.map_or(0, |b| b.max(1)),
             ControlFlags: bytes_per_second.map_or(JOB_OBJECT_NET_RATE_CONTROL_FLAGS(0), |_| {
                 JOB_OBJECT_NET_RATE_CONTROL_ENABLE | JOB_OBJECT_NET_RATE_CONTROL_MAX_BANDWIDTH
             }),

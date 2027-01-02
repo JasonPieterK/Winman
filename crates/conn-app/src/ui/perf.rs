@@ -11,9 +11,11 @@ use gpui::{
     px, relative,
 };
 
+use super::stack::stacked;
 use super::theme::Theme;
 use super::widgets::{
-    Look, Press as _, area, button, card, gigabytes, icon, net_rate, rate, spaced, strong, text,
+    Look, Press as _, area, button, card, gigabytes, icon, net_rate, rate, spaced, strong, swatch,
+    text,
 };
 use super::{Conn, Dialog, Menu, Metric, Words};
 use crate::worker::Command;
@@ -220,6 +222,34 @@ impl Conn {
         }
     }
 
+    /// The reading whose per app parts make up a device's line. Windows does
+    /// not say which disk or adapter an app used, so with more than one of
+    /// them the line stays in one colour.
+    fn split_by_app(&self, device: &Device) -> Option<Metric> {
+        match device {
+            Device::Cpu => Some(Metric::Cpu),
+            Device::Gpu => Some(Metric::Gpu),
+            Device::Memory => Some(Metric::Ram),
+            Device::Disk(_) => (self.machine.disks.len() == 1).then_some(Metric::Disk),
+            Device::Net(_) => (self.machine.adapters.len() == 1).then_some(Metric::Net),
+            Device::Npu => None,
+        }
+    }
+
+    fn device_graph(&self, device: &Device, span: f32) -> AnyElement {
+        let t = self.theme;
+        match self.split_by_app(device) {
+            Some(metric) => stacked(self.stacked(metric), span).into_any_element(),
+            None => area(
+                self.device_line(device),
+                span,
+                Theme::alpha(t.acc, 0.18),
+                t.acc,
+            )
+            .into_any_element(),
+        }
+    }
+
     fn device_row(
         &self,
         device: Device,
@@ -231,7 +261,7 @@ impl Conn {
     ) -> AnyElement {
         let t = self.theme;
         let on = self.device == device;
-        let tail = self.device_line(&device);
+        let tail = self.device_graph(&device, 24.0);
         let key = device.key();
         let menu = (self.menu == Some(Menu::Device(key.clone()))).then(|| {
             let rename = key.clone();
@@ -309,12 +339,7 @@ impl Conn {
                     .child(strong(name, 13.5, t.t1).truncate())
                     .child(text(value, 12., t.t3).truncate()),
             )
-            .child(div().w(px(74.)).h(px(34.)).flex_none().child(area(
-                tail,
-                24.0,
-                Theme::alpha(t.acc, 0.18),
-                t.acc,
-            )))
+            .child(div().w(px(74.)).h(px(34.)).flex_none().child(tail))
             .on_press(cx.listener(move |this, _, _, cx| {
                 this.device = device.clone();
                 cx.notify();
@@ -849,9 +874,9 @@ impl Conn {
                 )
             });
 
-        let graph = card(&t)
+        let mut graph = card(&t)
             .flex_1()
-            .min_h(px(200.))
+            .min_h(px(280.))
             .p(px(20.))
             .gap(px(12.))
             .child(
@@ -864,12 +889,29 @@ impl Conn {
                     .child(text("last 60 seconds", 12., t.t3)),
             )
             .child(self.device_tools(&device, cx))
-            .child(div().flex_1().min_h_0().child(area(
-                self.device_line(&device),
-                60.0,
-                Theme::alpha(t.acc, 0.18),
-                t.acc,
-            )));
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.device_graph(&device, 60.0)),
+            );
+        // Which colour is which app.
+        if let Some(metric) = self.split_by_app(&device) {
+            let apps = self.stacked(metric).apps;
+            graph = graph.child(
+                div()
+                    .id("device-legend")
+                    .flex_rtl()
+                    .flex_wrap()
+                    .flex_none()
+                    .max_h(px(38.))
+                    .overflow_y_scroll()
+                    .gap_x(px(12.))
+                    .gap_y(px(2.))
+                    .children(apps.iter().map(|a| swatch(&t, a.clone(), t.app(a))))
+                    .child(swatch(&t, "Other apps", t.c3)),
+            );
+        }
 
         if !m.skipped.is_empty() {
             let words = m.skipped.join(", ");

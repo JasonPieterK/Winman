@@ -1,10 +1,7 @@
 //! The levers for one app. Nothing here is a preset: you set each value.
 
 use super::widgets::Mirror as _;
-use conn_core::limits::{
-    CPU_FLOOR, FPS_FLOOR, FPS_TOP, GPU_CAP_FLOOR, GPU_CAP_TOP, GPU_PRIORITIES, PRIORITIES,
-    RAM_FLOOR, UPLOAD_FLOOR,
-};
+use conn_core::limits::{FPS_FLOOR, FPS_TOP, GPU_CAP_TOP, GPU_PRIORITIES, PRIORITIES, RAM_FLOOR};
 use conn_core::{Kind, Limits};
 use gpui::{
     AnimationExt as _, AnyElement, App, Bounds, Context, DispatchPhase, IntoElement, KeyDownEvent,
@@ -21,7 +18,11 @@ use crate::worker::Command;
 
 const TRACK: f32 = 120.0;
 const KNOB: f32 = 30.0;
-const UPLOAD_TOP: f64 = 100_000_000.0;
+/// 10 Gbit/s, above what home hardware moves.
+const RATE_TOP: f64 = 1_250_000_000.0;
+/// Where the scale of rates starts; under it is nothing at all.
+const RATE_LEAST: f64 = 1024.0;
+const RATE_LOW: f32 = 0.04;
 /// What "Keep in RAM" offers, in MB.
 const KEPT: [u64; 5] = [0, 256, 1024, 2048, 4096];
 const MB: u64 = 1024 * 1024;
@@ -40,42 +41,52 @@ fn ram_place(bytes: u64, top: u64) -> f32 {
     (RAM_LOW + share as f32 * (1.0 - RAM_LOW)).min(1.0)
 }
 
-/// The memory at a place on that scale, in 8 MB steps.
+/// The memory at a place on that scale, in 8 MB steps above the lowest ones.
 fn ram_at(at: f32, top: u64) -> u64 {
     let share = f64::from(((at - RAM_LOW) / (1.0 - RAM_LOW)).clamp(0.0, 1.0));
     let bytes = RAM_FLOOR as f64 * (top as f64 / RAM_FLOOR as f64).powf(share);
-    ((bytes / (8 * MB) as f64).round() as u64).max(1) * 8 * MB
+    let step = if bytes < (8 * MB) as f64 { MB } else { 8 * MB };
+    (bytes / step as f64).round() as u64 * step
 }
 
-/// A network cap on a scale that multiplies in equal steps.
+/// A network cap on a scale that multiplies in equal steps, down to nothing.
 fn rate_place(cap: Option<u64>) -> f32 {
-    let floor = UPLOAD_FLOOR as f64;
-    cap.map_or(1.0, |u| {
-        ((u as f64 / floor).ln() / (UPLOAD_TOP / floor).ln()) as f32
-    })
+    match cap {
+        None => 1.0,
+        Some(0) => 0.0,
+        Some(u) => {
+            let share = (u as f64 / RATE_LEAST).max(1.0).ln() / (RATE_TOP / RATE_LEAST).ln();
+            RATE_LOW + share as f32 * (1.0 - RATE_LOW)
+        }
+    }
 }
 
 fn rate_at(at: f32) -> Option<u64> {
-    let floor = UPLOAD_FLOOR as f64;
-    let bytes = floor * (UPLOAD_TOP / floor).powf(f64::from(at));
+    if at < RATE_LOW / 2.0 {
+        return Some(0);
+    }
+    let share = f64::from(((at - RATE_LOW) / (1.0 - RATE_LOW)).max(0.0));
+    let bytes = RATE_LEAST * (RATE_TOP / RATE_LEAST).powf(share);
     (at < 0.995).then_some(bytes as u64)
 }
 
 fn rate_step(cap: Option<u64>, up: bool) -> Option<u64> {
     let next = match (cap, up) {
-        (None, true) => None,
-        (None, false) => Some(UPLOAD_TOP / 1.25),
-        (Some(u), true) => Some(u as f64 * 1.25),
-        (Some(u), false) => Some(u as f64 / 1.25),
+        (None, true) => return None,
+        (None, false) => RATE_TOP / 1.25,
+        (Some(0), true) => RATE_LEAST,
+        (Some(u), true) => u as f64 * 1.25,
+        (Some(u), false) => u as f64 / 1.25,
     };
-    next.filter(|u| *u < UPLOAD_TOP)
-        .map(|u| (u as u64).max(UPLOAD_FLOOR))
+    if next < RATE_LEAST {
+        return Some(0);
+    }
+    (next < RATE_TOP).then_some(next as u64)
 }
 
 /// The GPU limit at a place on its lever, in 1% steps.
 fn gpu_percent(at: f32) -> Option<u32> {
-    let percent = GPU_CAP_FLOOR as f32 + at * (100 - GPU_CAP_FLOOR) as f32;
-    (at < 0.995).then(|| (percent.round() as u32).min(GPU_CAP_TOP))
+    (at < 0.995).then(|| ((at * 100.0).round() as u32).min(GPU_CAP_TOP))
 }
 
 /// One key press on the GPU limit: 1%, with no cap above the top.
@@ -84,8 +95,20 @@ fn gpu_step(cap: Option<u32>, up: bool) -> Option<u32> {
         (None, true) => None,
         (None, false) => Some(GPU_CAP_TOP),
         (Some(c), true) => (c < GPU_CAP_TOP).then(|| c + 1),
-        (Some(c), false) => Some(c.saturating_sub(1).max(GPU_CAP_FLOOR)),
+        (Some(c), false) => Some(c.saturating_sub(1)),
     }
+}
+
+/// A frame cap on a scale that multiplies, so the low ones have room.
+fn fps_place(fps: u32) -> f32 {
+    (fps.max(FPS_FLOOR) as f32 / FPS_FLOOR as f32).ln() / (FPS_TOP as f32 / FPS_FLOOR as f32).ln()
+}
+
+/// Single frames up to 60, then fives.
+fn fps_at(at: f32) -> u32 {
+    let fps = FPS_FLOOR as f32 * (FPS_TOP as f32 / FPS_FLOOR as f32).powf(at);
+    let step = if fps < 60.0 { 1.0 } else { 5.0 };
+    ((fps / step).round() * step) as u32
 }
 
 /// The card's steps run from full, at the far end, to the slowest.
@@ -107,16 +130,12 @@ impl Conn {
         let top = self.ram_top();
         let ram = |v: Option<u64>| v.map_or(1.0, |b| ram_place(b, top));
         match lever {
-            Lever::Cpu => (l.cpu as f32 - 1.0) / 99.0,
+            Lever::Cpu => l.cpu as f32 / 100.0,
             Lever::RamKeep => l.ram_keep.map_or(0.0, |b| ram_place(b, top)),
             Lever::RamLoaded => ram(l.ram_loaded),
             Lever::RamTotal => ram(l.ram_total),
-            Lever::Frames => l.fps.map_or(1.0, |f| {
-                (f - FPS_FLOOR) as f32 / (FPS_TOP - FPS_FLOOR) as f32
-            }),
-            Lever::Gpu => l.gpu_cap.map_or(1.0, |c| {
-                (c.saturating_sub(GPU_CAP_FLOOR)) as f32 / (100 - GPU_CAP_FLOOR) as f32
-            }),
+            Lever::Frames => l.fps.map_or(1.0, fps_place),
+            Lever::Gpu => l.gpu_cap.map_or(1.0, |c| c as f32 / 100.0),
             Lever::Upload => rate_place(l.upload),
             Lever::Download => rate_place(l.download),
             // The card is not part of an app's limits.
@@ -131,7 +150,7 @@ impl Conn {
         let off = at >= 0.995;
         let top = self.ram_top();
         match lever {
-            Lever::Cpu => l.cpu = ((1.0 + at * 99.0).round() as u32).max(CPU_FLOOR),
+            Lever::Cpu => l.cpu = (at * 100.0).round() as u32,
             Lever::RamKeep => {
                 let far = |mb: u64| {
                     let place = if mb == 0 {
@@ -146,10 +165,7 @@ impl Conn {
             }
             Lever::RamLoaded => l.ram_loaded = (!off).then(|| ram_at(at, top)),
             Lever::RamTotal => l.ram_total = (!off).then(|| ram_at(at, top)),
-            Lever::Frames => {
-                let fps = FPS_FLOOR as f32 + at * (FPS_TOP - FPS_FLOOR) as f32;
-                l.fps = (!off).then(|| (fps / 5.0).round() as u32 * 5);
-            }
+            Lever::Frames => l.fps = (!off).then(|| fps_at(at)),
             Lever::Gpu => l.gpu_cap = gpu_percent(at),
             Lever::Upload => l.upload = rate_at(at),
             Lever::Download => l.download = rate_at(at),
@@ -172,7 +188,7 @@ impl Conn {
                 l.cpu = if up {
                     (l.cpu + 1).min(100)
                 } else {
-                    l.cpu.saturating_sub(1).max(CPU_FLOOR)
+                    l.cpu.saturating_sub(1)
                 };
             }
             Lever::Gpu => l.gpu_cap = gpu_step(l.gpu_cap, up),
@@ -188,11 +204,16 @@ impl Conn {
             Lever::RamLoaded => l.ram_loaded = ram(l.ram_loaded),
             Lever::RamTotal => l.ram_total = ram(l.ram_total),
             Lever::Frames => {
+                // Fives down to 60, then single frames.
                 l.fps = match (l.fps, up) {
                     (None, true) => None,
                     (None, false) => Some(FPS_TOP - 5),
-                    (Some(f), true) => Some(f + 5).filter(|f| *f < FPS_TOP),
-                    (Some(f), false) => Some(f.saturating_sub(5).max(FPS_FLOOR)),
+                    (Some(f), true) => {
+                        Some(f + if f < 60 { 1 } else { 5 }).filter(|f| *f < FPS_TOP)
+                    }
+                    (Some(f), false) => {
+                        Some(f.saturating_sub(if f <= 60 { 1 } else { 5 }).max(FPS_FLOOR))
+                    }
                 };
             }
             Lever::Upload => l.upload = rate_step(l.upload, up),
@@ -361,13 +382,6 @@ impl Conn {
     ) -> gpui::Stateful<gpui::Div> {
         let t = self.theme;
         let at = self.position(lever, &self.shown(lever, key));
-        // With no cap the lever looks off: no fill, a hollow knob.
-        let off = if lever == Lever::RamKeep {
-            at < 0.01
-        } else {
-            at >= 0.995
-        };
-        let clear = Theme::alpha(t.t1, 0.0);
         let dragging = matches!(self.drag, Some((l, _)) if l == lever);
         let filled = div()
             .absolute()
@@ -375,7 +389,7 @@ impl Conn {
             .left_0()
             .right_0()
             .rounded(px(24.))
-            .bg(if off { clear } else { t.acc.into() })
+            .bg(t.acc)
             .flex_rtl()
             .justify_center()
             .child(
@@ -385,13 +399,7 @@ impl Conn {
                     .flex_rtl()
                     .items_center()
                     .justify_center()
-                    .when(off, |el| {
-                        el.rounded_full()
-                            .border_2()
-                            .border_color(t.line)
-                            .bg(t.solid)
-                    })
-                    .child(icon(glyph, 17., if off { t.t3 } else { t.accink })),
+                    .child(icon(glyph, 17., t.accink)),
             );
         let height = move |v: f32| px(KNOB + v * (TRACK - KNOB - 6.));
         // Under the pointer it follows at once; otherwise it glides to its place.
@@ -488,7 +496,7 @@ impl Conn {
         if key == OTHERS {
             handles.remove(0);
         }
-        self.joined(("RAM", "ram", 210.), handles, key, enabled, cx)
+        self.joined(("RAM", "ram", 204.), handles, key, enabled, cx)
     }
 
     /// One control for the network, with a handle for each way.
@@ -497,7 +505,7 @@ impl Conn {
             (Lever::Upload, "Upload", "New connections only."),
             (Lever::Download, "Download", "Pauses the app. Approximate."),
         ];
-        self.joined(("Internet", "net", 150.), handles, key, enabled, cx)
+        self.joined(("Internet", "net", 136.), handles, key, enabled, cx)
     }
 
     /// One lever with several handles.
@@ -509,7 +517,7 @@ impl Conn {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        const LANE: f32 = 64.0;
+        const LANE: f32 = 68.0;
         let t = self.theme;
         let cell = || {
             div()
@@ -520,12 +528,7 @@ impl Conn {
                 .items_center()
         };
         let mut values = div().flex_rtl();
-        let mut lanes = div()
-            .flex_rtl()
-            .rounded(px(28.))
-            .bg(t.well)
-            .border_1()
-            .border_color(t.line);
+        let mut lanes = div().flex_rtl();
         let mut notes = div().flex_rtl().flex_col().w(px(width)).gap(px(2.));
         for (lever, name, note) in handles {
             let shown = self.shown(lever, key);
@@ -536,7 +539,9 @@ impl Conn {
                     .child(strong(value, 13.5, if off { t.t3 } else { t.t1 }))
                     .child(text(name, 11., t.t2)),
             );
-            lanes = lanes.child(self.track(lever, key, glyph, enabled, LANE, cx));
+            let track = self.track(lever, key, glyph, enabled, 56., cx);
+            let track = track.bg(t.well).border_1().border_color(t.line);
+            lanes = lanes.child(cell().child(track));
             let words = format!(
                 "{}: {}",
                 super::lang::tr(name.into()),
@@ -671,11 +676,20 @@ impl Conn {
             .top(px(3.))
             .size(px(KNOB - 6.))
             .rounded_full()
+            .bg(t.acc)
+            .border_2()
+            .border_color(t.accink);
+        let fill = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(x + px(KNOB - 3.))
+            .rounded(px(KNOB / 2.))
             .bg(t.acc);
-        let knob = if super::lang::right_to_left() {
-            knob.right(x)
+        let (knob, fill) = if super::lang::right_to_left() {
+            (knob.right(x), fill.right_0())
         } else {
-            knob.left(x)
+            (knob.left(x), fill.left_0())
         };
         let well = div()
             .id(("track", lever as usize))
@@ -706,6 +720,7 @@ impl Conn {
                 cx.stop_propagation();
                 cx.notify();
             }))
+            .child(fill)
             .child(knob)
             .child(self.pointer(lever, "", true, true, cx));
         div()
@@ -786,6 +801,9 @@ impl Conn {
             .border_1()
             .border_color(t.line)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                // The press ends here, or the button under it would open the
+                // list again.
+                cx.stop_propagation();
                 this.menu = None;
                 cx.notify();
             }))
@@ -1137,11 +1155,6 @@ impl Conn {
                         ),
                 )
             })
-            .child(text(
-                "CPU priority, efficiency, cores and disk priority use standard Windows calls. Your tests did not cover them.",
-                11.5,
-                t.t3,
-            ))
             .into_any_element()
     }
 
@@ -1228,6 +1241,8 @@ impl Conn {
     fn side(&self, key: &str) -> AnyElement {
         let t = self.theme;
         let history = self.app_history.get(key);
+        // The app's graphs have the app's colour.
+        let color = t.app(&self.name_of(key));
         let mini = |name: &'static str, glyph: &'static str, value: String, line: Vec<f32>| {
             card(&t)
                 .flex_none()
@@ -1246,8 +1261,8 @@ impl Conn {
                 .child(div().flex_1().min_h_0().child(area(
                     spaced(&line, 1.0, self.glide()),
                     29.0,
-                    Theme::alpha(t.acc, 0.18),
-                    t.acc,
+                    Theme::alpha(color, 0.18),
+                    color,
                 )))
         };
         let mut column = div()
@@ -1291,43 +1306,7 @@ impl Conn {
                     series(&|p| p.2 as f32 / ram_top * 0.85),
                 ));
         }
-        let cannot = [
-            (
-                "gpu",
-                "GPU: Windows has no share to set. Conn holds one by pausing the app.",
-            ),
-            ("plug", "Power supply: software cannot split it."),
-            ("layers", "NPU and GPU memory: no control per app."),
-            ("gauge", "No overclocking. Default power is the top."),
-        ];
-        column
-            .child(
-                card(&t)
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(14.))
-                    .gap(px(8.))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .flex_rtl()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(icon("lock", 15., t.t1))
-                            .child(strong("What no app can do", 13.5, t.t1)),
-                    )
-                    .children(cannot.into_iter().map(|(glyph, words)| {
-                        div()
-                            .flex_rtl()
-                            .gap(px(8.))
-                            .pt(px(7.))
-                            .border_t_1()
-                            .border_color(t.line)
-                            .child(icon(glyph, 14., t.acct))
-                            .child(text(words, 12., t.t2).flex_1().min_w_0())
-                    })),
-            )
-            .into_any_element()
+        column.into_any_element()
     }
 
     /// Ordinary programs, other than the chosen ones, that use the graphics
@@ -1457,21 +1436,7 @@ impl Conn {
             }
         }
 
-        let warning = if !enabled && app.is_some() {
-            Some(("lock", kind.why_locked()))
-        } else if key == "hd-player.exe" {
-            Some((
-                "alert",
-                "Not checked: if BlueStacks runs on Hyper-V, the CPU limit may not reach it.",
-            ))
-        } else if is_others {
-            Some((
-                "alert",
-                "These limits reach each ordinary app, one by one, except the chosen one.",
-            ))
-        } else {
-            None
-        };
+        let warning = (!enabled && app.is_some()).then(|| ("lock", kind.why_locked()));
 
         let mut center = div()
             .id("levers")
@@ -1600,8 +1565,8 @@ impl Conn {
                     .px(px(8.))
                     .children(levers),
             )
-            .children(self.card_group(cx))
-            .child(self.switches(&key, enabled, cx));
+            .child(self.switches(&key, enabled, cx))
+            .children(self.card_group(cx));
 
         div()
             .flex_rtl()
@@ -1621,8 +1586,8 @@ mod tests {
 
     #[test]
     fn the_gpu_limit_moves_in_single_percents() {
-        for percent in GPU_CAP_FLOOR..=GPU_CAP_TOP {
-            let at = (percent - GPU_CAP_FLOOR) as f32 / (100 - GPU_CAP_FLOOR) as f32;
+        for percent in 0..=GPU_CAP_TOP {
+            let at = percent as f32 / 100.0;
             assert_eq!(gpu_percent(at), Some(percent));
         }
         assert_eq!(gpu_percent(1.0), None);
@@ -1630,7 +1595,7 @@ mod tests {
         assert_eq!(gpu_step(Some(50), false), Some(49));
         assert_eq!(gpu_step(Some(99), true), None);
         assert_eq!(gpu_step(None, false), Some(99));
-        assert_eq!(gpu_step(Some(1), false), Some(1));
+        assert_eq!(gpu_step(Some(0), false), Some(0));
     }
 
     #[test]
@@ -1640,5 +1605,10 @@ mod tests {
         assert_eq!(ram_at(0.0, top), RAM_FLOOR);
         assert_eq!(card_index(card_place(2, 6), 6), 2);
         assert_eq!(card_index(1.0, 5), 0);
+        assert_eq!(rate_at(0.0), Some(0));
+        assert_eq!(rate_at(rate_place(Some(0))), Some(0));
+        assert_eq!(rate_at(1.0), None);
+        assert_eq!(rate_step(Some(1024), false), Some(0));
+        assert_eq!(fps_at(0.0), FPS_FLOOR);
     }
 }

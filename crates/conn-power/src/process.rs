@@ -190,7 +190,10 @@ pub fn set_loaded(
         QUOTA_LIMITS_HARDWS_MAX_DISABLE
     };
     // The least may not pass the most.
-    let least = max.map_or_else(|| min.unwrap_or(MIB), |m| min.unwrap_or(MIB).min(m));
+    let least = max.map_or_else(
+        || min.unwrap_or(MIB),
+        |m| min.unwrap_or_else(|| MIB.min(m / 2)).min(m),
+    );
     let most = max.unwrap_or(least + 512 * MIB);
     // SAFETY: the handle is alive.
     unsafe { SetProcessWorkingSetSizeEx(raw(process), least, most, floor | roof) }
