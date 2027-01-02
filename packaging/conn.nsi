@@ -75,6 +75,11 @@ Var Motion
 Var Msg
 Var Dc
 Var Pen
+Var Btn
+Var BtnUp
+Var BtnDown
+Var BtnState
+Var BtnHold
 
 ; A length in the window, grown with the screen's scaling.
 !macro Scale VAR VALUE
@@ -198,19 +203,55 @@ Function ${UN}PumpMessages
 FunctionEnd
 
 ; The page slides in from the right, 200 ms, ease-out. 20 steps of 10 ms.
+; The page window fades in with it (layered alpha), then the style is restored.
 Function ${UN}SlideIn
   ${If} $Motion != 1
     Return
   ${EndIf}
   !insertmacro Scale $R8 40
+  System::Call "user32::GetWindowLongW(p $HWNDPARENT, i -20) i .r0"
+  IntOp $0 $0 | 0x80000
+  System::Call "user32::SetWindowLongW(p $HWNDPARENT, i -20, i r0)"
   ${For} $R9 1 20
     IntOp $R7 20 - $R9
+    IntOp $R5 $R7 * $R7
+    IntOp $R5 $R5 * 255
+    IntOp $R5 $R5 / 400
+    IntOp $R5 255 - $R5
+    System::Call "user32::SetLayeredWindowAttributes(p $HWNDPARENT, i 0, i $R5, i 2)"
     IntOp $R6 $R7 * $R7
     IntOp $R6 $R6 * $R8
     IntOp $R6 $R6 / 400
     System::Call "user32::SetWindowPos(p $Dialog, p 0, i $R6, i 0, i 0, i 0, i 0x55)"
     Call ${UN}PumpMessages
     Sleep 10
+  ${Next}
+  System::Call "user32::SetLayeredWindowAttributes(p $HWNDPARENT, i 0, i 255, i 2)"
+  System::Call "user32::GetWindowLongW(p $HWNDPARENT, i -20) i .r0"
+  IntOp $0 $0 & 0xFFF7FFFF
+  System::Call "user32::SetWindowLongW(p $HWNDPARENT, i -20, i r0)"
+FunctionEnd
+
+; The bar eases from where it is to full: 5 steps of 250 ms, ease-out.
+Function ${UN}BarEase
+  ${If} $Motion != 1
+    Return
+  ${EndIf}
+  FindWindow $R0 "#32770" "" $HWNDPARENT
+  GetDlgItem $R0 $R0 1004
+  SendMessage $R0 0x408 0 0
+  IntOp $R2 100 - $0
+  ${For} $R3 1 5
+    IntOp $R4 5 - $R3
+    IntOp $R4 $R4 * $R4
+    IntOp $R5 $R2 * $R4
+    IntOp $R5 $R5 / 25
+    IntOp $R5 100 - $R5
+    SendMessage $R0 0x402 $R5 0
+    ${For} $R6 1 25
+      Call ${UN}PumpMessages
+      Sleep 10
+    ${Next}
   ${Next}
 FunctionEnd
 !macroend
@@ -382,6 +423,55 @@ Function DrawCheck
   System::Call "gdi32::DeleteObject(p $Pen)"
 FunctionEnd
 
+; The button under the mouse shows its pressed bitmap while the button is down.
+; Polled every 30 ms. The pressed state lasts at least 120 ms.
+Function PressTick
+  System::Call "user32::GetAsyncKeyState(i 1) s .r0"
+  IntOp $0 $0 & 0x8000
+  System::Call "*(i 0, i 0) p .r1"
+  System::Call "user32::GetCursorPos(p r1)"
+  System::Call "*$1(i .r2, i .r3)"
+  System::Free $1
+  System::Call "*(i 0, i 0, i 0, i 0) p .r4"
+  System::Call "user32::GetWindowRect(p $Btn, p r4)"
+  System::Call "*$4(i .r5, i .r6, i .r7, i .r8)"
+  System::Free $4
+  StrCpy $9 0
+  ${If} $2 >= $5
+  ${AndIf} $2 < $7
+  ${AndIf} $3 >= $6
+  ${AndIf} $3 < $8
+    StrCpy $9 1
+  ${EndIf}
+  ${If} $BtnState == 0
+    ${If} $0 <> 0
+    ${AndIf} $9 == 1
+      StrCpy $BtnState 1
+      StrCpy $BtnHold 0
+      SendMessage $Btn 0x172 0 $BtnDown
+    ${EndIf}
+  ${Else}
+    IntOp $BtnHold $BtnHold + 1
+    ${If} $0 == 0
+    ${AndIf} $BtnHold >= 4
+      StrCpy $BtnState 0
+      SendMessage $Btn 0x172 0 $BtnUp
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Tracks the button just placed: the next PressTick calls use its pressed bitmap.
+!macro TrackPress HWND FILE
+  ${If} $Motion == 1
+    StrCpy $Btn ${HWND}
+    StrCpy $BtnUp $Image
+    StrCpy $BtnState 0
+    System::Call 'user32::LoadImage(p 0, w "$PLUGINSDIR\${FILE}-pressed.bmp", i 0, i $R2, i $R3, i 0x10) p .s'
+    Pop $BtnDown
+    ${NSD_CreateTimer} PressTick 30
+  ${EndIf}
+!macroend
+
 Function Welcome
   !insertmacro Page "Conn" "A task manager with per-app controls"
   Call SlideIn
@@ -393,10 +483,14 @@ Function Welcome
   ${NSD_OnClick} $SwitchDesktop ToggleDesktop
   !insertmacro Picture $0 "install" 160 318 240 44
   ${NSD_OnClick} $0 Next
+  !insertmacro TrackPress $0 "install"
   !insertmacro Words "For all users. Conn runs with administrator rights." $SmallFont ${MUTED} 20 378 520 20 ${CENTRE}
   !insertmacro Picture $0 "close" 516 12 32 32
   ${NSD_OnClick} $0 Close
   nsDialogs::Show
+  ${If} $Motion == 1
+    ${NSD_KillTimer} PressTick
+  ${EndIf}
 FunctionEnd
 
 Function Done
@@ -405,9 +499,13 @@ Function Done
   ${NSD_OnClick} $0 OpenConn
   !insertmacro Picture $0 "done" 160 318 240 44
   ${NSD_OnClick} $0 Next
+  !insertmacro TrackPress $0 "done"
   Call SlideIn
   Call DrawCheck
   nsDialogs::Show
+  ${If} $Motion == 1
+    ${NSD_KillTimer} PressTick
+  ${EndIf}
 FunctionEnd
 
 Function OpenConn
@@ -442,6 +540,10 @@ FunctionEnd
 
 Function .onGUIInit
   Call Window
+FunctionEnd
+
+Function .onInstSuccess
+  Call BarEase
 FunctionEnd
 
 Section "Conn"
@@ -555,6 +657,10 @@ FunctionEnd
 
 Function un.onGUIInit
   Call un.Window
+FunctionEnd
+
+Function un.onUninstSuccess
+  Call un.BarEase
 FunctionEnd
 
 Section "un.Conn"
