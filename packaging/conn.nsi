@@ -71,6 +71,15 @@ Var SwitchData
 Var DeleteData
 Var Image
 Var Updating
+Var Motion
+Var Msg
+Var Dc
+Var Pen
+Var Btn
+Var BtnUp
+Var BtnDown
+Var BtnState
+Var BtnHold
 
 ; A length in the window, grown with the screen's scaling.
 !macro Scale VAR VALUE
@@ -169,6 +178,81 @@ Function ${UN}Progress
   ShowWindow $5 ${SW_HIDE}
   GetDlgItem $5 $0 1016
   ShowWindow $5 ${SW_HIDE}
+  StrCpy $Dialog $0
+  Call ${UN}SlideIn
+FunctionEnd
+
+; Reduced motion: 0 from SPI_GETCLIENTAREAANIMATION means no motion at all.
+Function ${UN}MotionCheck
+  StrCpy $Motion 1
+  System::Call "user32::SystemParametersInfoW(i 0x1042, i 0, *i .r0, i 0)"
+  ${If} $0 == 0
+    StrCpy $Motion 0
+  ${EndIf}
+  System::Alloc 48
+  Pop $Msg
+FunctionEnd
+
+; Keeps the message queue moving while a step waits.
+Function ${UN}PumpMessages
+  System::Call "user32::PeekMessageW(p $Msg, p 0, i 0, i 0, i 1) i .r0"
+  ${If} $0 <> 0
+    System::Call "user32::TranslateMessage(p $Msg)"
+    System::Call "user32::DispatchMessageW(p $Msg)"
+  ${EndIf}
+FunctionEnd
+
+; The page slides in from the right, 200 ms, ease-out. 20 steps of 10 ms.
+; The page window fades in with it (layered alpha), then the style is restored.
+Function ${UN}SlideIn
+  ${If} $Motion != 1
+    Return
+  ${EndIf}
+  !insertmacro Scale $R8 40
+  System::Call "user32::GetWindowLongW(p $HWNDPARENT, i -20) i .r0"
+  IntOp $0 $0 | 0x80000
+  System::Call "user32::SetWindowLongW(p $HWNDPARENT, i -20, i r0)"
+  ${For} $R9 1 20
+    IntOp $R7 20 - $R9
+    IntOp $R5 $R7 * $R7
+    IntOp $R5 $R5 * 255
+    IntOp $R5 $R5 / 400
+    IntOp $R5 255 - $R5
+    System::Call "user32::SetLayeredWindowAttributes(p $HWNDPARENT, i 0, i $R5, i 2)"
+    IntOp $R6 $R7 * $R7
+    IntOp $R6 $R6 * $R8
+    IntOp $R6 $R6 / 400
+    System::Call "user32::SetWindowPos(p $Dialog, p 0, i $R6, i 0, i 0, i 0, i 0x55)"
+    Call ${UN}PumpMessages
+    Sleep 10
+  ${Next}
+  System::Call "user32::SetLayeredWindowAttributes(p $HWNDPARENT, i 0, i 255, i 2)"
+  System::Call "user32::GetWindowLongW(p $HWNDPARENT, i -20) i .r0"
+  IntOp $0 $0 & 0xFFF7FFFF
+  System::Call "user32::SetWindowLongW(p $HWNDPARENT, i -20, i r0)"
+FunctionEnd
+
+; The bar eases from where it is to full: 5 steps of 250 ms, ease-out.
+Function ${UN}BarEase
+  ${If} $Motion != 1
+    Return
+  ${EndIf}
+  FindWindow $R0 "#32770" "" $HWNDPARENT
+  GetDlgItem $R0 $R0 1004
+  SendMessage $R0 0x408 0 0
+  IntOp $R2 100 - $0
+  ${For} $R3 1 5
+    IntOp $R4 5 - $R3
+    IntOp $R4 $R4 * $R4
+    IntOp $R5 $R2 * $R4
+    IntOp $R5 $R5 / 25
+    IntOp $R5 100 - $R5
+    SendMessage $R0 0x402 $R5 0
+    ${For} $R6 1 25
+      Call ${UN}PumpMessages
+      Sleep 10
+    ${Next}
+  ${Next}
 FunctionEnd
 !macroend
 
@@ -289,8 +373,108 @@ Function ToggleDesktop
   !insertmacro Toggle $SwitchDesktop $WantDesktop
 FunctionEnd
 
+; The check mark draws in along two strokes, 400 ms in total.
+Function DrawCheck
+  System::Call "user32::GetDC(p $Dialog) p .r0"
+  StrCpy $Dc $0
+  !insertmacro Scale $R8 3
+  System::Call "gdi32::CreatePen(i 0, i $R8, i 0x4aa5ff) p .r0"
+  StrCpy $Pen $0
+  System::Call "gdi32::SelectObject(p $Dc, p $Pen)"
+  !insertmacro Scale $R0 262
+  !insertmacro Scale $R1 234
+  !insertmacro Scale $R2 274
+  !insertmacro Scale $R3 246
+  !insertmacro Scale $R4 298
+  !insertmacro Scale $R5 222
+  System::Call "gdi32::MoveToEx(p $Dc, i $R0, i $R1, p 0)"
+  ${If} $Motion != 1
+    System::Call "gdi32::LineTo(p $Dc, i $R2, i $R3)"
+    System::Call "gdi32::LineTo(p $Dc, i $R4, i $R5)"
+  ${Else}
+    ${For} $R9 1 10
+      IntOp $R6 $R2 - $R0
+      IntOp $R6 $R6 * $R9
+      IntOp $R6 $R6 / 10
+      IntOp $R6 $R6 + $R0
+      IntOp $R7 $R3 - $R1
+      IntOp $R7 $R7 * $R9
+      IntOp $R7 $R7 / 10
+      IntOp $R7 $R7 + $R1
+      System::Call "gdi32::LineTo(p $Dc, i $R6, i $R7)"
+      Call PumpMessages
+      Sleep 20
+    ${Next}
+    ${For} $R9 1 10
+      IntOp $R6 $R4 - $R2
+      IntOp $R6 $R6 * $R9
+      IntOp $R6 $R6 / 10
+      IntOp $R6 $R6 + $R2
+      IntOp $R7 $R5 - $R3
+      IntOp $R7 $R7 * $R9
+      IntOp $R7 $R7 / 10
+      IntOp $R7 $R7 + $R3
+      System::Call "gdi32::LineTo(p $Dc, i $R6, i $R7)"
+      Call PumpMessages
+      Sleep 20
+    ${Next}
+  ${EndIf}
+  System::Call "user32::ReleaseDC(p $Dialog, p $Dc)"
+  System::Call "gdi32::DeleteObject(p $Pen)"
+FunctionEnd
+
+; The button under the mouse shows its pressed bitmap while the button is down.
+; Polled every 30 ms. The pressed state lasts at least 120 ms.
+Function PressTick
+  System::Call "user32::GetAsyncKeyState(i 1) s .r0"
+  IntOp $0 $0 & 0x8000
+  System::Call "*(i 0, i 0) p .r1"
+  System::Call "user32::GetCursorPos(p r1)"
+  System::Call "*$1(i .r2, i .r3)"
+  System::Free $1
+  System::Call "*(i 0, i 0, i 0, i 0) p .r4"
+  System::Call "user32::GetWindowRect(p $Btn, p r4)"
+  System::Call "*$4(i .r5, i .r6, i .r7, i .r8)"
+  System::Free $4
+  StrCpy $9 0
+  ${If} $2 >= $5
+  ${AndIf} $2 < $7
+  ${AndIf} $3 >= $6
+  ${AndIf} $3 < $8
+    StrCpy $9 1
+  ${EndIf}
+  ${If} $BtnState == 0
+    ${If} $0 <> 0
+    ${AndIf} $9 == 1
+      StrCpy $BtnState 1
+      StrCpy $BtnHold 0
+      SendMessage $Btn 0x172 0 $BtnDown
+    ${EndIf}
+  ${Else}
+    IntOp $BtnHold $BtnHold + 1
+    ${If} $0 == 0
+    ${AndIf} $BtnHold >= 4
+      StrCpy $BtnState 0
+      SendMessage $Btn 0x172 0 $BtnUp
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Tracks the button just placed: the next PressTick calls use its pressed bitmap.
+!macro TrackPress HWND FILE
+  ${If} $Motion == 1
+    StrCpy $Btn ${HWND}
+    StrCpy $BtnUp $Image
+    StrCpy $BtnState 0
+    System::Call 'user32::LoadImage(p 0, w "$PLUGINSDIR\${FILE}-pressed.bmp", i 0, i $R2, i $R3, i 0x10) p .s'
+    Pop $BtnDown
+    ${NSD_CreateTimer} PressTick 30
+  ${EndIf}
+!macroend
+
 Function Welcome
   !insertmacro Page "Conn" "A task manager with per-app controls"
+  Call SlideIn
   !insertmacro Words "Open Conn when I sign in" $BodyFont ${TEXT} 160 238 200 26 ${LEFT}
   !insertmacro Picture $SwitchSignIn "off" 356 236 44 24
   ${NSD_OnClick} $SwitchSignIn ToggleSignIn
@@ -299,10 +483,14 @@ Function Welcome
   ${NSD_OnClick} $SwitchDesktop ToggleDesktop
   !insertmacro Picture $0 "install" 160 318 240 44
   ${NSD_OnClick} $0 Next
+  !insertmacro TrackPress $0 "install"
   !insertmacro Words "For all users. Conn runs with administrator rights." $SmallFont ${MUTED} 20 378 520 20 ${CENTRE}
   !insertmacro Picture $0 "close" 516 12 32 32
   ${NSD_OnClick} $0 Close
   nsDialogs::Show
+  ${If} $Motion == 1
+    ${NSD_KillTimer} PressTick
+  ${EndIf}
 FunctionEnd
 
 Function Done
@@ -311,7 +499,13 @@ Function Done
   ${NSD_OnClick} $0 OpenConn
   !insertmacro Picture $0 "done" 160 318 240 44
   ${NSD_OnClick} $0 Next
+  !insertmacro TrackPress $0 "done"
+  Call SlideIn
+  Call DrawCheck
   nsDialogs::Show
+  ${If} $Motion == 1
+    ${NSD_KillTimer} PressTick
+  ${EndIf}
 FunctionEnd
 
 Function OpenConn
@@ -340,11 +534,16 @@ Function .onInit
   ${EndIf}
   ${IfNot} ${Silent}
     Call Setup
+    Call MotionCheck
   ${EndIf}
 FunctionEnd
 
 Function .onGUIInit
   Call Window
+FunctionEnd
+
+Function .onInstSuccess
+  Call BarEase
 FunctionEnd
 
 Section "Conn"
@@ -452,11 +651,16 @@ Function un.onInit
   StrCpy $DeleteData 0
   ${IfNot} ${Silent}
     Call un.Setup
+    Call un.MotionCheck
   ${EndIf}
 FunctionEnd
 
 Function un.onGUIInit
   Call un.Window
+FunctionEnd
+
+Function un.onUninstSuccess
+  Call un.BarEase
 FunctionEnd
 
 Section "un.Conn"

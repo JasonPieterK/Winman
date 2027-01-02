@@ -1,0 +1,40 @@
+INSTALLER UI: ANIMATION SPEC
+
+Goal
+
+The installer moves smoothly. Motion makes it fun to watch.
+Keep NSIS. Do not add a new installer tool.
+
+Context
+
+NSIS has no built-in animation.
+packaging/conn.nsi already calls System.dll. NSIS ships System.dll.
+Do not add a plugin.
+Current code:
+- Colours: BG 0x15100d, TEXT 0xfbf5ef, MUTED 0xb8a797.
+- Fonts: Figtree SemiBold 22, Figtree 11 and 9.
+- Progress page: Function Progress, about lines 144-172.
+- Done page: Function Done, about lines 308-320.
+
+Decisions
+
+a. Progress bar. The bar fills with ease-out. Each step takes 250 ms.
+   Method: System.dll timer loop with a PeekMessage pump.
+b. Page change. The page fades and slides. Duration 200 ms. Easing ease-out.
+c. Done page. The check mark draws in. Duration 400 ms.
+d. Button press. The button shows a colour step of about 0.97 scale feel. Duration 120 ms.
+   NSIS cannot scale a control. Use a darker bitmap for the pressed state.
+e. Reduced motion. Read SPI_GETCLIENTAREAANIMATION (0x1042).
+   If the value is off, skip all motion. Show the final state at once.
+
+Out of scope
+
+- New installer technology.
+- The screenshot installer. Owner must name it first.
+
+Acceptance
+
+- makensis builds packaging/conn.nsi with no error.
+- Install runs. Uninstall runs.
+- With reduced motion on, no motion plays. The final state shows.
+- Changed files sit only in packaging/ and docs/.
