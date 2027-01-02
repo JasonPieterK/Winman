@@ -80,7 +80,7 @@ impl Conn {
                         .hover(|s| s.bg(t.badbg))
                         .child(icon("x", 14., t.t3))
                         .on_press(cx.listener(move |this, _, _, cx| {
-                            this.dialog = Some(Dialog::Cut(c));
+                            this.act(Dialog::Cut(c));
                             cx.notify();
                         })),
                 )

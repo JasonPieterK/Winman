@@ -46,7 +46,7 @@ pub fn apps_to_text(apps: &BTreeMap<String, Saved>) -> String {
     for (key, saved) in apps {
         let l = &saved.limits;
         out += &format!(
-            "{key}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{key}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             l.cpu,
             l.cores,
             l.priority,
@@ -61,6 +61,7 @@ pub fn apps_to_text(apps: &BTreeMap<String, Saved>) -> String {
             u8::from(saved.at_start),
             opt(l.ram_keep),
             opt(l.gpu_cap),
+            opt(l.download),
         );
     }
     out
@@ -110,9 +111,10 @@ fn app_line(line: &str, cores: usize) -> Option<(String, Saved)> {
         fps: number(fps)?,
         gpu_cap: number(more.get(1).copied().unwrap_or("-"))?,
         upload: number(upload)?,
+        download: number(more.get(2).copied().unwrap_or("-"))?,
         paused: false,
     };
-    // A hand-edited file still gets the safety floor.
+    // A hand-edited file is still pulled into range.
     let others = key == "*others";
     Some((
         key.to_owned(),
@@ -155,12 +157,8 @@ pub struct Settings {
     pub decimal: bool,
     /// Show network speed in bits.
     pub bits: bool,
-    /// Warn when the processor or memory stays nearly full.
-    pub alerts: bool,
     /// Ctrl+Alt+C shows or hides the window.
     pub hotkey: bool,
-    /// The user switched the hang guard off: it no longer lets go by itself.
-    pub guard_off: bool,
     /// An assistant on this PC may read what Conn reads.
     pub ai_access: bool,
     /// The taskbar monitor's look. Empty is off.
@@ -175,15 +173,8 @@ pub struct Settings {
     pub still: bool,
     /// Seconds between full readings. 0 is 1.
     pub every: u32,
-    /// Percent that warns, for the processor and memory. 0 is 90.
-    pub warn_cpu: u32,
-    pub warn_ram: u32,
-    /// Seconds it must stay there. 0 is 30.
-    pub warn_hold: u32,
     /// The letter or digit pressed with Ctrl+Alt. Empty is C.
     pub hotkey_key: String,
-    /// The hang guard may end the programs it was limiting.
-    pub guard_end: bool,
     /// Apps kept at the top, separated by commas.
     pub pins: String,
     /// The user's own words about an app, as `key:note` joined by `|`.
@@ -276,8 +267,6 @@ pub struct Settings {
     pub no_window_motion: bool,
     /// A taskbar monitor on every screen.
     pub strip_every: bool,
-    /// A percent that warns at once. 0 is off.
-    pub warn_critical: u32,
     /// Open again on the page last used.
     pub reopen_page: bool,
     /// The page last used.
@@ -334,9 +323,7 @@ impl Settings {
             ("hide_windows", &self.hide_windows),
             ("decimal", &self.decimal),
             ("bits", &self.bits),
-            ("alerts", &self.alerts),
             ("hotkey", &self.hotkey),
-            ("guard_off", &self.guard_off),
             ("ai_access", &self.ai_access),
             ("strip", &self.strip),
             ("strip_left", &self.strip_left),
@@ -345,11 +332,7 @@ impl Settings {
             ("text_size", &self.text_size),
             ("still", &self.still),
             ("every", &self.every),
-            ("warn_cpu", &self.warn_cpu),
-            ("warn_ram", &self.warn_ram),
-            ("warn_hold", &self.warn_hold),
             ("hotkey_key", &self.hotkey_key),
-            ("guard_end", &self.guard_end),
             ("pins", &self.pins),
             ("notes", &self.notes),
             ("widths", &self.widths),
@@ -396,7 +379,6 @@ impl Settings {
             ("strip_decimals", &self.strip_decimals),
             ("strip_off", &self.strip_off),
             ("strip_max", &self.strip_max),
-            ("warn_critical", &self.warn_critical),
             ("reopen_page", &self.reopen_page),
             ("last_page", &self.last_page),
             ("nav_top", &self.nav_top),
@@ -441,9 +423,7 @@ impl Settings {
                 "hide_windows" => settings.hide_windows = value == "true",
                 "decimal" => settings.decimal = value == "true",
                 "bits" => settings.bits = value == "true",
-                "alerts" => settings.alerts = value == "true",
                 "hotkey" => settings.hotkey = value == "true",
-                "guard_off" => settings.guard_off = value == "true",
                 "ai_access" => settings.ai_access = value == "true",
                 "strip" => value.clone_into(&mut settings.strip),
                 "strip_left" => settings.strip_left = value == "true",
@@ -452,11 +432,7 @@ impl Settings {
                 "text_size" => settings.text_size = value.parse().unwrap_or(0),
                 "still" => settings.still = value == "true",
                 "every" => settings.every = value.parse().unwrap_or(0),
-                "warn_cpu" => settings.warn_cpu = value.parse().unwrap_or(0),
-                "warn_ram" => settings.warn_ram = value.parse().unwrap_or(0),
-                "warn_hold" => settings.warn_hold = value.parse().unwrap_or(0),
                 "hotkey_key" => value.clone_into(&mut settings.hotkey_key),
-                "guard_end" => settings.guard_end = value == "true",
                 "pins" => value.clone_into(&mut settings.pins),
                 "notes" => value.clone_into(&mut settings.notes),
                 "widths" => value.clone_into(&mut settings.widths),
@@ -513,7 +489,6 @@ impl Settings {
                 "no_motion" => settings.no_motion = value == "true",
                 "no_window_motion" => settings.no_window_motion = value == "true",
                 "strip_every" => settings.strip_every = value == "true",
-                "warn_critical" => settings.warn_critical = value.parse().unwrap_or(0),
                 "reopen_page" => settings.reopen_page = value == "true",
                 "last_page" => value.clone_into(&mut settings.last_page),
                 "nav_top" => settings.nav_top = value == "true",
@@ -600,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_values_come_back_inside_the_floor() {
+    fn saved_values_come_back_as_they_were() {
         let mut apps = BTreeMap::new();
         apps.insert(
             "game.exe".to_owned(),
@@ -621,7 +596,7 @@ mod tests {
         assert!(!back["game.exe"].limits.paused);
         assert!(back["game.exe"].at_start);
         let tampered = apps_to_text(&apps).replace("\t40\t", "\t0\t");
-        assert!(apps_from_text(&tampered, 8)["game.exe"].limits.cpu >= 1);
+        assert_eq!(apps_from_text(&tampered, 8)["game.exe"].limits.cpu, 0);
         assert!(apps_from_text("nonsense\n", 8).is_empty());
     }
 
@@ -643,9 +618,7 @@ mod tests {
             hide_windows: true,
             decimal: true,
             bits: true,
-            alerts: true,
             hotkey: true,
-            guard_off: true,
             ai_access: true,
             strip: "Bars".to_owned(),
             strip_left: true,
@@ -654,11 +627,7 @@ mod tests {
             text_size: 110,
             still: true,
             every: 2,
-            warn_cpu: 80,
-            warn_ram: 95,
-            warn_hold: 60,
             hotkey_key: "J".to_owned(),
-            guard_end: true,
             pins: "a.exe,b.exe".to_owned(),
             notes: "a.exe:keep this one".to_owned(),
             widths: "CPU=90".to_owned(),
@@ -705,7 +674,6 @@ mod tests {
             strip_decimals: true,
             strip_off: "RAM,CPU".to_owned(),
             strip_max: 2,
-            warn_critical: 98,
             reopen_page: true,
             last_page: "History".to_owned(),
             nav_top: true,

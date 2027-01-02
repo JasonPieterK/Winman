@@ -20,7 +20,7 @@ pub fn cores_for(percent: u32, cores: usize) -> u64 {
 }
 
 /// The smallest share of a RAM cap one process is held to.
-const LEAST: u64 = 8 * 1024 * 1024;
+const LEAST: u64 = crate::limits::RAM_FLOOR;
 
 /// Split a cap on a whole app between its processes, by what each uses now.
 pub fn shares(cap: u64, used: &[u64]) -> Vec<u64> {
@@ -93,7 +93,7 @@ pub fn owners(list: &[Member]) -> HashMap<u32, u32> {
 }
 
 /// The longest pause a graphics limit uses, in milliseconds.
-pub const MOST_PAUSE: f32 = 600.0;
+pub const MOST_PAUSE: f32 = 1500.0;
 
 /// How long to pause an app between `run` milliseconds of running, given what
 /// it `used` of the card with the pause it had and what it may use.
@@ -199,7 +199,7 @@ mod tests {
             [300 * MB, 100 * MB]
         );
         assert_eq!(shares(400 * MB, &[0, 0]), [200 * MB, 200 * MB]);
-        assert_eq!(shares(400 * MB, &[1000 * MB, 0]), [400 * MB, 8 * MB]);
+        assert_eq!(shares(400 * MB, &[1000 * MB, 0]), [400 * MB, MB]);
     }
 
     #[test]

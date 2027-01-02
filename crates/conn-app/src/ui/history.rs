@@ -12,7 +12,7 @@ use gpui::{
 use super::theme::Theme;
 use super::widgets::{
     Look, Press as _, area, button, card, gigabytes, icon, net_rate, rate, spaced, spark, stack,
-    strong, text,
+    strong, swatch, text,
 };
 use super::{Conn, Dialog, Metric, Words};
 use crate::worker::Command;
@@ -74,32 +74,13 @@ fn parts_of(r: &Record, metric: Metric) -> &[(std::sync::Arc<str>, f32)] {
     }
 }
 
-/// The five apps with the largest share of any one reading, by name so that a
-/// change of rank alone does not change a colour.
-fn chosen_apps(slices: &[Option<&Record>]) -> Vec<String> {
-    let mut best: std::collections::HashMap<&str, f64> = Default::default();
-    for metric in Metric::ALL {
-        let total: f64 = slices.iter().flatten().map(|r| value(r, metric)).sum();
-        let mut sums: std::collections::HashMap<&str, f64> = Default::default();
-        for r in slices.iter().flatten() {
-            for (name, v) in parts_of(r, metric) {
-                *sums.entry(name).or_default() += f64::from(*v);
-            }
-        }
-        for (name, sum) in sums {
-            let share = sum / total.max(1.0);
-            let slot = best.entry(name).or_default();
-            *slot = slot.max(share);
-        }
-    }
-    let mut ranked: Vec<(&str, f64)> = best.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    let mut names: Vec<String> = ranked.iter().take(5).map(|a| a.0.to_owned()).collect();
-    names.sort();
-    names
+/// The apps that can be seen on one graph over the range, biggest first.
+fn seen_apps(slices: &[Option<&Record>], metric: Metric, top: f64) -> Vec<String> {
+    let records = slices.iter().flatten();
+    super::stack::visible(records.map(|r| parts_of(r, metric)), top)
 }
 
-/// One bar in parts: each chosen app that is in it, by its number, and the rest
+/// One bar in parts: each app that is in it, by its number, and the rest
 /// (`None`). The parts never add up to more than the total: memory that apps
 /// share, for one, would be counted twice.
 fn split(r: &Record, metric: Metric, apps: &[String]) -> Vec<(Option<usize>, f64, f64)> {
@@ -123,7 +104,7 @@ fn split(r: &Record, metric: Metric, apps: &[String]) -> Vec<(Option<usize>, f64
         .into_iter()
         .map(|(i, v)| (Some(i), v, v * fit))
         .collect();
-    let rest = (total - sum).max(0.0);
+    let rest = (total - sum * fit).max(0.0);
     if rest > 0.0 || parts.is_empty() {
         parts.push((None, rest, rest));
     }
@@ -550,30 +531,34 @@ impl Conn {
         .max(1.0)
     }
 
-    /// Which colour is which app.
-    fn legend(&self, apps: &[String]) -> gpui::Div {
+    /// Which colour is which app. Many apps wrap, then scroll.
+    fn legend(&self, apps: &[String]) -> gpui::Stateful<gpui::Div> {
         let t = self.theme;
-        let colors = t.apps();
         div()
+            .id("history-legend")
             .flex_rtl()
             .flex_wrap()
             .flex_none()
-            .gap(px(14.))
-            .children(
-                apps.iter()
-                    .map(String::as_str)
-                    .chain(["Other apps"])
-                    .enumerate()
-                    .map(|(i, name)| {
-                        let color = if i < apps.len() { colors[i] } else { t.c3 };
-                        div()
-                            .flex_rtl()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(div().size(px(10.)).rounded(px(3.)).bg(color))
-                            .child(text(name.to_owned(), 12., t.t2))
-                    }),
-            )
+            .max_h(px(38.))
+            .overflow_y_scroll()
+            .gap_x(px(14.))
+            .gap_y(px(2.))
+            .children(apps.iter().map(|a| swatch(&t, a.clone(), t.app(a))))
+            .child(swatch(&t, "Other apps", t.c3))
+    }
+
+    /// The apps in colour on the graphs that are shown.
+    fn legend_apps(&self, slices: &[Option<&Record>]) -> Vec<String> {
+        let mut apps: Vec<String> = Vec::new();
+        for metric in self.lanes_shown() {
+            let (_, peak) = self.line_of(metric, slices);
+            for app in seen_apps(slices, metric, self.top_of(metric, peak)) {
+                if !apps.contains(&app) {
+                    apps.push(app);
+                }
+            }
+        }
+        apps
     }
 
     /// The last second the graphs show: now, or earlier after stepping back.
@@ -607,13 +592,13 @@ impl Conn {
         &self,
         metric: Metric,
         slices: &[Option<&Record>],
-        apps: &[String],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = self.theme;
         let (_, peak) = self.line_of(metric, slices);
         let top = self.top_of(metric, peak);
-        let colors = t.apps();
+        let apps = &seen_apps(slices, metric, top);
+        let colors: Vec<gpui::Rgba> = apps.iter().map(|a| t.app(a)).collect();
         let color = |app: Option<usize>| app.map_or(t.c3, |i| colors[i]);
         // Following a program, the processor graph shows only its share.
         let follow = self.follow.as_deref().filter(|_| metric == Metric::Cpu);
@@ -760,7 +745,6 @@ impl Conn {
 
     fn moment_panel(&self, slices: &[Option<&Record>], cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
-        let picked_apps = chosen_apps(slices);
         let end = self.records.last().map_or(0, |r| r.time);
         // A picked slice with nothing in it says why.
         let empty = self
@@ -880,22 +864,17 @@ impl Conn {
                     .map(|(i, (name, cpu, trace))| {
                         let on = self.follow.as_ref() == Some(&name);
                         let chosen = name.clone();
-                        let dot = picked_apps.iter().position(|a| a == &name).map(|i| {
-                            div()
-                                .size(px(9.))
-                                .flex_none()
-                                .rounded(px(2.))
-                                .bg(t.apps()[i])
-                        });
+                        let color = t.app(&name);
+                        let dot = div().size(px(9.)).flex_none().rounded(px(2.)).bg(color);
                         line(name, super::widgets::regional(format!("{cpu:.1}%")))
                             .items_center()
-                            .children(dot)
+                            .child(dot)
                             .children(trace.map(|l| {
                                 div()
                                     .w(px(56.))
                                     .h(px(16.))
                                     .flex_none()
-                                    .child(spark(l, t.c3, t.acc, 0))
+                                    .child(spark(l, color, color, 0))
                             }))
                             .id(("follow", i))
                             .cursor_pointer()
@@ -1341,7 +1320,7 @@ impl Conn {
                 .child(
                     small("history-clear", "x_box", "Clear", false).on_press(cx.listener(
                         |this, _, _, cx| {
-                            this.dialog = Some(Dialog::ClearHistory);
+                            this.act(Dialog::ClearHistory);
                             cx.notify();
                         },
                     )),
@@ -1366,15 +1345,14 @@ impl Conn {
             self.heat_map(cx)
         } else {
             let slices = self.slices();
-            let apps = chosen_apps(&slices);
             // One graph has a colour for each reading, so it names no apps.
-            let legend = (!self.overlay).then(|| self.legend(&apps));
+            let legend = (!self.overlay).then(|| self.legend(&self.legend_apps(&slices)));
             let mut lanes: Vec<AnyElement> = if self.overlay {
                 vec![self.overlaid(&slices, cx)]
             } else {
                 self.lanes_shown()
                     .into_iter()
-                    .map(|m| self.lane(m, &slices, &apps, cx))
+                    .map(|m| self.lane(m, &slices, cx))
                     .collect()
             };
             lanes.push(self.event_lane(slices.len(), cx).into_any_element());
@@ -1406,11 +1384,14 @@ impl Conn {
                         .gap(px(12.))
                         .child(
                             div()
+                                .id("history-lanes")
                                 .flex_rtl()
                                 .flex_col()
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
+                                // A short window scrolls them.
+                                .overflow_y_scroll()
                                 .gap(px(8.))
                                 .children(lanes),
                         )
@@ -1451,6 +1432,6 @@ mod tests {
         );
         r.ram = 15;
         assert_eq!(split(&r, Metric::Ram, &apps), [(Some(0), 30.0, 15.0)]);
-        assert_eq!(chosen_apps(&[Some(&r)]), ["a", "b"]);
+        assert_eq!(seen_apps(&[Some(&r)], Metric::Ram, 100.0), ["a", "b"]);
     }
 }

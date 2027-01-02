@@ -1,0 +1,35 @@
+Remove the guardrails (owner's order, private use)
+
+The owner accepts these risks: account bans from anti-cheat, frozen apps or PC,
+blue screens, and lost work.
+
+Remove
+- Hang guard, the Safety page, restore on close or crash.
+- Confirm dialogs, Danger/Caution/Safe badges, warning text, the side card
+  "What no app can do".
+- Floors: CPU 10% for other apps, RAM 256 MB, GPU 10-95%.
+- Protection of Windows and antivirus processes.
+- Anti-cheat and protected game protection.
+
+Keep
+- ALL OFF, Undo, and the record that they need.
+- The update signature check.
+- The GPU pause loop resumes its own pauses when a limit ends or Conn exits.
+- Conn does not apply limits to itself.
+
+Add
+- One "Internet" control with two handles: upload (as now) and download.
+  Windows has no per-app download cap. Conn pauses the app in short bursts to
+  hold it. The speed is approximate.
+
+UI fixes
+- Slider knobs and fills reach both ends.
+- The RAM lever matches the other levers.
+- The dropdown row is not cut off. A second click closes a dropdown.
+- Then a pass over every page with pictures.
+
+Graph colours
+- Every graph (live Overview and Performance, and History) is stacked by app
+  in colour, not only History.
+- Show all programs that use the resource, not only the top 5. The list under
+  the graph uses the same colours. Only use too small to see goes into grey.

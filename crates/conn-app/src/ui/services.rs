@@ -1,16 +1,16 @@
 //! Windows services: what runs, and start, stop and restart.
 
 use super::widgets::Mirror as _;
-use conn_core::services::{Action, Service, Start, State, deletable};
+use conn_core::services::{Action, Service, Start, State, third_party};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, px, uniform_list,
 };
 
+use super::Conn;
 use super::processes::csv;
 use super::table::{Column, cell, empty, frame, row};
 use super::theme::Theme;
 use super::widgets::{Look, Press as _, button, icon, strong, text};
-use super::{Conn, Dialog};
 
 const COLUMNS: [Column; 5] = [
     ("Service", 0.),
@@ -21,22 +21,6 @@ const COLUMNS: [Column; 5] = [
 ];
 
 impl Conn {
-    /// Stopping and disabling wait for a yes. The rest goes at once.
-    fn ask_service(&mut self, name: &str, action: Action) {
-        let dangerous = matches!(
-            action,
-            Action::Stop | Action::Restart | Action::Delete | Action::SetStart(Start::Disabled)
-        );
-        if dangerous {
-            self.dialog = Some(Dialog::Service {
-                name: name.to_owned(),
-                action,
-            });
-        } else {
-            self.do_service(name, action);
-        }
-    }
-
     fn service_row(&self, i: usize, s: &Service, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let on = self.service == s.name;
@@ -61,7 +45,7 @@ impl Conn {
             }))
             .child(
                 cell(COLUMNS[0])
-                    .child(icon(if s.locked { "lock" } else { "perf" }, 14., t.t3))
+                    .child(icon("perf", 14., t.t3))
                     .child(strong(s.display.clone(), 13.5, t.t1).truncate())
                     .child(text(note, 12., t.acct).truncate().flex_1().min_w_0())
                     .children(switches),
@@ -124,21 +108,11 @@ impl Conn {
                 .child(text("Pick a service to start or stop it.", 13., t.t3))
                 .into_any_element();
         };
-        if s.locked {
-            return bar
-                .child(icon("lock", 15., t.acct))
-                .child(text(
-                    "Windows, security or anti-cheat needs this one. Conn never changes it.",
-                    13.,
-                    t.t2,
-                ))
-                .into_any_element();
-        }
         let act = |id: &'static str, glyph: &str, label: &'static str, action: Action| {
             let name = s.name.clone();
             button(&t, id, glyph, label, Look::Quiet).on_press(cx.listener(
                 move |this, _, _, cx| {
-                    this.ask_service(&name, action);
+                    this.do_service(&name, action);
                     cx.notify();
                 },
             ))
@@ -153,10 +127,7 @@ impl Conn {
                 Action::Restart,
             ));
         }
-        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
-        if deletable(&s.name, &s.path, &windows) {
-            bar = bar.child(act("delete", "trash", "Delete", Action::Delete));
-        }
+        bar = bar.child(act("delete", "trash", "Delete", Action::Delete));
         let kinds = [Start::Automatic, Start::Manual, Start::Disabled];
         let current = kinds.iter().position(|k| *k == s.start).unwrap_or(1);
         let name = s.name.clone();
@@ -166,7 +137,7 @@ impl Conn {
             current,
             92.,
             true,
-            move |this, i| this.ask_service(&name, Action::SetStart(kinds[i])),
+            move |this, i| this.do_service(&name, Action::SetStart(kinds[i])),
             cx,
         ))
         .into_any_element()
@@ -182,7 +153,7 @@ impl Conn {
             .filter(|s| match self.service_filter {
                 1 => s.state == State::Running,
                 2 => s.state == State::Stopped,
-                3 => deletable(&s.name, &s.path, &windows),
+                3 => third_party(&s.path, &windows),
                 _ => true,
             })
             .filter(|s| {

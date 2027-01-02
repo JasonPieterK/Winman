@@ -1,6 +1,7 @@
 //! Colours and the motion curves. Every fill is one flat colour.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{Animation, Hsla, Rgba, SpringAnimation, SpringConfig, ease_out_quint, rgb, rgba};
@@ -23,7 +24,6 @@ pub struct Theme {
     pub acc: Rgba,
     pub acct: Rgba,
     pub accink: Rgba,
-    pub c2: Rgba,
     pub c3: Rgba,
     pub well: Rgba,
     pub ok: Rgba,
@@ -48,7 +48,6 @@ pub fn dark() -> Theme {
         acc: rgb(0xffa54a),
         acct: rgb(0xffb76b),
         accink: rgb(0x241407),
-        c2: rgb(0xd9b48f),
         c3: rgb(0x7d6a5b),
         well: rgba(0x00000042),
         ok: rgb(0x86d8a4),
@@ -74,7 +73,6 @@ pub fn light() -> Theme {
         acc: rgb(0xff9d42),
         acct: rgb(0x9a4504),
         accink: rgb(0x241407),
-        c2: rgb(0x565a6e),
         c3: rgb(0xa9adbf),
         well: rgba(0x1e203c0e),
         ok: rgb(0x17693a),
@@ -85,13 +83,35 @@ pub fn light() -> Theme {
 }
 
 impl Theme {
-    /// The colours of the five biggest apps on the History graphs.
-    pub fn apps(&self) -> [Rgba; 5] {
-        if self.light {
-            [0x2a78d6, 0xeb6834, 0x1a9e6e, 0xc93f7a, 0x4a3aa7].map(rgb)
+    /// An app's colour. The same app keeps it on every graph and list until
+    /// Conn ends.
+    pub fn app(&self, name: &str) -> Rgba {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let i = seen.iter().position(|n| n == name).unwrap_or_else(|| {
+            seen.push(name.to_owned());
+            seen.len() - 1
+        });
+        let picked: [u32; 10] = if self.light {
+            [
+                0x2a78d6, 0xeb6834, 0x1a9e6e, 0xc93f7a, 0x4a3aa7, 0xb58900, 0x0e8a9e, 0xc0392b,
+                0x5b8c1f, 0x8e44ad,
+            ]
         } else {
-            [0x4d9bf0, 0xf0803c, 0x2fc08a, 0xe97ba6, 0xa99cf5].map(rgb)
-        }
+            [
+                0x4d9bf0, 0xf0803c, 0x2fc08a, 0xe97ba6, 0xa99cf5, 0xe6c34a, 0x45c6d8, 0xef6a5f,
+                0x9ccc55, 0xc78be0,
+            ]
+        };
+        picked.get(i).map_or_else(
+            // Past the picked ones, hues a golden angle apart.
+            || {
+                let hue = (i as f32 * 0.618_034).fract();
+                let light = if self.light { 0.42 } else { 0.66 };
+                gpui::hsla(hue, 0.55, light, 1.0).into()
+            },
+            |&c| rgb(c),
+        )
     }
 
     pub fn alpha(color: Rgba, a: f32) -> Hsla {

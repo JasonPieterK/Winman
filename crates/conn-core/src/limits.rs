@@ -1,4 +1,4 @@
-//! What you can ask of an app, and the floor under every request.
+//! What you can ask of an app, from nothing at all to no cap.
 
 /// Index into the six Windows priority classes.
 pub const PRIORITIES: [&str; 6] = [
@@ -21,19 +21,15 @@ pub const GPU_LOW: usize = 0;
 pub const GPU_NORMAL: usize = 1;
 pub const GPU_HIGH: usize = 2;
 
-/// A single app may go this low.
-pub const CPU_FLOOR: u32 = 1;
-/// Limits put on all other apps may not go below this for any of them.
-pub const OTHERS_CPU_FLOOR: u32 = 10;
-pub const RAM_FLOOR: u64 = 256 * 1024 * 1024;
+/// The least memory Windows is asked to hold an app to.
+pub const RAM_FLOOR: u64 = 1024 * 1024;
 /// The most memory one app can be made to keep in RAM.
 pub const KEEP_TOP: u64 = 8 * 1024 * 1024 * 1024;
-/// The least and most a graphics limit can hold an app to, percent of the card.
-pub const GPU_CAP_FLOOR: u32 = 10;
-pub const GPU_CAP_TOP: u32 = 95;
-pub const FPS_FLOOR: u32 = 20;
-pub const FPS_TOP: u32 = 240;
-pub const UPLOAD_FLOOR: u64 = 16 * 1024;
+/// The most a graphics limit can hold an app to, percent of the card.
+pub const GPU_CAP_TOP: u32 = 99;
+/// The frame caps the driver takes. The top means no cap.
+pub const FPS_FLOOR: u32 = 1;
+pub const FPS_TOP: u32 = 1000;
 
 /// Everything starts neutral: a neutral value is never written to the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +56,8 @@ pub struct Limits {
     pub gpu_cap: Option<u32>,
     /// Bytes per second.
     pub upload: Option<u64>,
+    /// Bytes per second. Held by pausing the app in short bursts.
+    pub download: Option<u64>,
     pub paused: bool,
 }
 
@@ -79,6 +77,7 @@ impl Default for Limits {
             fps: None,
             gpu_cap: None,
             upload: None,
+            download: None,
             paused: false,
         }
     }
@@ -87,16 +86,6 @@ impl Default for Limits {
 impl Limits {
     pub fn is_neutral(&self) -> bool {
         *self == Self::default()
-    }
-
-    /// Changes that can crash or freeze something.
-    pub fn is_dangerous(&self) -> bool {
-        self.paused
-            || self.gpu_cap.is_some()
-            || self.ram_total.is_some()
-            || self.ram_loaded.is_some()
-            || self.ram_keep.is_some()
-            || self.priority == REALTIME
     }
 
     pub fn needs_job(&self) -> bool {
@@ -145,13 +134,22 @@ impl Limits {
         if self.upload.is_some() {
             parts.push("Upload cap".to_owned());
         }
+        if self.download.is_some() {
+            parts.push("Download cap".to_owned());
+        }
         parts.join(", ")
     }
 
-    /// Pull every value back inside the safety floor.
+    /// What the PC is told. Windows has no share of nothing to give, so a
+    /// CPU, GPU or download limit of 0 pauses the app.
+    pub fn with_stops(mut self) -> Self {
+        self.paused |= self.cpu == 0 || self.gpu_cap == Some(0) || self.download == Some(0);
+        self
+    }
+
+    /// Pull every value back into the range Windows understands.
     pub fn clamped(mut self, others: bool, logical_cores: usize) -> Self {
-        let floor = if others { OTHERS_CPU_FLOOR } else { CPU_FLOOR };
-        self.cpu = self.cpu.clamp(floor, 100);
+        self.cpu = self.cpu.min(100);
         let all = if logical_cores >= 64 {
             u64::MAX
         } else {
@@ -163,11 +161,6 @@ impl Limits {
         }
         self.priority = self.priority.min(REALTIME);
         self.gpu = self.gpu.min(GPU_HIGH);
-        if others {
-            // Realtime for everything would starve Windows.
-            self.priority = self.priority.min(HIGH);
-            self.paused = false;
-        }
         self.ram_loaded = self.ram_loaded.map(|b| b.max(RAM_FLOOR));
         self.ram_total = self.ram_total.map(|b| b.max(RAM_FLOOR));
         // Pages kept for one app are taken from everything else.
@@ -176,8 +169,7 @@ impl Limits {
             self.ram_keep = None;
         }
         self.fps = self.fps.map(|f| f.clamp(FPS_FLOOR, FPS_TOP));
-        self.upload = self.upload.map(|u| u.max(UPLOAD_FLOOR));
-        self.gpu_cap = self.gpu_cap.map(|c| c.clamp(GPU_CAP_FLOOR, GPU_CAP_TOP));
+        self.gpu_cap = self.gpu_cap.map(|c| c.min(GPU_CAP_TOP));
         self
     }
 
@@ -212,22 +204,29 @@ mod tests {
     fn neutral_by_default() {
         assert!(Limits::default().is_neutral());
         assert!(Limits::default().summary().is_empty());
-        assert!(!Limits::default().is_dangerous());
+    }
+
+    #[test]
+    fn zero_is_kept_and_stops_the_app() {
+        let zero = Limits {
+            cpu: 0,
+            ..Limits::default()
+        };
+        assert_eq!(zero.clone().clamped(false, 8).cpu, 0);
+        assert!(zero.with_stops().paused);
+        assert!(!Limits::default().with_stops().paused);
     }
 
     #[test]
     fn floors_hold() {
         let low = Limits {
-            cpu: 0,
             ram_total: Some(1),
-            fps: Some(1),
+            fps: Some(0),
             ..Limits::default()
         };
-        let one = low.clone().clamped(false, 8);
-        assert_eq!(one.cpu, 1);
+        let one = low.clamped(false, 8);
         assert_eq!(one.ram_total, Some(RAM_FLOOR));
         assert_eq!(one.fps, Some(FPS_FLOOR));
-        assert_eq!(low.clamped(true, 8).cpu, OTHERS_CPU_FLOOR);
     }
 
     #[test]
@@ -237,17 +236,5 @@ mod tests {
             ..Limits::default()
         };
         assert_eq!(l.clamped(false, 8).cores, 0);
-    }
-
-    #[test]
-    fn others_cannot_be_paused_or_realtime() {
-        let l = Limits {
-            paused: true,
-            priority: REALTIME,
-            ..Limits::default()
-        }
-        .clamped(true, 8);
-        assert!(!l.paused);
-        assert_eq!(l.priority, HIGH);
     }
 }

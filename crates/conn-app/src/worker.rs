@@ -1,6 +1,6 @@
-//! The background thread: reads the PC, applies limits and feeds the guard.
+//! The background thread: reads the PC and applies limits.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -37,11 +37,6 @@ pub enum Command {
     },
     /// Ask the hardware again what was skipped after a crash.
     RetryProbes,
-    Heartbeat,
-    /// Whether the hang guard lets go by itself.
-    Guard(bool),
-    /// Whether it may also end the programs it was limiting.
-    GuardEnds(bool),
     /// Choose cores with CPU Sets instead of affinity.
     CpuSets(bool),
     /// Seconds between full readings.
@@ -67,8 +62,6 @@ pub enum Command {
     GpuPower(Option<u32>),
     /// Slow the graphics card's clock by so many MHz, or put it back.
     GpuClock(Option<u32>),
-    /// Games with anti-cheat that you chose to change anyway.
-    Allow(BTreeSet<String>),
     /// Cap the processor's speed as a percentage; `None` puts it back.
     CpuCeiling(Option<u32>),
     /// Read the hardware facts that seldom change.
@@ -91,8 +84,8 @@ pub enum Command {
     },
     InstallUpdate(Release),
     Close(Connection),
-    /// The hang guard already put things back.
-    Released(String),
+    /// Resume what the pause loop holds, then answer.
+    Quit(Sender<()>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -185,6 +178,8 @@ pub enum Event {
     Sample {
         reading: Reading,
         apps: Vec<App>,
+        /// Each app's part of CPU, GPU, RAM, GPU memory, disk and network.
+        parts: Box<[Parts; 6]>,
     },
     /// The totals alone, several times a second, and when they were read.
     Pulse {
@@ -201,8 +196,6 @@ pub enum Event {
     /// One line from the running self test.
     SelfTest(String),
     SelfTestDone,
-    /// Limits are gone and the window should show neutral again.
-    Cleared(String),
     Notice(String),
     Gpu(Option<String>),
     /// The program the user pointed at.
@@ -234,7 +227,6 @@ pub enum Event {
 
 pub fn start(demo: bool, events: UnboundedSender<Event>) -> Sender<Command> {
     let (commands, inbox) = std::sync::mpsc::channel();
-    let again = commands.clone();
     let fast = events.clone();
     std::thread::spawn(move || pulses(demo, &fast));
     std::thread::spawn(move || {
@@ -242,9 +234,8 @@ pub fn start(demo: bool, events: UnboundedSender<Event>) -> Sender<Command> {
             run_demo(&inbox, &events);
         } else {
             #[cfg(windows)]
-            run_real(&inbox, &events, &again);
+            run_real(&inbox, &events);
         }
-        drop(again);
     });
     commands
 }
@@ -359,13 +350,31 @@ fn next(inbox: &Receiver<Command>, due: Instant) -> Result<Option<Command>, ()> 
     }
 }
 
+fn demo_parts(reading: &Reading, apps: &[App]) -> Box<[Parts; 6]> {
+    let moved = crate::demo::net_use();
+    Box::new(app_parts(
+        reading,
+        apps,
+        |a| a.ram / 8,
+        |a| {
+            moved
+                .get(&a.key)
+                .map_or(0.0, |t| (t.sent + t.received) as f64)
+        },
+    ))
+}
+
 fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
     let send = |e| events.unbounded_send(e).is_ok();
     send(Event::Gpu(Some("GeForce GTX 1080 Ti".to_owned())));
     // A full minute of past readings, so the graphs start filled.
     for tick in 0..60 {
         let (reading, apps) = crate::demo::sample(tick);
-        send(Event::Sample { reading, apps });
+        send(Event::Sample {
+            parts: demo_parts(&reading, &apps),
+            reading,
+            apps,
+        });
         send(Event::Machine(Box::new(crate::demo::machine(tick))));
     }
     send(Event::History(crate::demo::history(now())));
@@ -506,6 +515,7 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                     Sensor::Off
                 }));
             }
+            Ok(Some(Command::Quit(_))) => return,
             Ok(Some(Command::Want { wanted, .. })) => {
                 send(Event::GpuStatus(crate::demo::gpu_status(&wanted)));
             }
@@ -544,7 +554,12 @@ fn run_demo(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
                     send(Event::Machine(Box::new(crate::demo::machine(tick))));
                 }
                 tick += 1;
-                if !send(Event::Sample { reading, apps }) {
+                let parts = demo_parts(&reading, &apps);
+                if !send(Event::Sample {
+                    reading,
+                    apps,
+                    parts,
+                }) {
                     return;
                 }
             }
@@ -581,6 +596,32 @@ fn biggest(apps: &[App], least: f64, of: impl Fn(&App) -> f64) -> Vec<(Arc<str>,
         .collect()
 }
 
+/// One reading's parts: app names and values in the reading's own unit.
+pub type Parts = Vec<(Arc<str>, f32)>;
+
+/// Each app big enough to see, for CPU, GPU, RAM, GPU memory, disk and network.
+fn app_parts(
+    reading: &Reading,
+    apps: &[App],
+    vram: impl Fn(&App) -> u64,
+    net: impl Fn(&App) -> f64,
+) -> [Parts; 6] {
+    // One hundredth of a graph's height.
+    let hundredth = |total: u64, least: f64| (total as f64 / 100.0).max(least);
+    [
+        biggest(apps, 0.5, |a| f64::from(a.cpu)),
+        biggest(apps, 0.5, |a| f64::from(a.gpu.unwrap_or(0.0))),
+        biggest(apps, hundredth(reading.ram_total, 1.0), |a| a.ram as f64),
+        biggest(
+            apps,
+            hundredth(reading.vram.unwrap_or(0), 1_048_576.0),
+            |a| vram(a) as f64,
+        ),
+        biggest(apps, hundredth(reading.disk, 10_000.0), |a| a.disk as f64),
+        biggest(apps, hundredth(reading.net, 1_000.0), net),
+    ]
+}
+
 /// `vram` and `net` give one app's graphics memory and network bytes a second.
 fn record(
     time: u64,
@@ -607,22 +648,18 @@ fn record(
             .take(top)
             .map(|a| (history::intern(&a.name), a.cpu))
             .collect(),
-        by_app: [
-            biggest(apps, 0.5, |a| f64::from(a.gpu.unwrap_or(0.0))),
-            biggest(apps, 1.0, |a| a.ram as f64),
-            biggest(apps, 1_048_576.0, |a| vram(a) as f64),
-            biggest(apps, 10_000.0, |a| a.disk as f64),
-            biggest(apps, 1_000.0, net),
-        ],
+        by_app: {
+            let [_, gpu, ram, vram, disk, net] = app_parts(reading, apps, vram, net);
+            [gpu, ram, vram, disk, net]
+        },
     }
 }
 
-/// Whether a process may be opened and changed: not Windows, security
-/// software, a game with anti-cheat or Conn.
+/// Whether a process may be changed: any but Conn's own.
 #[cfg(windows)]
 fn ordinary(apps: &[App], pid: u32) -> bool {
     apps.iter()
-        .any(|a| a.kind == conn_core::Kind::App && a.procs.iter().any(|p| p.pid == pid))
+        .any(|a| a.kind != conn_core::Kind::Conn && a.procs.iter().any(|p| p.pid == pid))
 }
 
 #[cfg(windows)]
@@ -772,7 +809,7 @@ fn self_test(report: &std::path::Path, events: &UnboundedSender<Event>) {
 }
 
 #[cfg(windows)]
-fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &Sender<Command>) {
+fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>) {
     use std::collections::HashSet;
 
     use conn_core::Sampler;
@@ -781,26 +818,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
 
     let send = |e| events.unbounded_send(e).is_ok();
     let journal = Journal::default_location();
-
-    // Something was left changed, so the last run did not end cleanly.
-    // A frame cap alone is only on the restore list.
-    if let Ok(left) = Journal::load(&journal)
-        && (!left.is_empty() || engine::has_saved_caps())
-    {
-        let failed = engine::restore_from(&left, &HashMap::new());
-        let _ = Journal::default().save(&journal);
-        send(Event::Notice(
-            "Conn put back changes left over from last time.".to_owned(),
-        ));
-        send(Event::Refused(failed));
-    }
-
-    let mut guard = crate::guard::Link::start(&journal, again.clone());
-    if guard.is_none() {
-        send(Event::Notice(
-            "The hang guard did not start. Controls still work.".to_owned(),
-        ));
-    }
 
     // Read here, before anything is dropped, so a longer history is kept.
     let settings = conn_core::saved::Settings::from_text(
@@ -836,8 +853,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
     let mut sampler = Sampler::new();
     send(Event::Gpu(sampler.gpu_name()));
     send(Event::Npu(sampler.npu_name()));
-    // The plan that was on before Conn switched, to go back to.
-    let mut plan_before = None;
     send(Event::Plans(win::power::list(), win::power::active()));
     send(Event::CardPower(engine::Engine::gpu_power()));
     send(Event::CardClock(engine::Engine::gpu_clock()));
@@ -848,6 +863,12 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
         choices: win::gpupref::read(),
     });
     let mut engine = engine::Engine::new(journal);
+    if engine.has_left() {
+        send(Event::Notice(
+            "Limits from last time are still on. ALL OFF removes them.".to_owned(),
+        ));
+    }
+    let mut quit = None;
     let mut wanted = BTreeMap::new();
     let mut chosen = Vec::new();
     let mut apps: Vec<App> = Vec::new();
@@ -901,30 +922,19 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 send(Event::CardPower(engine::Engine::gpu_power()));
                 send(Event::CardClock(engine::Engine::gpu_clock()));
                 send(Event::CpuCeiling(engine::Engine::cpu_ceiling()));
-                if let Some(id) = plan_before.take() {
-                    let _ = win::power::set(id);
-                    send(Event::Plans(win::power::list(), win::power::active()));
-                }
+                send(Event::Plans(win::power::list(), win::power::active()));
             }
-            Ok(Some(Command::Heartbeat)) => {
-                if let Some(g) = &mut guard {
-                    g.beat();
-                }
-            }
-            Ok(Some(Command::Guard(on))) => {
-                if let Some(g) = &mut guard {
-                    g.arm(on);
-                }
-            }
-            Ok(Some(Command::GuardEnds(on))) => {
-                if let Some(g) = &mut guard {
-                    g.end_apps(on);
-                }
+            Ok(Some(Command::Quit(done))) => {
+                quit = Some(done);
+                break;
             }
             Ok(Some(Command::CpuSets(on))) => {
                 // Lift everything first, so each limit comes off the way it
-                // went on; the next pass puts the limits back.
-                send(Event::Refused(engine.release_all()));
+                // went on; the next pass puts the limits back. At start there
+                // is nothing of this run's, and older limits must stay.
+                if !wanted.is_empty() {
+                    send(Event::Refused(engine.release_all()));
+                }
                 conn_power::apps::use_cpu_sets(on);
             }
             Ok(Some(Command::Rate(seconds))) => every = u64::from(seconds.clamp(1, 10)),
@@ -991,8 +1001,7 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                     network = NetSource::Off;
                 }
             }
-            // A service can take seconds to stop, and the guard must keep
-            // hearing from this thread, so it gets its own.
+            // A service can take seconds to stop, so it gets its own thread.
             Ok(Some(Command::Service { name, action })) => {
                 let events = events.clone();
                 std::thread::spawn(move || {
@@ -1072,12 +1081,8 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 });
             }
             Ok(Some(Command::PowerPlan(id))) => {
-                let before = win::power::active();
-                match win::power::set(id) {
-                    Ok(()) => plan_before = plan_before.or(before),
-                    Err(e) => {
-                        send(Event::Refused(vec![format!("Power plan: {e}")]));
-                    }
+                if let Err(e) = engine.set_power_plan(id) {
+                    send(Event::Refused(vec![format!("Power plan: {e}")]));
                 }
                 send(Event::Plans(win::power::list(), win::power::active()));
             }
@@ -1113,7 +1118,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 send(Event::CardClock(engine::Engine::gpu_clock()));
             }
-            Ok(Some(Command::Allow(games))) => engine.allow(games),
             // Stopping and starting a service takes seconds.
             Ok(Some(Command::Helper(change))) => {
                 use conn_core::win::helper;
@@ -1145,19 +1149,6 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 }
                 send(Event::Connections(win::net::list()));
             }
-            Ok(Some(Command::Released(why))) => {
-                wanted.clear();
-                chosen.clear();
-                engine.forget();
-                send(Event::Blocked(BTreeMap::new()));
-                note(
-                    &history_file,
-                    format!("All limits removed: {why}"),
-                    now(),
-                    &send,
-                );
-                send(Event::Cleared(why));
-            }
             Ok(None) => {
                 due = Instant::now() + Duration::from_secs(every);
                 let began = Instant::now();
@@ -1181,12 +1172,15 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 // Each app's network bytes, for the history. Without the rights
                 // for a trace of our own, only while a page asks.
                 let shown = matches!(watch, Watch::Network | Watch::Processes);
+                let mut net_now: HashMap<String, f64> = HashMap::new();
                 if shown || (elevated && !trace_failed) {
                     let used = network.read(elevated, &apps);
                     trace_failed = used.is_err();
                     if let Ok(used) = &used {
                         for (key, t) in used {
                             *moved_by.entry(key.clone()).or_default() += t.sent + t.received;
+                            net_now
+                                .insert(key.clone(), (t.sent + t.received) as f64 / every as f64);
                         }
                     }
                     if shown {
@@ -1270,17 +1264,25 @@ fn run_real(inbox: &Receiver<Command>, events: &UnboundedSender<Event>, again: &
                 if !icons.is_empty() {
                     send(Event::Icons(icons));
                 }
+                let parts = Box::new(app_parts(
+                    &reading,
+                    &apps,
+                    |a| sampler.vram_of(a),
+                    |a| net_now.get(&a.key).copied().unwrap_or(0.0),
+                ));
                 if !send(Event::Sample {
                     reading,
                     apps: apps.clone(),
+                    parts,
                 }) {
                     break;
                 }
             }
         }
     }
-    engine.release_all();
-    if let Some(id) = plan_before {
-        let _ = win::power::set(id);
+    // Limits stay on. Dropping the engine resumes what the pause loop paused.
+    drop(engine);
+    if let Some(done) = quit {
+        let _ = done.send(());
     }
 }

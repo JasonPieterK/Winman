@@ -72,6 +72,16 @@ pub fn strong(value: impl Into<SharedString>, size: f32, color: Rgba) -> Div {
     text(value, size, color).font_weight(FontWeight::SEMIBOLD)
 }
 
+/// A colour and the name that has it.
+pub fn swatch(t: &Theme, name: impl Into<SharedString>, color: Rgba) -> Div {
+    div()
+        .flex_rtl()
+        .items_center()
+        .gap(px(6.))
+        .child(div().size(px(10.)).rounded(px(3.)).bg(color))
+        .child(text(name, 12., t.t2))
+}
+
 /// A square holding an icon.
 pub fn tile(name: &str, side: f32, bg: impl Into<Hsla>, ink: impl Into<Hsla>) -> Div {
     div()

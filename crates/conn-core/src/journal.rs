@@ -1,6 +1,6 @@
 //! What each program was like before Conn touched it, saved before the change.
 //!
-//! The hang guard reads this file, so it can put things back after Conn is gone.
+//! ALL OFF reads this file, also in a later run of Conn.
 
 use std::fs;
 use std::io;
@@ -18,7 +18,10 @@ pub struct Original {
     pub ram_low: bool,
     pub io: Option<u32>,
     pub ram_loaded: bool,
+    /// Paused by your own Pause.
     pub paused: bool,
+    /// Paused in bursts by a graphics or download limit.
+    pub burst: bool,
     /// The Windows GPU priority class.
     pub gpu: Option<i32>,
 }
@@ -35,6 +38,8 @@ pub struct Journal {
     /// The power plan and its two processor ceilings, plugged in and on
     /// battery, from before Conn lowered them.
     pub cpu_max: Option<(u128, u32, u32)>,
+    /// The power plan that was on before Conn switched.
+    pub plan: Option<u128>,
 }
 
 fn opt<T: ToString>(value: Option<T>) -> String {
@@ -48,6 +53,7 @@ impl Journal {
             && self.gpu_power.is_none()
             && self.gpu_clock.is_none()
             && self.cpu_max.is_none()
+            && self.plan.is_none()
     }
 
     pub fn to_text(&self) -> String {
@@ -64,9 +70,12 @@ impl Journal {
         if let Some((plan, plugged, battery)) = self.cpu_max {
             out += &format!("cpumax\t{plan:032x}\t{plugged}\t{battery}\n");
         }
+        if let Some(plan) = self.plan {
+            out += &format!("plan\t{plan:032x}\n");
+        }
         for p in &self.programs {
             out += &format!(
-                "proc\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "proc\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 p.pid,
                 p.started,
                 opt(p.class),
@@ -77,6 +86,7 @@ impl Journal {
                 u8::from(p.ram_loaded),
                 u8::from(p.paused),
                 opt(p.gpu),
+                u8::from(p.burst),
             );
         }
         out
@@ -88,6 +98,7 @@ impl Journal {
             let f: Vec<&str> = line.split('\t').collect();
             match f.as_slice() {
                 ["job", name] if !name.is_empty() => journal.jobs.push((*name).to_owned()),
+                ["plan", plan] => journal.plan = u128::from_str_radix(plan, 16).ok(),
                 ["power", limit] => journal.gpu_power = limit.parse().ok(),
                 ["clock", offset] => journal.gpu_clock = offset.parse().ok(),
                 ["cpumax", plan, plugged, battery] => {
@@ -125,6 +136,7 @@ impl Journal {
                         io: io.parse().ok(),
                         ram_loaded: *loaded == "1",
                         paused: *paused == "1",
+                        burst: later.get(1) == Some(&"1"),
                         // Files from the first build have no GPU column.
                         gpu: later.first().and_then(|g| g.parse().ok()),
                     });
@@ -176,6 +188,7 @@ mod tests {
     fn round_trip() {
         let journal = Journal {
             gpu_power: Some(250_000),
+            plan: Some(7),
             gpu_clock: Some(-200_000),
             cpu_max: Some((0x381b4222, 100, 90)),
             jobs: vec!["Local\\Conn-1-chrome.exe".to_owned()],
@@ -189,6 +202,7 @@ mod tests {
                 io: Some(2),
                 ram_loaded: false,
                 paused: true,
+                burst: true,
                 gpu: Some(2),
             }],
         };

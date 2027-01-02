@@ -15,7 +15,7 @@ use windows::Win32::System::Services::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use crate::services::{Action, Service, Start, State, deletable, locked};
+use crate::services::{Action, Service, Start, State};
 
 /// The right to delete, the same number for every kind of Windows object.
 const DELETE: u32 = 0x0001_0000;
@@ -88,10 +88,6 @@ fn config(manager: &Handle, name: &str) -> (Start, String) {
     (start, path)
 }
 
-fn windows_folder() -> String {
-    std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned())
-}
-
 /// Note what a service was before it goes, so that it can be made again.
 fn remember(name: &str, start: Start, path: &str) -> Result<(), String> {
     let folder = crate::journal::data_dir().join("removed");
@@ -157,7 +153,6 @@ pub fn list() -> Result<Vec<Service>, String> {
                 pid: entry.ServiceStatusProcess.dwProcessId,
                 start,
                 path,
-                locked: locked(&name),
                 name,
                 display,
             });
@@ -207,11 +202,8 @@ fn start(service: &Handle) -> Result<(), String> {
     unsafe { StartServiceW(service.0, None) }.map_err(|e| e.message())
 }
 
-/// Do one thing to one service. Locked services are refused here too.
+/// Do one thing to one service.
 pub fn act(name: &str, action: Action) -> Result<(), String> {
-    if locked(name) {
-        return Err("Conn does not change this service.".to_owned());
-    }
     let manager = manager(SC_MANAGER_CONNECT)?;
     let access = match action {
         Action::Start => SERVICE_START,
@@ -224,9 +216,6 @@ pub fn act(name: &str, action: Action) -> Result<(), String> {
     let found = match action {
         Action::Delete => {
             let found = config(&manager, name);
-            if !deletable(name, &found.1, &windows_folder()) {
-                return Err("This one belongs to Windows. Conn does not delete it.".to_owned());
-            }
             Some(found)
         }
         _ => None,

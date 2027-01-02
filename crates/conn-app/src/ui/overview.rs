@@ -2,13 +2,14 @@
 
 use super::widgets::Mirror as _;
 use gpui::{
-    AnyElement, App, Bounds, Context, IntoElement, ParentElement, Pixels, Rgba, Styled, Window,
-    canvas, div, fill, prelude::*, px, relative,
+    AnyElement, App, Bounds, Context, IntoElement, ParentElement, Pixels, Styled, Window, canvas,
+    div, fill, prelude::*, px, relative,
 };
 
+use super::stack::{paint_layers, stacked};
 use super::theme::Theme;
 use super::widgets::{
-    Look, Press as _, area, button, card, icon, net_rate, paint_area, rate, strong, text, tile,
+    Look, Press as _, button, card, icon, net_rate, rate, strong, swatch, text, tile,
 };
 use super::{Conn, HISTORY, Metric, Page};
 
@@ -57,7 +58,7 @@ impl Conn {
         let t = self.theme;
         let head = self.head(metric);
         let on = metric == self.metric;
-        let tail = self.trace(metric);
+        let tail = self.stacked(metric);
         card(&t)
             .id(("metric", metric as usize))
             .flex_1()
@@ -103,7 +104,7 @@ impl Conn {
             )
             .child(div().flex_1().min_h_0().map(|el| {
                 if head.known {
-                    el.child(area(tail, 20.0, Theme::alpha(t.acc, 0.18), t.acc))
+                    el.child(stacked(tail, HISTORY as f32 / 3.0))
                 } else {
                     el.child(text("Not reported by Windows", 12., t.t3))
                 }
@@ -114,55 +115,34 @@ impl Conn {
     fn chart(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = self.theme;
         let metric = self.metric;
-        let split = matches!(metric, Metric::Cpu | Metric::Gpu | Metric::Ram);
-        let (parts, line) = if split {
-            (Some(self.stack(metric)), Vec::new())
-        } else {
-            (None, self.trace(metric))
-        };
-        // Windows on top of the others on top of the chosen: drawn largest
-        // first, each a flat colour.
-        let colors: [Rgba; 3] = [t.acc, t.c2, t.c3];
-        let soft = Theme::alpha(t.acc, 0.22);
-        let (track, edge) = (t.well, t.acc);
+        let layers = self.stacked(metric);
+        // Which colour is which app. Many apps wrap, then scroll.
+        let legend = div()
+            .id("live-legend")
+            .flex_rtl()
+            .flex_wrap()
+            .flex_none()
+            .max_h(px(38.))
+            .overflow_y_scroll()
+            .gap_x(px(12.))
+            .gap_y(px(2.))
+            .children(
+                layers
+                    .apps
+                    .iter()
+                    .map(|name| (name.clone(), t.app(name)))
+                    .chain([("Other apps".to_owned(), t.c3)])
+                    .map(|(name, color)| swatch(&t, name, color)),
+            );
+        let track = t.well;
         let plot = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
                 window.paint_quad(fill(bounds, track).corner_radii(px(10.)));
-                match &parts {
-                    Some(parts) => {
-                        for i in (0..3).rev() {
-                            let ink = colors[i].into();
-                            paint_area(window, bounds, &parts[i], HISTORY as f32, ink, None);
-                        }
-                    }
-                    None => {
-                        let edge = Some(edge.into());
-                        paint_area(window, bounds, &line, HISTORY as f32, soft, edge);
-                    }
-                }
+                paint_layers(window, bounds, &layers, HISTORY as f32);
             },
         )
         .size_full();
-
-        let mut legend = div().flex_rtl().items_center().gap(px(14.));
-        if split {
-            for (name, ink, label) in [
-                ("star", t.acc, "Chosen apps"),
-                ("app_all", t.c2, "Other apps"),
-                ("window", t.c3, "Windows"),
-                ("free", t.t3, "Free"),
-            ] {
-                legend = legend.child(
-                    div()
-                        .flex_rtl()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(icon(name, 14., ink))
-                        .child(text(label, 13., t.t3)),
-                );
-            }
-        }
         let drift = self.glide().clamp(-1.0, 0.0) + 1.0;
         let marks = self.marks.iter().rev().take(3).filter_map(|(at, what)| {
             let age = (self.samples - at) as f32 + drift;
@@ -205,9 +185,9 @@ impl Conn {
                     .child(icon(metric.icon(), 18., t.acct))
                     .child(
                         strong(format!("{}, last 60 seconds", metric.name()), 17., t.t1).flex_1(),
-                    )
-                    .child(legend),
+                    ),
             )
+            .child(legend)
             .child(
                 div()
                     .relative()
@@ -233,7 +213,7 @@ impl Conn {
         let chosen = self.chosen.first().and_then(|k| self.app(k));
         let target = chosen
             .or_else(|| self.app(&self.selected))
-            .filter(|a| matches!(a.kind, conn_core::Kind::App | conn_core::Kind::Game));
+            .filter(|a| a.kind != conn_core::Kind::Conn);
         let tight = room < px(820.);
         let mut body = card(&t)
             .w(px(300.))
@@ -264,9 +244,7 @@ impl Conn {
                 .into_any_element();
         };
         let given = chosen.is_some() && self.wanted.contains_key(super::OTHERS);
-        let words = if app.kind == conn_core::Kind::Game {
-            "Anti-cheat game: Conn only turns down other apps."
-        } else if given {
+        let words = if given {
             "It runs at high priority and every other app is turned down."
         } else {
             "Give all turns other apps down so this one gets more."
@@ -334,7 +312,7 @@ impl Conn {
                         Look::Main,
                     )
                     .on_press(cx.listener(move |this, _, _, cx| {
-                        this.ask_give_all(&key);
+                        this.give_all(&key);
                         cx.notify();
                     }))
                 })),
@@ -348,48 +326,12 @@ impl Conn {
             .into_iter()
             .map(|m| self.metric_card(m, cx))
             .collect();
-        let guard = card(&t)
-            .id("guard-card")
-            .w(px(300.))
-            .h(px(72.))
-            .flex_none()
-            .row_rtl()
-            .items_center()
-            .gap(px(14.))
-            .px(px(20.))
-            .cursor_pointer()
-            .on_press(cx.listener(|this, _, _, cx| {
-                this.open(Page::Safety);
-                cx.notify();
-            }))
-            .child(if self.settings.guard_off {
-                icon("alert", 24., t.bad)
-            } else {
-                icon("shield", 24., t.ok)
-            })
-            .child(
-                div()
-                    .flex_rtl()
-                    .flex_col()
-                    .child(strong(
-                        if self.settings.guard_off {
-                            "Hang guard is off"
-                        } else if self.demo {
-                            "Hang guard"
-                        } else {
-                            "Hang guard is watching"
-                        },
-                        14.,
-                        t.t1,
-                    ))
-                    .child(text("Ctrl+Alt+0 puts everything back", 12.5, t.t3)),
-            );
-
         let mut top = self.choosable();
         top.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
         let rows: Vec<AnyElement> = top
             .into_iter()
-            .take(4)
+            // A short window keeps room for the graph.
+            .take(if room < px(720.) { 2 } else { 4 })
             .enumerate()
             .map(|(i, app)| {
                 let key = app.key.clone();
@@ -428,7 +370,14 @@ impl Conn {
                             .gap(px(10.))
                             .flex_1()
                             .child(self.app_tile(&app.key, 28.))
-                            .child(strong(app.name.clone(), 14., t.t1)),
+                            .child(strong(app.name.clone(), 14., t.t1))
+                            .child(
+                                div()
+                                    .size(px(9.))
+                                    .flex_none()
+                                    .rounded(px(3.))
+                                    .bg(t.app(&app.name)),
+                            ),
                     )
                     .child(cell("cpu", format!("{:.0}% CPU", app.cpu)))
                     .child(cell(
@@ -466,11 +415,11 @@ impl Conn {
         let (show_cards, show_chart, show_apps) = (shows("cards"), shows("chart"), shows("apps"));
         // One tip a day, under everything.
         const TIPS: [&str; 5] = [
-            "Tip: Ctrl+Alt+0 puts every control back, even if Conn stops answering.",
+            "Tip: Ctrl+Alt+0 puts every control back.",
             "Tip: hold Ctrl on Processes to keep the list still while you click.",
             "Tip: Ctrl+1 to Ctrl+9 open the pages in the menu's order.",
             "Tip: scroll over a History graph to zoom, and drag it to move.",
-            "Tip: test a limit on one app first, then keep it.",
+            "Tip: test a limit on one app first.",
         ];
         let day = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -500,8 +449,7 @@ impl Conn {
                             .flex_none()
                             .h_full()
                             .gap(px(14.))
-                            .child(self.power(room, cx))
-                            .when(room >= px(820.), |el| el.child(guard)),
+                            .child(self.power(room, cx)),
                     ),
             )
             .when(show_apps, |el| {

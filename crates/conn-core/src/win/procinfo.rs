@@ -276,8 +276,6 @@ fn priority_name(class: u32) -> &'static str {
 /// What the sampler already knows about a process.
 pub struct Known {
     pub pid: u32,
-    /// Whether to open the program at all.
-    pub look: bool,
     pub started: u64,
     pub path: String,
     pub command: String,
@@ -359,9 +357,8 @@ impl Reader {
             // SAFETY: a valid output.
             let _ = unsafe { ProcessIdToSessionId(p.pid, &mut info.session) };
             // SAFETY: asks only to look.
-            let handle = p
-                .look
-                .then(|| unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.pid) });
+            let handle =
+                Some(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p.pid) });
             let key = (p.pid, p.started);
             if seconds > 0.0
                 && let Some(before) = self.switches.get(&key)
@@ -428,7 +425,7 @@ impl Reader {
                 info.company = about.company.clone();
                 info.version = about.version.clone();
             }
-            if !p.path.is_empty() && p.look {
+            if !p.path.is_empty() {
                 let found = self.signatures.look(&p.path);
                 info.signed = match &found {
                     Some((Signed::Yes, _)) => "Signed",
